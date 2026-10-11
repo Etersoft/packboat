@@ -218,6 +218,7 @@ pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border
 button.sm{padding:3px 9px;font-size:13px;margin:0 3px 3px 0}button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad)}
 .acts{white-space:nowrap}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
 dialog#hist{width:min(1000px,96vw)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -253,8 +254,8 @@ async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'git
  else if(!confirm('gita rm '+task+'? Задача будет удалена.'))return;
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
  toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
-async function showDiff(task){const r=await fetch('/api/diff?task='+task);const t=await r.text();$('#htitle').textContent='Diff спека #'+task;
- $('#htext').innerHTML=t.split('\n').map(l=>{const c=l.startsWith('+')&&!l.startsWith('+++')?'add':l.startsWith('-')&&!l.startsWith('---')?'del':l.startsWith('@@')?'hunk':l.startsWith('###')?'file':'';return `<span class="${c}">${esc(l)}</span>`}).join('\n');$('#hist').showModal()}
+async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').innerHTML='<span class="spin"></span> загрузка…';$('#hist').showModal();const r=await fetch('/api/diff?task='+task);const t=await r.text();
+ $('#htext').innerHTML=t.split('\n').map(l=>{const c=l.startsWith('+')&&!l.startsWith('+++')?'add':l.startsWith('-')&&!l.startsWith('---')?'del':l.startsWith('@@')?'hunk':l.startsWith('###')?'file':'';return `<span class="${c}">${esc(l)}</span>`}).join('\n')}
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
