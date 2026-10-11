@@ -563,6 +563,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .work{margin:0 0 28px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
+@media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
