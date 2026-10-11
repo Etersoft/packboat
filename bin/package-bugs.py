@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Open ALT Bugzilla bugs of source packages with full comment text.
+
+  package-bugs.py PACKAGE...                 print bugs as markdown
+  package-bugs.py --task TASK                packages of a girar task (gita show)
+  package-bugs.py --queue UPDATE_QUEUE [--status ready,in-progress,built,tested]
+                                             all manifest packages in these statuses
+
+The bug list comes from RDB (bug/bugzilla_by_package, sisyphus, open), the text
+from the Bugzilla REST API. With --queue (or --write UPDATE_QUEUE) the result is
+saved to UPDATE_QUEUE/evidence/bugs/PACKAGE.md, and a pointer is appended once to
+UPDATE_QUEUE/history/PACKAGE.md so update/review agents see it.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import urlencode
+
+RDB = 'https://rdb.altlinux.org/api/'
+BUGZILLA = 'https://bugzilla.altlinux.org/'
+
+
+def fetch(url):
+    result = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        if '404' in result.stderr:
+            return None  # RDB answers 404 when a package has no bugs
+        raise RuntimeError(f'{url}: {result.stderr.strip()[-300:]}')
+    return json.loads(result.stdout)
+
+
+def open_bugs(name):
+    data = fetch(RDB + 'bug/bugzilla_by_package?' + urlencode(
+        {'package_name': name, 'package_type': 'source', 'branch': 'sisyphus', 'status': 'open'}))
+    return (data or {}).get('bugs') or []
+
+
+def comments(bug_id):
+    data = fetch(f'{BUGZILLA}rest/bug/{bug_id}/comment')
+    return data['bugs'][str(bug_id)]['comments']
+
+
+def markdown(name, bugs):
+    lines = [f'# Open bugs: {name}', '']
+    if not bugs:
+        return '\n'.join(lines + ['No open bugs in Sisyphus.', ''])
+    for bug in bugs:
+        lines += [f'## #{bug["id"]} [{bug["status"]}] {bug["summary"]}',
+                  f'{BUGZILLA}{bug["id"]} · assignee {bug["assignee"]} · reporter {bug["reporter"]}'
+                  f' · changed {bug["last_changed"][:10]}', '']
+        for comment in comments(bug['id']):
+            lines += [f'--- #{comment["count"]} {comment["creator"]} {comment["creation_time"][:10]}',
+                      comment['text'].rstrip(), '']
+    lines += ['Decide for each bug: fixed by this update (verify, then `(closes: #N)` in changelog),',
+              'fixable by a spec change in this update, or not related (say why in the build history).', '']
+    return '\n'.join(lines)
+
+
+def task_packages(task):
+    out = subprocess.run(['gita', 'show', str(task)], capture_output=True, text=True, timeout=120).stdout
+    names = re.findall(r'/([^/\s]+?)\.git = ', out)
+    names += re.findall(r'^\s*\d+: (?:rebuild|copy|delete) (\S+)', out, re.M)
+    return list(dict.fromkeys(names))
+
+
+def queue_packages(queue, statuses):
+    inventory = json.loads((queue / 'inventory.json').read_text())
+    return [row['name'] for row in inventory['packages'] if row.get('status') in statuses]
+
+
+def save(queue, name, text, bugs):
+    path = queue / 'evidence/bugs' / f'{name}.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    history = queue / 'history' / f'{name}.md'
+    marker = f'evidence/bugs/{name}.md'
+    if bugs and (not history.exists() or marker not in history.read_text()):
+        history.parent.mkdir(parents=True, exist_ok=True)
+        ids = ', '.join(f'#{bug["id"]}' for bug in bugs)
+        with open(history, 'a') as stream:
+            if not history.stat().st_size:
+                stream.write(f'# {name}\n\n')
+            stream.write(f'- Открытые баги {ids}: текст в {marker} — разобрать в этом обновлении.\n')
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('packages', nargs='*')
+    parser.add_argument('--task', type=int)
+    parser.add_argument('--queue', type=Path, help='take packages from the manifest and write evidence')
+    parser.add_argument('--write', type=Path, help='UPDATE_QUEUE to write evidence for given packages')
+    parser.add_argument('--status', default='ready,in-progress,built,tested')
+    args = parser.parse_args()
+    names = list(args.packages)
+    if args.task:
+        names += task_packages(args.task)
+    if args.queue:
+        names += queue_packages(args.queue, set(args.status.split(',')))
+    if not names:
+        parser.error('no packages')
+    queue = args.queue or args.write
+    found = 0
+    for name in dict.fromkeys(names):
+        try:
+            bugs = open_bugs(name)
+            text = markdown(name, bugs)
+        except (RuntimeError, ValueError, KeyError) as error:
+            print(f'{name}: {error}', file=sys.stderr)
+            continue
+        found += len(bugs)
+        if queue:
+            path = save(queue, name, text, bugs)
+            print(f'{name}: {len(bugs)} open' + (f' -> {path}' if bugs else ''))
+        elif bugs:
+            print(text)
+        else:
+            print(f'{name}: no open bugs')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
