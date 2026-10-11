@@ -28,10 +28,12 @@ from pathlib import Path
 import re
 import subprocess
 import threading
+import urllib.request
 import time
 
 LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
 CACHE_SECONDS = 20
+GIRAR = 'https://git.altlinux.org/tasks/'
 # Build histories live per package, not per update queue.
 HISTORY = Path(__file__).resolve().parent.parent / 'history'
 # Task states in which each action of the second list makes sense.
@@ -47,6 +49,7 @@ class Board:
         self.ls_at = 0
         self.ls_rows = []
         self.ls_error = None
+        self.subtasks_cache = {}
 
     def review(self):
         try:
@@ -72,6 +75,19 @@ class Board:
                 self.ls_at = time.time()
             return self.ls_rows, self.ls_error
 
+    def subtask_ids(self, task):
+        """Subtask numbers from the girar build directory (cached 5 min) for log links."""
+        cached = self.subtasks_cache.get(task)
+        if cached and time.time() - cached[0] < 300:
+            return cached[1]
+        try:
+            with urllib.request.urlopen(f'{GIRAR}{task}/build/', timeout=10) as reply:
+                ids = sorted(set(re.findall(r'href="(\d+)/"', reply.read().decode())), key=int)
+        except (OSError, ValueError):
+            ids = []
+        self.subtasks_cache[task] = (time.time(), ids)
+        return ids
+
     def state(self, force=False):
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
@@ -91,6 +107,7 @@ class Board:
             elif request and item.get('rework', {}).get('at', '') < request['at']:
                 item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
             live = by_task.get(int(item['task']))
+            item['subtask_ids'] = self.subtask_ids(int(item['task']))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
         return {'review': review, 'other': [row for row in rows if row['task'] not in listed],
@@ -362,21 +379,22 @@ dialog#hist{width:min(1000px,96vw)}
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
 <div id="toast"></div>
 <script>
+const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/';  // task link as in gita ls
 const LV={version:'новая версия',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
  $('#upd').textContent=(WHO?WHO+' · ':'')+'обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  $('#review').innerHTML=s.review.length?s.review.map(t=>{const st=t.live.state;return `<div class="card">
-  <div class="top"><span class="task">#${t.task}</span><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
+  <div class="top"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
-  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
+  <div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :'<div class="card mute">Нет задач на согласование.</div>';
- $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+ $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
