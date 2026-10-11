@@ -4,13 +4,14 @@
   review-board.py [--port 8790] [--host 127.0.0.1 [--host builder ...]] UPDATE_QUEUE_DIR
 
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
-  {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"],
+  {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
               "level": "version|spec|rework", "comment": "...", "history": ["treeline"]}]}
 
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
   Commit   -> runs `gita commit TASK` right away, logs the result;
   Rework   -> logs the user's text for the agent.
-Second list: `gita ls` tasks not on the review list.
+"Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
+Second list: `gita ls` tasks not on the review list, with run / commit / remove buttons.
 """
 import argparse
 from datetime import datetime, timezone
@@ -89,6 +90,39 @@ class Board:
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
+    def action(self, task, action, message):
+        """run / commit / rm for any own task from gita ls (the second list)."""
+        rows, _ = self.gita_ls(force=True)
+        if not any(row['task'] == task for row in rows):
+            return 400, {'error': f'задачи {task} нет в gita ls'}
+        command = ['gita', action, str(task)] + (['-m', message] if message and action != 'rm' else [])
+        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+        output = (result.stdout + result.stderr).strip()
+        self.event(action, task, message=message, rc=result.returncode, output=output[-2000:])
+        self.gita_ls(force=True)
+        return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
+
+    def diff(self, task):
+        """git show of the tagged (spec) commit of each package in the task."""
+        item = next((item for item in self.review() if int(item['task']) == task), None)
+        if not item or not item.get('dirs'):
+            return 404, 'нет каталогов пакетов (dirs в review-board.json)'
+        rows, _ = self.gita_ls()
+        live = next((row for row in rows if row['task'] == task), {})
+        tags = dict(re.findall(r'(\S+?)(?:\.git)?=(\S+)', live.get('subtasks', '')))
+        parts = []
+        for directory in item['dirs']:
+            name = Path(directory).name
+            tag = tags.get(name)
+            if not tag:
+                found = subprocess.run(['git', '-C', directory, 'describe', '--tags', '--exact-match', 'HEAD'],
+                                       capture_output=True, text=True).stdout.strip()
+                tag = found or 'HEAD'
+            result = subprocess.run(['git', '-C', directory, 'show', '--stat', '--patch', '--format=%h %an %ad%n%n%B',
+                                     tag + '^{commit}'], capture_output=True, text=True, timeout=60)
+            parts.append(f'### {name} {tag}\n' + (result.stdout or result.stderr))
+        return 200, '\n'.join(parts)
+
 
 class Handler(BaseHTTPRequestHandler):
     board = None
@@ -110,6 +144,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/diff'):
+            match = re.search(r'task=(\d+)', self.path)
+            code, text = self.board.diff(int(match[1])) if match else (400, 'bad request')
+            self.send(code, text.encode(), 'text/plain; charset=utf-8')
         elif self.path.startswith('/history/'):
             name = Path(self.path[len('/history/'):]).name
             path = self.board.directory / 'history' / f'{name}.md'
@@ -128,6 +166,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {'error': 'bad request'})
         if self.path == '/api/commit':
             code, result = self.board.commit(task)
+            self.send(code, result)
+        elif self.path in ('/api/run', '/api/gcommit', '/api/rm'):
+            action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm'}[self.path]
+            code, result = self.board.action(task, action, str(body.get('message', '')).strip())
             self.send(code, result)
         elif self.path == '/api/rework':
             text = str(body.get('text', '')).strip()
@@ -173,6 +215,9 @@ th{color:var(--mute);font-weight:600;font-size:12px}tr:last-child td{border-bott
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(560px,92vw);padding:18px}
 dialog::backdrop{background:rgba(0,0,0,.35)}textarea{width:100%;min-height:140px;font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border-radius:8px;max-height:50vh;overflow:auto}
+button.sm{padding:3px 9px;font-size:13px;margin:0 3px 3px 0}button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad)}
+.acts{white-space:nowrap}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
+dialog#hist{width:min(1000px,96vw)}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -180,7 +225,7 @@ pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border
 <header><h1>Задачи на проверку</h1><span class="legend"><span class="badge lv-version">новая версия</span><span class="badge lv-spec">исправления спека</span><span class="badge lv-rework">большая переделка</span></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"></div>
 <h2>Остальные задачи (gita ls)</h2>
-<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th></tr></thead><tbody id="other"></tbody></table>
+<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px">Переделать <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
@@ -198,10 +243,18 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
-  <span class="spacer"></span><button onclick="rework(${t.task})">Переделать</button>
+  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :'<div class="card mute">Нет задач на согласование.</div>';
- $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td></tr>`).join('');}
+ $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts"><button class="sm" onclick="act('run',${t.task},'${esc(t.branch)}',this)">run</button><button class="sm" onclick="act('gcommit',${t.task},'${esc(t.branch)}',this)">commit</button><button class="sm danger" onclick="act('rm',${t.task},'${esc(t.branch)}',this)">remove</button></td></tr>`).join('');}
+async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
+ if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
+  if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
+ else if(!confirm('gita rm '+task+'? Задача будет удалена.'))return;
+ btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
+ toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
+async function showDiff(task){const r=await fetch('/api/diff?task='+task);const t=await r.text();$('#htitle').textContent='Diff спека #'+task;
+ $('#htext').innerHTML=t.split('\n').map(l=>{const c=l.startsWith('+')&&!l.startsWith('+++')?'add':l.startsWith('-')&&!l.startsWith('---')?'del':l.startsWith('@@')?'hunk':l.startsWith('###')?'file':'';return `<span class="${c}">${esc(l)}</span>`}).join('\n');$('#hist').showModal()}
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
