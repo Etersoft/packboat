@@ -157,6 +157,22 @@ class Board:
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
+    def task_info(self, task):
+        """Owner, state and dates of a girar task (tasks API, cached 5 min)."""
+        key = ('info', task)
+        cached = self.subtasks_cache.get(key)
+        if cached and time.time() - cached[0] < 300:
+            return cached[1]
+        try:
+            with urllib.request.urlopen(f'{GIRAR}api/tasks/{task}', timeout=10) as reply:
+                data = json.loads(reply.read().decode())
+            info = {'owner': data.get('owner'), 'state': data.get('state'), 'created': (data.get('created') or '')[:10],
+                    'updated': datetime.fromtimestamp(data['updated'], timezone.utc).strftime('%Y-%m-%d') if data.get('updated') else ''}
+        except (OSError, ValueError, KeyError):
+            info = {}
+        self.subtasks_cache[key] = (time.time(), info)
+        return info
+
     def queue(self):
         """Update queue from the manifest inventory, grouped by status (left column)."""
         try:
@@ -179,12 +195,19 @@ class Board:
                           'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
                           'reason': row.get('reason') if row.get('status') in ('held', 'blocked', 'needs-disambiguation') else None,
                           'history': (HISTORY / f"{row['name']}.md").is_file()})
+            if items[-1]['task']:
+                try:
+                    items[-1]['taskinfo'] = self.task_info(int(items[-1]['task']))
+                except ValueError:
+                    pass
         order = ['in-progress', 'ready', 'built', 'needs-review', 'pending', 'tested', 'needs-disambiguation',
                  'blocked', 'held', 'done', 'up-to-date']
         groups = {}
         for item in items:
             groups.setdefault(item['status'], []).append(item)
-        return {'groups': [{'status': status, 'items': sorted(groups[status], key=lambda i: i['name'])}
+        def key(item):  # tasks: newest first (API 'updated' is the cache time, not the task's); rest by name
+            return (-int((item.get('taskinfo') or {}).get('created', '').replace('-', '') or 0), item['name'])
+        return {'groups': [{'status': status, 'items': sorted(groups[status], key=key)}
                            for status in sorted(groups, key=lambda st: order.index(st) if st in order else 99)]}
 
     def diff(self, task):
@@ -463,7 +486,7 @@ let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступ
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
- $('#queue').innerHTML='<b>Очередь обновлений</b>'+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div></div>`).join('')}</div></div>`).join('')}
+ $('#queue').innerHTML='<b>Очередь обновлений</b>'+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div></div>`).join('')}</div></div>`).join('')}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 $('#refresh').onclick=()=>{load(true);loadQueue()};load();loadQueue();setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
