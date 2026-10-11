@@ -278,15 +278,24 @@ $('#refresh').onclick=()=>load(true);load();setInterval(load,30000);
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('directory', type=Path)
-    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default 127.0.0.1)')
+    parser.add_argument('directory', type=Path, nargs='?',
+                        help='UPDATE_QUEUE (default: the newest manifests/updates-* of this repository)')
+    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS from config.md, else 127.0.0.1)')
     parser.add_argument('--port', type=int, default=8790)
     args = parser.parse_args()
+    if args.directory is None:
+        queues = sorted((Path(__file__).resolve().parent.parent / 'manifests').glob('updates-*'))
+        if not queues:
+            parser.error('no manifests/updates-* found; pass UPDATE_QUEUE')
+        args.directory = queues[-1]
     Handler.board = Board(args.directory.resolve())
-    servers = [ThreadingHTTPServer((host, args.port), Handler) for host in args.host or ['127.0.0.1']]
+    config = (Path(__file__).resolve().parent.parent / 'config.md').read_text()
+    match = re.search(r'^REVIEW_BOARD_HOSTS:\s*(.+)$', config, re.M)
+    hosts = args.host or (match[1].split() if match else ['127.0.0.1'])
+    servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    for host in args.host or ['127.0.0.1']:
+    for host in hosts:
         print(f'review board: http://{host}:{args.port}/', flush=True)
     servers[0].serve_forever()
 
