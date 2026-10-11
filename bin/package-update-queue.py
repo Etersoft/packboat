@@ -147,8 +147,8 @@ def refresh_inputs(directory, nickname, specs, selected=None):
 
 
 def matching_tasks(data, name, target, current=None):
-    """Open Sisyphus tasks building NAME at TARGET or newer; a task older than (or equal to)
-    the current Sisyphus version is stale and never blocks the package."""
+    """Open Sisyphus tasks building NAME at TARGET or newer; a task with an older version than
+    Sisyphus is stale and never blocks the package (the same version may be a new release)."""
     result = []
     for task in data.get('tasks', []):
         if task.get('task_repo') != 'sisyphus' or task.get('task_state') in ('DONE', 'DELETED', 'CANCELLED'):
@@ -161,7 +161,7 @@ def matching_tasks(data, name, target, current=None):
             evr = subtask.get('subtask_srpm_evr') or subtask.get('subtask_tag_name') or ''
             version = evr.rsplit('-', 1)[0] if '-' in evr else evr
             comparison = compare_versions(version, target) if version and target else None
-            if current and version and (compare_versions(version, current) or 0) <= 0:
+            if current and version and (compare_versions(version, current) or 0) < 0:
                 continue
             if comparison is None or comparison >= 0:
                 result.append({'task': task['task_id'], 'state': task['task_state'],
