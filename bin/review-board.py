@@ -26,6 +26,7 @@ import argparse
 import base64
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -123,14 +124,52 @@ def local_work():
     return sorted(rows, key=lambda r: -r['minutes'])
 
 
+def load_module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RDEPS = load_module('package_rdeps', 'package-rdeps.py')
+
+
+def card_packages(item):
+    """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
+    return [p.split()[0] for p in item.get('packages', []) if p.split()]
+
+
 class Board:
     def __init__(self, directory):
         self.directory = directory
+        self.rdeps_pending = set()
         self.lock = threading.Lock()
         self.ls_at = 0
         self.ls_rows = []
         self.ls_error = None
         self.subtasks_cache = {}
+
+    def rdeps(self, names):
+        """Cached reverse dependencies; missing or stale ones are fetched in the background."""
+        result = {}
+        for name in names:
+            record = RDEPS.cached(self.directory, name, refresh=False)
+            if record:
+                result[name] = record
+            path = self.directory / 'evidence/rdeps' / f'{name}.json'
+            stale = not record or time.time() - path.stat().st_mtime > RDEPS.MAX_AGE_HOURS * 3600
+            if stale and name not in self.rdeps_pending:
+                self.rdeps_pending.add(name)
+                threading.Thread(target=self.fetch_rdeps, args=(name,), daemon=True).start()
+        return result
+
+    def fetch_rdeps(self, name):
+        try:
+            RDEPS.cached(self.directory, name, max_age=0)
+        except Exception as error:  # RDB is down or slow: keep the old record, retry on next refresh
+            print(f'rdeps {name}: {error}', flush=True)
+        finally:
+            self.rdeps_pending.discard(name)
 
     def review(self, key='tasks'):
         try:
@@ -191,6 +230,7 @@ class Board:
             if not live and rows and not error:
                 continue  # committed (DONE) or removed: no longer awaits review
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
+            item['rdeps'] = self.rdeps(card_packages(item))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
         return {'review': review, 'pending': self.review('pending'), 'other': [row for row in rows if row['task'] not in listed],
@@ -527,7 +567,7 @@ main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
 .qi .n{font-weight:600}.qi .v{color:var(--mute);font-variant-numeric:tabular-nums}.qi .r{color:var(--mute);font-size:12px}
 .qc{display:none}.qopen .qc{display:block}
 header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-h1{font-size:22px;margin:0}h2{font-size:17px;margin:32px 0 12px}.mute{color:var(--mute);font-size:13px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:32px 0 12px}#pendingh{margin-top:0}.mute{color:var(--mute);font-size:13px}
 button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;cursor:pointer}
 button:hover{border-color:var(--accent)}button.primary{background:var(--ok);border-color:var(--ok);color:#fff}
 button:disabled{opacity:.5;cursor:default}
@@ -561,16 +601,17 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .stale{opacity:.45;text-decoration:line-through}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
+.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps div,.rdeps details>b{color:var(--mute)}
 .work{margin:0 0 28px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
-<header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
-<div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="pendingh">Готово, ждёт отправки в girar</h2>
 <div class="cards" id="pending"></div>
+<header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2>Остальные задачи (gita ls)</h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </div></div>
@@ -596,6 +637,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <div class="top"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
+  ${rdepsHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   <div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
@@ -607,6 +649,11 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <div class="comment">${esc(t.comment||'')}</div>
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
+ return names.map(n=>{const d=r[n];const rt=d.runtime||[],bd=(d.build||[]).filter(x=>!rt.includes(x));const all=rt.length+bd.length;
+  const list=(rt.length?'<b>runtime:</b> '+rt.map(esc).join(', '):'')+(bd.length?(rt.length?'<br>':'')+'<b>только BuildRequires:</b> '+bd.map(esc).join(', '):'');
+  const head=`Зависят от ${esc(n)}: ${all}`+(all?` (runtime ${rt.length}, сборка ${(d.build||[]).length})`:' — никто');
+  return all>12?`<details class="rdeps"><summary>${head}</summary>${list}</details>`:`<div class="rdeps">${head}${all?'<div>'+list+'</div>':''}</div>`}).join('')}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
