@@ -188,6 +188,8 @@ class Board:
             elif request and item.get('rework', {}).get('at', '') < request['at']:
                 item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
             live = by_task.get(int(item['task']))
+            if not live and rows and not error:
+                continue  # committed (DONE) or removed: no longer awaits review
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
