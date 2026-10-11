@@ -32,6 +32,8 @@ import time
 
 LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
 CACHE_SECONDS = 20
+# Build histories live per package, not per update queue.
+HISTORY = Path(__file__).resolve().parent.parent / 'history'
 # Task states in which each action of the second list makes sense.
 ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'commit': {'TESTED', 'EPERM'},
@@ -100,6 +102,14 @@ class Board:
         with open(self.directory / 'review-events.jsonl', 'a') as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + '\n')
         return record
+
+    def note_history(self, task, text, user):
+        """Append the user's rework comment to the history of every package of the task."""
+        item = next((item for item in self.review() if int(item['task']) == task), {})
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+        for name in item.get('history', []):
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
 
     def commit(self, task, user=None):
         listed = {int(item['task']) for item in self.review()}
@@ -251,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(code, text.encode(), 'text/plain; charset=utf-8')
         elif self.path.startswith('/history/'):
             name = Path(self.path[len('/history/'):]).name
-            path = self.board.directory / 'history' / f'{name}.md'
+            path = HISTORY / f'{name}.md'
             if path.is_file():
                 self.send(200, path.read_bytes(), 'text/plain; charset=utf-8')
             else:
@@ -259,7 +269,19 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send(404, {'error': 'not found'})
 
+    def same_origin(self):
+        """CSRF guard: JSON only (cross-site needs a CORS preflight we never allow) and matching Origin."""
+        if (self.headers.get('Content-Type') or '').split(';')[0].strip() != 'application/json':
+            return False
+        origin = self.headers.get('Origin')
+        if origin:
+            host = self.headers.get('Host') or ''
+            return origin.split('://', 1)[-1] == host
+        return True
+
     def do_POST(self):
+        if not self.same_origin():
+            return self.send(403, {'error': 'cross-origin request rejected'})
         if not self.authenticate():
             return
         try:
@@ -278,6 +300,7 @@ class Handler(BaseHTTPRequestHandler):
             text = str(body.get('text', '')).strip()
             if not text:
                 return self.send(400, {'error': 'пустой комментарий'})
+            self.board.note_history(task, text, self.user)
             self.send(200, self.board.event('rework', task, text=text, user=self.user))
         else:
             self.send(404, {'error': 'not found'})

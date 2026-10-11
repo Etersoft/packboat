@@ -9,7 +9,7 @@
 The bug list comes from RDB (bug/bugzilla_by_package, sisyphus, open), the text
 from the Bugzilla REST API. With --queue (or --write UPDATE_QUEUE) the result is
 saved to UPDATE_QUEUE/evidence/bugs/PACKAGE.md, and a pointer is appended once to
-UPDATE_QUEUE/history/PACKAGE.md so update/review agents see it.
+history/PACKAGE.md of this repository (one history per package) so update/review agents see it.
 """
 import argparse
 import json
@@ -75,8 +75,8 @@ def save(queue, name, text, bugs):
     path = queue / 'evidence/bugs' / f'{name}.md'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    history = queue / 'history' / f'{name}.md'
-    marker = f'evidence/bugs/{name}.md'
+    history = Path(__file__).resolve().parent.parent / 'history' / f'{name}.md'
+    marker = str(path)
     if bugs and (not history.exists() or marker not in history.read_text()):
         history.parent.mkdir(parents=True, exist_ok=True)
         ids = ', '.join(f'#{bug["id"]}' for bug in bugs)
