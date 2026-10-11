@@ -561,13 +561,13 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .stale{opacity:.45;text-decoration:line-through}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
-.work{margin:14px 0}.work table{margin-top:6px}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
+.work{margin:0 0 28px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
+<div id="work"></div>
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
-<div id="work"></div>
 <h2 id="pendingh">Готово, ждёт отправки в girar</h2>
 <div class="cards" id="pending"></div>
 <h2>Остальные задачи (gita ls)</h2>
@@ -633,7 +633,7 @@ const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unav
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 async function loadWork(){try{const r=await fetch('/api/work');const w=await r.json();
- $('#work').innerHTML=w.work.length?`<div class="card work"><b>Сейчас локально · ${w.work.length}</b> <span class="mute">${esc(w.at)}</span><table>${w.work.map(i=>`<tr><td><b>${esc(i.package)}</b></td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td></tr>`).join('')}</table></div>`:'';}catch(e){}}
+ $('#work').innerHTML=w.work.length?`<header><h1>Сейчас локально · ${w.work.length}</h1><span class="mute">${esc(w.at)}</span></header><div class="card work"><table>${w.work.map(i=>`<tr><td><b>${esc(i.package)}</b></td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td></tr>`).join('')}</table></div>`:'';}catch(e){}}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
