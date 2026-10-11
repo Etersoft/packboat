@@ -566,8 +566,8 @@ main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
 .qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
 .qi .n{font-weight:600}.qi .v{color:var(--mute);font-variant-numeric:tabular-nums}.qi .r{color:var(--mute);font-size:12px}
 .qc{display:none}.qopen .qc{display:block}
-header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-h1{font-size:22px;margin:0}h2{font-size:17px;margin:32px 0 12px}#pendingh{margin-top:0}.mute{color:var(--mute);font-size:13px}
+header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin:32px 0 14px}
+h1,h2{font-size:22px;font-weight:700;margin:0}h2{margin:32px 0 14px}.mute{color:var(--mute);font-size:13px}
 button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;cursor:pointer}
 button:hover{border-color:var(--accent)}button.primary{background:var(--ok);border-color:var(--ok);color:#fff}
 button:disabled{opacity:.5;cursor:default}
@@ -601,14 +601,15 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .stale{opacity:.45;text-decoration:line-through}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
+.layout>div{margin-top:-32px}
 .rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps div,.rdeps details>b{color:var(--mute)}
-.work{margin:0 0 28px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
+.work{margin:0}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
-<h2 id="pendingh">Готово, ждёт отправки в girar</h2>
+<h2 id="pendingh">В работе, ещё не в girar</h2>
 <div class="cards" id="pending"></div>
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
