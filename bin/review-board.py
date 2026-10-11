@@ -157,6 +157,36 @@ class Board:
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
+    def queue(self):
+        """Update queue from the manifest inventory, grouped by status (left column)."""
+        try:
+            rows = json.loads((self.directory / 'inventory.json').read_text())['packages']
+        except (OSError, ValueError, KeyError):
+            return {'groups': [], 'error': 'нет inventory.json'}
+        execution = self.directory / 'evidence/execution'
+        items = []
+        for row in rows:
+            stage = None
+            if row.get('status') == 'in-progress':
+                try:
+                    stage = json.loads((execution / f"{row['name']}.json").read_text()).get('stage')
+                except (OSError, ValueError):
+                    pass
+            build = row.get('build') or {}
+            items.append({'name': row['name'], 'status': row.get('status'), 'current': row.get('current_version'),
+                          'target': row.get('target_version'), 'category': row.get('category'),
+                          'task': row.get('existing_task') or build.get('task'), 'stage': stage,
+                          'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
+                          'reason': row.get('reason') if row.get('status') in ('held', 'blocked', 'needs-disambiguation') else None,
+                          'history': (HISTORY / f"{row['name']}.md").is_file()})
+        order = ['in-progress', 'ready', 'built', 'needs-review', 'pending', 'tested', 'needs-disambiguation',
+                 'blocked', 'held', 'done', 'up-to-date']
+        groups = {}
+        for item in items:
+            groups.setdefault(item['status'], []).append(item)
+        return {'groups': [{'status': status, 'items': sorted(groups[status], key=lambda i: i['name'])}
+                           for status in sorted(groups, key=lambda st: order.index(st) if st in order else 99)]}
+
     def diff(self, task):
         """git show of the tagged (spec) commit of each package in the task."""
         item = next((item for item in self.review() if int(item['task']) == task), None)
@@ -272,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/queue'):
+            self.send(200, self.board.queue())
         elif self.path.startswith('/api/diff'):
             match = re.search(r'task=(\d+)', self.path)
             code, text = self.board.diff(int(match[1])) if match else (400, 'bad request')
@@ -332,7 +364,15 @@ PAGE = r'''<!doctype html>
 @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
+.layout{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start}
+@media (max-width:900px){.layout{grid-template-columns:1fr}}
+#queue{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+#queue h3{font-size:13px;margin:12px 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;cursor:pointer}
+#queue h3:first-child{margin-top:0}
+.qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
+.qi .n{font-weight:600}.qi .v{color:var(--mute);font-variant-numeric:tabular-nums}.qi .r{color:var(--mute);font-size:12px}
+.qc{display:none}.qopen .qc{display:block}
 header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:20px}
 h1{font-size:22px;margin:0}h2{font-size:17px;margin:32px 0 12px}.mute{color:var(--mute);font-size:13px}
 button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;cursor:pointer}
@@ -370,9 +410,11 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 </style></head><body><main>
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div class="cards" id="review"></div>
 <h2>Остальные задачи (gita ls)</h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
+</div></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px">Переделать <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
@@ -418,7 +460,12 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
  toast(r.ok?'Передано агенту: #'+rwTask:'Ошибка отправки')});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
 let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
-$('#refresh').onclick=()=>load(true);load();setInterval(load,30000);
+const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны'};
+let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
+async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
+ $('#queue').innerHTML='<b>Очередь обновлений</b>'+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div></div>`).join('')}</div></div>`).join('')}
+function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
+$('#refresh').onclick=()=>{load(true);loadQueue()};load();loadQueue();setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
