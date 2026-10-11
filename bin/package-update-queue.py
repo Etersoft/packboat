@@ -146,7 +146,9 @@ def refresh_inputs(directory, nickname, specs, selected=None):
                                                        'package_checked_at': dates})
 
 
-def matching_tasks(data, name, target):
+def matching_tasks(data, name, target, current=None):
+    """Open Sisyphus tasks building NAME at TARGET or newer; a task older than (or equal to)
+    the current Sisyphus version is stale and never blocks the package."""
     result = []
     for task in data.get('tasks', []):
         if task.get('task_repo') != 'sisyphus' or task.get('task_state') in ('DONE', 'DELETED', 'CANCELLED'):
@@ -159,6 +161,8 @@ def matching_tasks(data, name, target):
             evr = subtask.get('subtask_srpm_evr') or subtask.get('subtask_tag_name') or ''
             version = evr.rsplit('-', 1)[0] if '-' in evr else evr
             comparison = compare_versions(version, target) if version and target else None
+            if current and version and (compare_versions(version, current) or 0) <= 0:
+                continue
             if comparison is None or comparison >= 0:
                 result.append({'task': task['task_id'], 'state': task['task_state'],
                                'owner': task['task_owner'], 'version_release': evr})
@@ -591,7 +595,7 @@ def reconcile_live(directory, row):
     acl = read_json(directory / 'evidence/rdb-acl.json', {}).get('packages', {}).get(name)
     row['acl'] = acl or {'allowed': None, 'members': [], 'maintainer': snapshot['maintainer']}
     tasks = matching_tasks(read_json(directory / 'evidence/tasks' / f'{name}.json', {}),
-                           name, row.get('target_version'))
+                           name, row.get('target_version'), version)
     row['rdb_tasks'] = tasks
     target = row.get('target_version')
     comparison = compare_versions(target, version) if target and version else None
