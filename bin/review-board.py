@@ -7,6 +7,10 @@ UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
               "level": "version|spec|rework", "comment": "...", "history": ["treeline"]}]}
 
+Built and reviewed packages not yet in girar (e.g. waiting for signing) go to
+  "pending": [{"packages": ["aws-lc 1.71.0 -> 5.11.0"], "level": ..., "comment": ...,
+               "waiting": "rpmbs -G", "history": ["aws-lc"]}]
+and are shown in a separate section; their "Переделать" is a package rework.
 A rework request shows on the card as "requested" until the agent sets
 "rework": {"status": "working"|"done", "at": <request time>, "text": ..., "note": ...} in review-board.json.
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
@@ -51,9 +55,9 @@ class Board:
         self.ls_error = None
         self.subtasks_cache = {}
 
-    def review(self):
+    def review(self, key='tasks'):
         try:
-            return json.loads((self.directory / 'review-board.json').read_text()).get('tasks', [])
+            return json.loads((self.directory / 'review-board.json').read_text()).get(key, [])
         except (OSError, ValueError):
             return []
 
@@ -95,7 +99,7 @@ class Board:
         try:
             for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
                 event = json.loads(line)
-                if event.get('kind') == 'rework':
+                if event.get('kind') == 'rework' and event.get('task'):  # package reworks have no task
                     requests[int(event['task'])] = event
         except (OSError, ValueError):
             pass
@@ -110,7 +114,7 @@ class Board:
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
-        return {'review': review, 'other': [row for row in rows if row['task'] not in listed],
+        return {'review': review, 'pending': self.review('pending'), 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
@@ -481,6 +485,8 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div class="cards" id="review"></div>
+<h2 id="pendingh">Готово, ждёт отправки в girar</h2>
+<div class="cards" id="pending"></div>
 <h2>Остальные задачи (gita ls)</h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </div></div>
@@ -511,6 +517,11 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
+ $('#pendingh').style.display=s.pending.length?'':'none';
+ $('#pending').innerHTML=s.pending.map(t=>`<div class="card">
+  <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт отправки')}</span></div>
+  <div class="comment">${esc(t.comment||'')}</div>
+  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
