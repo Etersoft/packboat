@@ -7,16 +7,23 @@ UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
               "level": "version|spec|rework", "comment": "...", "history": ["treeline"]}]}
 
+A rework request shows on the card as "requested" until the agent sets
+"rework": {"status": "working"|"done", "at": <request time>, "text": ..., "note": ...} in review-board.json.
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
   Commit   -> runs `gita commit TASK` right away, logs the result;
   Rework   -> logs the user's text for the agent.
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
 Second list: `gita ls` tasks not on the review list, with run / commit / remove buttons.
+Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes in config.md:
+service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW_BOARD_PRINCIPALS
+(empty = any authenticated); the user is recorded in review-events.jsonl.
 """
 import argparse
+import base64
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -66,8 +73,21 @@ class Board:
     def state(self, force=False):
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
+        requests = {}
+        try:
+            for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
+                event = json.loads(line)
+                if event.get('kind') == 'rework':
+                    requests[int(event['task'])] = event
+        except (OSError, ValueError):
+            pass
         review = []
         for item in self.review():
+            request = requests.get(int(item['task']))
+            if request and not item.get('rework'):
+                item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
+            elif request and item.get('rework', {}).get('at', '') < request['at']:
+                item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
             live = by_task.get(int(item['task']))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
@@ -81,7 +101,7 @@ class Board:
             stream.write(json.dumps(record, ensure_ascii=False) + '\n')
         return record
 
-    def commit(self, task):
+    def commit(self, task, user=None):
         listed = {int(item['task']) for item in self.review()}
         if task not in listed:
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
@@ -91,11 +111,11 @@ class Board:
             return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
         result = subprocess.run(['gita', 'commit', str(task)], capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
-        self.event('commit', task, rc=result.returncode, output=output[-2000:])
+        self.event('commit', task, user=user, rc=result.returncode, output=output[-2000:])
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
-    def action(self, task, action, message):
+    def action(self, task, action, message, user=None):
         """run / commit / rm for any own task from gita ls (the second list)."""
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
@@ -106,7 +126,7 @@ class Board:
         command = ['gita', action, str(task)] + (['-m', message] if message and action != 'rm' else [])
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
-        self.event(action, task, message=message, rc=result.returncode, output=output[-2000:])
+        self.event(action, task, user=user, message=message, rc=result.returncode, output=output[-2000:])
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
@@ -132,8 +152,37 @@ class Board:
         return 200, '\n'.join(parts)
 
 
+class Kerberos:
+    """SPNEGO acceptor: returns the client principal or None."""
+    def __init__(self, keytab, principals):
+        import gssapi  # python3-module-gssapi; only needed when enabled
+        self.gssapi = gssapi
+        if keytab:
+            os.environ['KRB5_KTNAME'] = keytab
+        self.credentials = gssapi.Credentials(usage='accept')
+        self.principals = set(principals)
+
+    def accept(self, header):
+        if not header or not header.startswith('Negotiate '):
+            return None, None
+        try:
+            context = self.gssapi.SecurityContext(creds=self.credentials, usage='accept')
+            token = context.step(base64.b64decode(header.split(None, 1)[1]))
+        except (self.gssapi.exceptions.GSSError, ValueError):
+            return None, None
+        if not context.complete:
+            return None, token
+        return str(context.initiator_name), token
+
+    def allowed(self, principal):
+        return not self.principals or principal in self.principals
+
+
 class Handler(BaseHTTPRequestHandler):
     board = None
+    kerberos = None
+    fqdn = None
+    user = None
 
     def log_message(self, *args):
         pass
@@ -147,7 +196,51 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def authenticate(self):
+        """Privileged requests: True when allowed; otherwise a 401/403 has been sent."""
+        if not self.kerberos:
+            return True
+        principal, token = self.kerberos.accept(self.headers.get('Authorization'))
+        self.reply_token = token
+        if principal and self.kerberos.allowed(principal):
+            self.user = principal
+            return True
+        if principal:
+            self.send(403, {'error': f'{principal}: нет доступа'})
+        else:
+            self.send(401, {'error': 'нужна аутентификация Kerberos (Negotiate)'})
+        return False
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        if self.kerberos:
+            token = getattr(self, 'reply_token', None)
+            if code == 401:
+                self.send_header('WWW-Authenticate', 'Negotiate')
+            elif token:
+                self.send_header('WWW-Authenticate', 'Negotiate ' + base64.b64encode(token).decode())
+
+    def redirect_to_fqdn(self):
+        """Kerberos needs the FQDN: send short host names there (like wine-rebased webui)."""
+        if not self.fqdn:
+            return False
+        host = (self.headers.get('Host') or '').split(':')[0]
+        if host and host != self.fqdn and not host.startswith('127.') and host != 'localhost':
+            self.send_response(302)
+            self.send_header('Location', f'http://{self.fqdn}:{self.server.server_address[1]}{self.path}')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return True
+        return False
+
     def do_GET(self):
+        if self.redirect_to_fqdn():
+            return
+        if self.path.startswith('/api/whoami'):
+            # The page calls this to make the browser negotiate; viewing stays open.
+            if self.authenticate():
+                self.send(200, {'user': self.user, 'kerberos': bool(self.kerberos)})
+            return
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/state'):
@@ -167,23 +260,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404, {'error': 'not found'})
 
     def do_POST(self):
+        if not self.authenticate():
+            return
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
             task = int(body['task'])
         except (ValueError, KeyError):
             return self.send(400, {'error': 'bad request'})
         if self.path == '/api/commit':
-            code, result = self.board.commit(task)
+            code, result = self.board.commit(task, self.user)
             self.send(code, result)
         elif self.path in ('/api/run', '/api/gcommit', '/api/rm'):
             action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm'}[self.path]
-            code, result = self.board.action(task, action, str(body.get('message', '')).strip())
+            code, result = self.board.action(task, action, str(body.get('message', '')).strip(), self.user)
             self.send(code, result)
         elif self.path == '/api/rework':
             text = str(body.get('text', '')).strip()
             if not text:
                 return self.send(400, {'error': 'пустой комментарий'})
-            self.send(200, self.board.event('rework', task, text=text))
+            self.send(200, self.board.event('rework', task, text=text, user=self.user))
         else:
             self.send(404, {'error': 'not found'})
 
@@ -227,6 +322,8 @@ button.sm{padding:3px 9px;font-size:13px;margin:0 3px 3px 0}button.danger{color:
 .acts{white-space:nowrap}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
 dialog#hist{width:min(1000px,96vw)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
+.rework{border-left:3px solid var(--warn);padding:6px 10px;margin:0 0 12px;background:var(--bg);border-radius:6px;font-size:14px}
+.rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -246,11 +343,12 @@ const LV={version:'новая версия',spec:'исправления спе�
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
- $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
+ $('#upd').textContent=(WHO?WHO+' · ':'')+'обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  $('#review').innerHTML=s.review.length?s.review.map(t=>{const st=t.live.state;return `<div class="card">
   <div class="top"><span class="task">#${t.task}</span><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
+  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
@@ -272,6 +370,7 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
  const r=await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})});
  toast(r.ok?'Передано агенту: #'+rwTask:'Ошибка отправки')});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
+let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
 $('#refresh').onclick=()=>load(true);load();setInterval(load,30000);
 </script></body></html>'''
 
@@ -292,6 +391,11 @@ def main():
     config = (Path(__file__).resolve().parent.parent / 'config.md').read_text()
     match = re.search(r'^REVIEW_BOARD_HOSTS:\s*(.+)$', config, re.M)
     hosts = args.host or (match[1].split() if match else ['127.0.0.1'])
+    setting = lambda key: (re.search(rf'^{key}:[ \t]*(.*)$', config, re.M) or [None, ''])[1].strip()
+    Handler.fqdn = setting('REVIEW_BOARD_FQDN') or None
+    if setting('REVIEW_BOARD_KERBEROS').lower() in ('yes', 'true', '1', 'on'):
+        Handler.kerberos = Kerberos(os.path.expanduser(setting('REVIEW_BOARD_KEYTAB')), setting('REVIEW_BOARD_PRINCIPALS').split())
+        print('kerberos: on' + (f', allowed: {setting("REVIEW_BOARD_PRINCIPALS")}' if setting('REVIEW_BOARD_PRINCIPALS') else ''), flush=True)
     servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
