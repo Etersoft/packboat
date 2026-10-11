@@ -398,6 +398,16 @@ def select_target(row):
     return selected, 'watcher', None
 
 
+def worked_version(state, previous):
+    """Version the recorded work was done for: the built/executed EVR wins over a
+    target that may have advanced after the work was recorded."""
+    for record in (state.get('execution'), state.get('build')):
+        version = (record or {}).get('version') if isinstance(record, dict) else None
+        if isinstance(version, str) and version:
+            return re.sub(r'-alt[^-]*$', '', version)
+    return previous.get('target_version')
+
+
 def render(directory, watch, specs):
     old = override_rows(read_json(directory / 'inventory.json', {}))
     present = set(watch)
@@ -507,8 +517,8 @@ def render(directory, watch, specs):
                     row[key] = previous[key]
             row['target_version'] = (state.get('execution') or {}).get('target_version', row['target_version'])
         elif (state.get('status') in ('done', 'built', 'tested', 'blocked', 'failed') and
-              previous.get('target_version') and row['target_version'] and
-              previous['target_version'] != row['target_version']):
+              worked_version(state, previous) and row['target_version'] and
+              worked_version(state, previous) != row['target_version']):
             history = list(previous.get('history', []))
             history.append({key: state.get(key) for key in
                             ('target_version', 'status', 'execution', 'build', 'review', 'existing_task')})
