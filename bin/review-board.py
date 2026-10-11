@@ -25,6 +25,10 @@ import time
 
 LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
 CACHE_SECONDS = 20
+# Task states in which each action of the second list makes sense.
+ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
+           'commit': {'TESTED', 'EPERM'},
+           'rm': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'}}
 
 
 class Board:
@@ -68,6 +72,7 @@ class Board:
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review}
         return {'review': review, 'other': [row for row in rows if row['task'] not in listed],
+                'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
     def event(self, kind, task, **data):
@@ -93,8 +98,11 @@ class Board:
     def action(self, task, action, message):
         """run / commit / rm for any own task from gita ls (the second list)."""
         rows, _ = self.gita_ls(force=True)
-        if not any(row['task'] == task for row in rows):
+        live = next((row for row in rows if row['task'] == task), None)
+        if not live:
             return 400, {'error': f'задачи {task} нет в gita ls'}
+        if live['state'] not in ALLOWED[action]:
+            return 409, {'error': f'{action} недоступен в состоянии {live["state"]}'}
         command = ['gita', action, str(task)] + (['-m', message] if message and action != 'rm' else [])
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
@@ -247,7 +255,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :'<div class="card mute">Нет задач на согласование.</div>';
- $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts"><button class="sm" onclick="act('run',${t.task},'${esc(t.branch)}',this)">run</button><button class="sm" onclick="act('gcommit',${t.task},'${esc(t.branch)}',this)">commit</button><button class="sm danger" onclick="act('rm',${t.task},'${esc(t.branch)}',this)">remove</button></td></tr>`).join('');}
+ $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
