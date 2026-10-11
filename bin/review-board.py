@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import urllib.request
 import time
@@ -132,6 +133,8 @@ def load_module(name, filename):
 
 
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
+SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
+SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
 def card_packages(item):
@@ -143,6 +146,7 @@ class Board:
     def __init__(self, directory):
         self.directory = directory
         self.rdeps_pending = set()
+        self.sync_at = 0
         self.lock = threading.Lock()
         self.ls_at = 0
         self.ls_rows = []
@@ -329,8 +333,19 @@ class Board:
                                'evr': evr, 'stale': stale})
         return result
 
+    def sync_queue(self):
+        try:
+            changed = SYNC.sync(self.directory)
+            if changed:  # SYNC.sync has re-rendered the inventory
+                print('queue sync: ' + '; '.join(changed), flush=True)
+        except Exception as error:
+            print(f'queue sync: {error}', flush=True)
+
     def queue(self):
         """Update queue from the manifest inventory, grouped by status (left column)."""
+        if time.time() - self.sync_at > SYNC_EVERY:  # record published/committed tasks in the queue
+            self.sync_at = time.time()
+            threading.Thread(target=self.sync_queue, daemon=True).start()
         try:
             rows = json.loads((self.directory / 'inventory.json').read_text())['packages']
         except (OSError, ValueError, KeyError):

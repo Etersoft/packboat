@@ -633,6 +633,28 @@ def reconcile_live(directory, row):
             row['status'] = 'acl-unavailable' if not acl else 'needs-approval'
             row['reason'] = ('No ACL record in RDB' if not acl else
                              f'Maintainer {snapshot["maintainer"]} is not in package ACL or its groups')
+        elif not row.get('maintainer_note') and not own_package(row, acl, snapshot['maintainer']):
+            row['status'] = 'held'
+            row['reason'] = (f'Foreign package: ACL leader {(acl.get("members") or ["?"])[0]}, recent releases by others '
+                             f'(access only through a group). Mark maintainer_note in overrides to update.')
+
+
+def own_package(row, acl, nickname):
+    """lav maintains a package when he is first in its ACL, or when the ACL starts with a group
+    and one of the last three %changelog entries is his (group-maintained packages he releases)."""
+    members = acl.get('members') or []
+    if members and members[0] == nickname:
+        return True
+    if not members:
+        return True  # members unknown: keep the ACL decision
+    if not members[0].startswith('@'):
+        return False
+    try:
+        text = Path(row.get('spec_path') or '').read_text(errors='replace')
+    except OSError:
+        return True  # no spec to judge by: keep the ACL decision
+    entries = re.findall(r'^\* .*?<([^>@]+)@', text.split('%changelog', 1)[-1], re.M)[:3]
+    return nickname in entries
 
 
 def main():
