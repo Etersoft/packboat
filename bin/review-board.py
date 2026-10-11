@@ -193,7 +193,7 @@ class Board:
                           'target': row.get('target_version'), 'category': row.get('category'),
                           'task': row.get('existing_task') or build.get('task'), 'stage': stage,
                           'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
-                          'reason': row.get('reason') if row.get('status') in ('held', 'blocked', 'needs-disambiguation') else None,
+                          'reason': row.get('reason') or row.get('current_error') if row.get('status') in ('held', 'blocked', 'needs-disambiguation', 'current-version-unavailable') else None,
                           'history': (HISTORY / f"{row['name']}.md").is_file()})
             if items[-1]['task']:
                 try:
@@ -201,7 +201,7 @@ class Board:
                 except ValueError:
                     pass
         order = ['in-progress', 'ready', 'built', 'needs-review', 'pending', 'tested', 'needs-disambiguation',
-                 'blocked', 'held', 'done', 'up-to-date']
+                 'current-version-unavailable', 'blocked', 'held', 'done', 'up-to-date']
         groups = {}
         for item in items:
             groups.setdefault(item['status'], []).append(item)
@@ -358,8 +358,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
+        except ValueError:
+            return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/package-rework':
+            name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
+            if not re.fullmatch(r'[\w.+-]+', name) or not text:
+                return self.send(400, {'error': 'нужны пакет и комментарий'})
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+                stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» в очереди, {stamp}): {' '.join(text.split())}\n")
+            return self.send(200, self.board.event('rework', None, package=name, text=text, user=self.user))
+        try:
             task = int(body['task'])
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError):
             return self.send(400, {'error': 'bad request'})
         if self.path == '/api/commit':
             code, result = self.board.commit(task, self.user)
@@ -477,16 +488,20 @@ async function showDiff(task){$('#htitle').textContent='Diff коммита #'+t
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
-let rwTask=0;function rework(task){rwTask=task;$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
+let rwTask=0;function rework(task){rwTask=task;rwPkg='';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
 $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='send')return;const text=$('#rwtext').value.trim();if(!text)return;
- const r=await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})});
- toast(r.ok?'Передано агенту: #'+rwTask:'Ошибка отправки')});
+ const r=rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
+  :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
+ toast(r.ok?'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg):'Ошибка отправки');rwPkg=''});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
 let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
-const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны'};
+const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
- $('#queue').innerHTML='<b>Очередь обновлений</b>'+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div></div>`).join('')}</div></div>`).join('')}
+ const total=q.groups.reduce((n,g)=>n+g.items.length,0);
+ $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}</div>`).join('')}</div></div>`).join('')}
+const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
+let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 $('#refresh').onclick=()=>{load(true);loadQueue()};load();loadQueue();setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
