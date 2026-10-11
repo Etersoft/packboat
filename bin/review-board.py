@@ -602,7 +602,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
-.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps div,.rdeps details>b{color:var(--mute)}
+.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .work{margin:0}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
@@ -651,10 +651,9 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
- return names.map(n=>{const d=r[n];const rt=d.runtime||[],bd=(d.build||[]).filter(x=>!rt.includes(x));const all=rt.length+bd.length;
-  const list=(rt.length?'<b>runtime:</b> '+rt.map(esc).join(', '):'')+(bd.length?(rt.length?'<br>':'')+'<b>только BuildRequires:</b> '+bd.map(esc).join(', '):'');
-  const head=`Зависят от ${esc(n)}: ${all}`+(all?` (runtime ${rt.length}, сборка ${(d.build||[]).length})`:' — никто');
-  return all>12?`<details class="rdeps"><summary>${head}</summary>${list}</details>`:`<div class="rdeps">${head}${all?'<div>'+list+'</div>':''}</div>`}).join('')}
+ const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
+  return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
+ return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>Зависят от ${esc(n)}</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
