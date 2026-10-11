@@ -46,6 +46,83 @@ ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'rm': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'}}
 
 
+PACKAGE_ROOT = '/srv/lav/Projects/git-alt/'
+# build tools -> stage shown on the page; the most specific running stage wins
+STAGES = [('rpmgs', 'загрузка исходников'), ('rpmrb', 'обновление версии'), ('gear', 'подготовка srpm'),
+          ('rpmbb', 'тестовая сборка'), ('rpmbsh', 'сборка'), ('hsh-rebuild', 'сборка в hasher'),
+          ('loginhsh', 'проверка установки'), ('review-task.sh', 'проверки спека'),
+          ('gui-smoke-test.sh', 'GUI-тест'), ('service-container-test.sh', 'сервисный тест'),
+          ('rpmbs', 'подпись и отправка в girar'), ('gpush', 'отправка в gitery')]
+TOOLS = {tool: rank for rank, (tool, _) in enumerate(STAGES)}
+HZ = os.sysconf('SC_CLK_TCK')
+
+
+def local_work():
+    """Packages being worked on right now, from the running build processes of this user."""
+    uid, procs = os.getuid(), {}
+    boot = time.time() - float(Path('/proc/uptime').read_text().split()[0])
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            if os.stat(f'/proc/{pid}').st_uid != uid:
+                continue
+            argv = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            procs[int(pid)] = {'argv': [a.decode(errors='replace') for a in argv if a], 'ppid': int(stat[1]),
+                               'start': boot + int(stat[19]) / HZ, 'cwd': os.readlink(f'/proc/{pid}/cwd')}
+        except (OSError, IndexError, ValueError):
+            continue
+    work = {}
+    for pid, proc in procs.items():
+        argv = proc['argv']
+        tool = next((Path(a).name for a in argv[:3] if Path(a).name in TOOLS), None)
+        if not tool:
+            continue
+        # package: the checkout this process (or its nearest ancestor) runs in
+        package, cur = None, pid
+        while cur in procs and not package:
+            cwd = procs[cur]['cwd']
+            if cwd.startswith(PACKAGE_ROOT):
+                package = Path(cwd).relative_to(PACKAGE_ROOT).parts[1:2]
+                package = package[0] if package else None
+            cur = procs[cur]['ppid']
+        if not package:
+            rpm = next((a for a in argv if a.endswith('.rpm')), '')
+            package = re.sub(r'-[^-]+-[^-]+\.[^.]+\.rpm$', '', Path(rpm).name) if rpm else None
+        if not package:
+            continue
+        slot = next((m[1] for a in argv for m in [re.search(r'(hasher-[\w.-]+?)(?:/|$)', a)] if m), '')
+        item = work.setdefault(package, {'package': package, 'rank': -1, 'start': proc['start'], 'log': None})
+        item['start'] = min(item['start'], proc['start'])
+        if TOOLS[tool] > item['rank']:
+            item.update(rank=TOOLS[tool], stage=dict(STAGES)[tool])
+        if slot and not item.get('slot'):
+            item['slot'] = slot
+        try:
+            out = os.readlink(f'/proc/{pid}/fd/1')
+            if out.startswith('/') and not out.startswith(('/dev/', '/proc/')) and os.path.isfile(out) \
+                    and not item['log']:
+                item['log'] = out
+        except OSError:
+            pass
+    rows = []
+    for item in work.values():
+        if item['log']:
+            try:
+                with open(item['log'], 'rb') as f:
+                    f.seek(max(0, os.path.getsize(item['log']) - 200000))
+                    tail = f.read().decode(errors='replace')
+                steps = re.findall(r'Executing\((%\w+)\)', tail)
+                lines = [l.strip() for l in tail.splitlines() if l.strip()]
+                item['rpm_stage'] = steps[-1] if steps else ''
+                item['last'] = lines[-1][-160:] if lines else ''
+            except OSError:
+                pass
+        item['minutes'] = int((time.time() - item.pop('start')) / 60)
+        item.pop('rank')
+        rows.append(item)
+    return sorted(rows, key=lambda r: -r['minutes'])
+
+
 class Board:
     def __init__(self, directory):
         self.directory = directory
@@ -363,6 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/work'):
+            self.send(200, {'work': local_work(), 'at': datetime.now().strftime('%H:%M:%S')})
         elif self.path.startswith('/api/queue'):
             self.send(200, self.board.queue())
         elif self.path.startswith('/api/diff'):
@@ -480,10 +559,12 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .stale{opacity:.45;text-decoration:line-through}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
+.work{margin-bottom:14px}.work table{margin-top:6px}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<div id="work"></div>
 <div class="cards" id="review"></div>
 <h2 id="pendingh">Готово, ждёт отправки в girar</h2>
 <div class="cards" id="pending"></div>
@@ -549,7 +630,9 @@ async function loadQueue(){const r=await fetch('/api/queue');const q=await r.jso
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
-$('#refresh').onclick=()=>{load(true);loadQueue()};load();loadQueue();setInterval(loadQueue,30000);setInterval(load,30000);
+async function loadWork(){try{const r=await fetch('/api/work');const w=await r.json();
+ $('#work').innerHTML=w.work.length?`<div class="card work"><b>Сейчас локально · ${w.work.length}</b> <span class="mute">${esc(w.at)}</span><table>${w.work.map(i=>`<tr><td><b>${esc(i.package)}</b></td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td></tr>`).join('')}</table></div>`:'';}catch(e){}}
+$('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
