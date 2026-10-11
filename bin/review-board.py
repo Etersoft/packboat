@@ -5,7 +5,7 @@
 
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
-              "level": "version|spec|rework", "comment": "...", "history": ["treeline"]}]}
+              "level": "new|version|spec|rework", "comment": "...", "history": ["treeline"]}]}
 
 Built and reviewed packages not yet in girar (e.g. waiting for signing) go to
   "pending": [{"packages": ["aws-lc 1.71.0 -> 5.11.0"], "level": ..., "comment": ...,
@@ -511,9 +511,9 @@ PAGE = r'''<!doctype html>
 <title>Задачи на проверку</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
---l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229}
+--l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229;--l4:#e6effc;--l4i:#1f4f9a}
 @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
---l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93}}
+--l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
 .layout{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start}
@@ -535,7 +535,7 @@ button:disabled{opacity:.5;cursor:default}
 .task{font-weight:650;font-size:16px;font-variant-numeric:tabular-nums}
 .pkgs{font-weight:600}
 .badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
-.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}
+.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}
 .st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
 .st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED,.st.EPERM{color:var(--bad);border-color:var(--bad)}
 .st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
@@ -581,7 +581,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};load()}
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/';  // task link as in gita ls
-const LV={version:'новая версия',spec:'исправления спека',rework:'большая переделка'};
+const LV={new:'новый пакет',version:'новая версия',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
