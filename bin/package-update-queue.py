@@ -73,7 +73,7 @@ def acl_access(members, groups, nickname):
 
 def refresh_inputs(directory, nickname, specs, selected=None):
     """Fetch one complete RDB snapshot before replacing any queue input."""
-    watch_data = api_get('site/watch_by_maintainer', maintainer_nickname=nickname, by_acl='by_nick')
+    watch_data = api_get('site/watch_by_maintainer', maintainer_nickname=nickname, by_acl='by_nick_or_group')
     watch_rows = watch_data['packages']
     if watch_data['length'] != len(watch_rows):
         raise ValueError('incomplete watcher response')
@@ -85,7 +85,12 @@ def refresh_inputs(directory, nickname, specs, selected=None):
         if not re.fullmatch(r'[A-Za-z0-9_+.-]+', fields[0]):
             raise ValueError('invalid package name')
         lines.append('\t'.join(fields))
-    names = sorted({row['pkg_name'] for row in watch_rows} |
+    # Rows the watcher does not know (repology etc.) survive refreshes in watch-extra.tsv.
+    extra = directory / 'watch-extra.tsv'
+    extra_watch = read_watch(extra) if extra.exists() else {}
+    lines += ['\t'.join((name, row['watch_current_version'], row['version'], row['url']))
+              for name, rows in extra_watch.items() for row in rows]
+    names = sorted({row['pkg_name'] for row in watch_rows} | set(extra_watch) |
                    set(override_rows(read_json(directory / 'inventory.json', {}))))
     if selected is not None:
         selected = {selected} if isinstance(selected, str) else set(selected)
