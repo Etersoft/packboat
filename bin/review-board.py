@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Local review board for girar tasks prepared by the update agents.
+
+  review-board.py [--port 8790] [--host 127.0.0.1] UPDATE_QUEUE_DIR
+
+UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
+  {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"],
+              "level": "version|spec|rework", "comment": "...", "history": ["treeline"]}]}
+
+Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
+  Commit   -> runs `gita commit TASK` right away, logs the result;
+  Rework   -> logs the user's text for the agent.
+Second list: `gita ls` tasks not on the review list.
+"""
+import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
+CACHE_SECONDS = 20
+
+
+class Board:
+    def __init__(self, directory):
+        self.directory = directory
+        self.lock = threading.Lock()
+        self.ls_at = 0
+        self.ls_rows = []
+        self.ls_error = None
+
+    def review(self):
+        try:
+            return json.loads((self.directory / 'review-board.json').read_text()).get('tasks', [])
+        except (OSError, ValueError):
+            return []
+
+    def gita_ls(self, force=False):
+        with self.lock:
+            if force or time.time() - self.ls_at > CACHE_SECONDS:
+                try:
+                    out = subprocess.run(['gita', 'ls'], capture_output=True, text=True, timeout=90).stdout
+                    rows = []
+                    for line in out.splitlines():
+                        match = LS_RE.match(line.strip())
+                        if match:
+                            task, state, attempt, branch, rest = match.groups()
+                            rows.append({'task': int(task), 'state': state, 'try': attempt,
+                                         'branch': branch, 'subtasks': rest})
+                    self.ls_rows, self.ls_error = rows, None
+                except (OSError, subprocess.SubprocessError) as error:
+                    self.ls_error = str(error)
+                self.ls_at = time.time()
+            return self.ls_rows, self.ls_error
+
+    def state(self, force=False):
+        rows, error = self.gita_ls(force)
+        by_task = {row['task']: row for row in rows}
+        review = []
+        for item in self.review():
+            live = by_task.get(int(item['task']))
+            review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
+        listed = {int(item['task']) for item in review}
+        return {'review': review, 'other': [row for row in rows if row['task'] not in listed],
+                'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
+
+    def event(self, kind, task, **data):
+        record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'kind': kind, 'task': task, **data}
+        with open(self.directory / 'review-events.jsonl', 'a') as stream:
+            stream.write(json.dumps(record, ensure_ascii=False) + '\n')
+        return record
+
+    def commit(self, task):
+        listed = {int(item['task']) for item in self.review()}
+        if task not in listed:
+            return 400, {'error': f'задачи {task} нет в списке на согласование'}
+        rows, _ = self.gita_ls(force=True)
+        live = next((row for row in rows if row['task'] == task), None)
+        if not live or live['state'] != 'TESTED':
+            return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
+        result = subprocess.run(['gita', 'commit', str(task)], capture_output=True, text=True, timeout=300)
+        output = (result.stdout + result.stderr).strip()
+        self.event('commit', task, rc=result.returncode, output=output[-2000:])
+        self.gita_ls(force=True)
+        return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
+
+
+class Handler(BaseHTTPRequestHandler):
+    board = None
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, kind='application/json; charset=utf-8'):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == '/':
+            self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/state'):
+            self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/history/'):
+            name = Path(self.path[len('/history/'):]).name
+            path = self.board.directory / 'history' / f'{name}.md'
+            if path.is_file():
+                self.send(200, path.read_bytes(), 'text/plain; charset=utf-8')
+            else:
+                self.send(404, {'error': 'нет истории'})
+        else:
+            self.send(404, {'error': 'not found'})
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
+            task = int(body['task'])
+        except (ValueError, KeyError):
+            return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/commit':
+            code, result = self.board.commit(task)
+            self.send(code, result)
+        elif self.path == '/api/rework':
+            text = str(body.get('text', '')).strip()
+            if not text:
+                return self.send(400, {'error': 'пустой комментарий'})
+            self.send(200, self.board.event('rework', task, text=text))
+        else:
+            self.send(404, {'error': 'not found'})
+
+
+PAGE = r'''<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Задачи на проверку</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
+--l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
+--l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:32px 0 12px}.mute{color:var(--mute);font-size:13px}
+button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;cursor:pointer}
+button:hover{border-color:var(--accent)}button.primary{background:var(--ok);border-color:var(--ok);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.cards{display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.task{font-weight:650;font-size:16px;font-variant-numeric:tabular-nums}
+.pkgs{font-weight:600}
+.badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
+.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}
+.st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
+.st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED,.st.EPERM{color:var(--bad);border-color:var(--bad)}
+.st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
+.comment{margin:10px 0 12px;white-space:pre-wrap}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.spacer{flex:1}
+a{color:var(--accent)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+td,th{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{color:var(--mute);font-weight:600;font-size:12px}tr:last-child td{border-bottom:0}
+.sub{word-break:break-word}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(560px,92vw);padding:18px}
+dialog::backdrop{background:rgba(0,0,0,.35)}textarea{width:100%;min-height:140px;font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border-radius:8px;max-height:50vh;overflow:auto}
+#toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
+.legend{display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
+</style></head><body><main>
+<header><h1>Задачи на проверку</h1><span class="legend"><span class="badge lv-version">новая версия</span><span class="badge lv-spec">исправления спека</span><span class="badge lv-rework">большая переделка</span></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<div class="cards" id="review"></div>
+<h2>Остальные задачи (gita ls)</h2>
+<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th></tr></thead><tbody id="other"></tbody></table>
+</main>
+<dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px">Переделать <span id="rwtask"></span></h3>
+<p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
+<div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<div id="toast"></div>
+<script>
+const LV={version:'новая версия',spec:'исправления спека',rework:'большая переделка'};
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
+async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
+ $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
+ $('#review').innerHTML=s.review.length?s.review.map(t=>{const st=t.live.state;return `<div class="card">
+  <div class="top"><span class="task">#${t.task}</span><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
+  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
+  <div class="comment">${esc(t.comment)}</div>
+  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
+  <span class="spacer"></span><button onclick="rework(${t.task})">Переделать</button>
+  <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
+  :'<div class="card mute">Нет задач на согласование.</div>';
+ $('#other').innerHTML=s.other.map(t=>`<tr><td>#${t.task}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td></tr>`).join('');}
+async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
+ const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
+ toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
+let rwTask=0;function rework(task){rwTask=task;$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
+$('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='send')return;const text=$('#rwtext').value.trim();if(!text)return;
+ const r=await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})});
+ toast(r.ok?'Передано агенту: #'+rwTask:'Ошибка отправки')});
+async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
+$('#refresh').onclick=()=>load(true);load();setInterval(load,30000);
+</script></body></html>'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=8790)
+    args = parser.parse_args()
+    Handler.board = Board(args.directory.resolve())
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f'review board: http://{args.host}:{args.port}/', flush=True)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()
