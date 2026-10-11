@@ -482,8 +482,8 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 </style></head><body><main>
-<header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
+<header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"></div>
 <h2 id="pendingh">Готово, ждёт отправки в girar</h2>
 <div class="cards" id="pending"></div>
