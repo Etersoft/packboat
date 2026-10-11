@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local review board for girar tasks prepared by the update agents.
 
-  review-board.py [--port 8790] [--host 127.0.0.1] UPDATE_QUEUE_DIR
+  review-board.py [--port 8790] [--host 127.0.0.1 [--host builder ...]] UPDATE_QUEUE_DIR
 
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"],
@@ -217,13 +217,16 @@ $('#refresh').onclick=()=>load(true);load();setInterval(load,30000);
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default 127.0.0.1)')
     parser.add_argument('--port', type=int, default=8790)
     args = parser.parse_args()
     Handler.board = Board(args.directory.resolve())
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f'review board: http://{args.host}:{args.port}/', flush=True)
-    server.serve_forever()
+    servers = [ThreadingHTTPServer((host, args.port), Handler) for host in args.host or ['127.0.0.1']]
+    for server in servers[1:]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    for host in args.host or ['127.0.0.1']:
+        print(f'review board: http://{host}:{args.port}/', flush=True)
+    servers[0].serve_forever()
 
 
 if __name__ == '__main__':
