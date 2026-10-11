@@ -173,6 +173,39 @@ class Board:
         self.subtasks_cache[key] = (time.time(), info)
         return info
 
+    @staticmethod
+    def older(left, right):
+        """True when version LEFT is older than RIGHT (rpmvercmp)."""
+        if not left or not right or left == right:
+            return False
+        try:
+            out = subprocess.run(['rpmvercmp', left, right], capture_output=True, text=True, timeout=10).stdout
+            return int(out.strip()) < 0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def open_tasks(self, name, current, target):
+        """All open Sisyphus tasks of the package with their version; stale = older than Sisyphus or the target."""
+        try:
+            data = json.loads((self.directory / 'evidence/tasks' / f'{name}.json').read_text())
+        except (OSError, ValueError):
+            return []
+        result = []
+        for task in data.get('tasks', []):
+            if task.get('task_repo') != 'sisyphus' or task.get('task_state') in ('DONE', 'DELETED', 'CANCELLED'):
+                continue
+            for sub in task.get('subtasks', []):
+                package = (sub.get('subtask_srpm_name') or sub.get('subtask_package') or
+                           Path(sub.get('subtask_dir', '')).name.removesuffix('.git'))
+                evr = sub.get('subtask_srpm_evr') or sub.get('subtask_tag_name') or ''
+                if package != name or not evr:
+                    continue
+                version = evr.rsplit('-', 1)[0]
+                stale = 'старее Sisyphus' if self.older(version, current) else 'старее цели' if self.older(version, target) else ''
+                result.append({'task': task['task_id'], 'state': task.get('task_state'), 'owner': task.get('task_owner'),
+                               'evr': evr, 'stale': stale})
+        return result
+
     def queue(self):
         """Update queue from the manifest inventory, grouped by status (left column)."""
         try:
@@ -195,6 +228,7 @@ class Board:
                           'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
                           'reason': row.get('reason') or row.get('current_error') if row.get('status') in ('held', 'blocked', 'needs-disambiguation', 'current-version-unavailable') else None,
                           'history': (HISTORY / f"{row['name']}.md").is_file()})
+            items[-1]['tasks'] = self.open_tasks(row['name'], row.get('current_version'), row.get('target_version'))
             if items[-1]['task']:
                 try:
                     items[-1]['taskinfo'] = self.task_info(int(items[-1]['task']))
@@ -439,6 +473,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework{border-left:3px solid var(--warn);padding:6px 10px;margin:0 0 12px;background:var(--bg);border-radius:6px;font-size:14px}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
+.stale{opacity:.45;text-decoration:line-through}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -499,7 +534,7 @@ const QST={'in-progress':'в работе','ready':'готовы к сборке
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
  const total=q.groups.reduce((n,g)=>n+g.items.length,0);
- $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
