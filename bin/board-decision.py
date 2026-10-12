@@ -5,12 +5,15 @@ Usage:
   board-decision.py add --title T --text TEXT [--option O ...] [--package P ...] [--task N] [--id ID] [UPDATE_QUEUE]
   board-decision.py list [--all] [UPDATE_QUEUE]
   board-decision.py close ID [UPDATE_QUEUE]
+  board-decision.py rework-done TASK --note TEXT [UPDATE_QUEUE]
 
 Every question that needs the user's decision goes here instead of (or in addition
 to) the chat: the first --option is the recommendation. The answer (option and/or
 comment) comes back as event "decision" in review-events.jsonl, is stored in the
 item and appended to history/PKG.md of every --package. `close` removes an item
-that became moot. UPDATE_QUEUE defaults to the newest manifests/updates-*.
+that became moot. `rework-done` marks a "Переделать" request of a review card as done
+(the Commit button stays blocked while a rework is requested/working): run it after
+every resend that answers a rework. UPDATE_QUEUE defaults to the newest manifests/updates-*.
 """
 
 import argparse
@@ -55,6 +58,10 @@ def main():
     close = sub.add_parser('close')
     close.add_argument('id')
     close.add_argument('directory', nargs='?')
+    done = sub.add_parser('rework-done')
+    done.add_argument('task', type=int)
+    done.add_argument('--note', required=True)
+    done.add_argument('directory', nargs='?')
     args = parser.parse_args()
     path = board_path(args.directory)
     board = load(path)
@@ -75,6 +82,19 @@ def main():
                 state = f"answered: {d['answer']}" + (f" ({d.get('answer_text')})" if d.get('answer_text') else '') \
                     if d.get('answer') else 'open'
                 print(f"{d['id']}: {d['title']} [{state}]")
+    elif args.command == 'rework-done':
+        card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)
+        if not card:
+            sys.exit(f'no review card for task {args.task}')
+        events = path.parent / 'review-events.jsonl'
+        text = ''
+        for line in events.read_text().splitlines() if events.exists() else []:
+            event = json.loads(line)
+            if event.get('kind') == 'rework' and event.get('task') == args.task:
+                text = event.get('text', '')
+        card['rework'] = {'status': 'done', 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                          'text': text, 'note': args.note}
+        save(path, board)
     else:
         before = len(decisions)
         decisions[:] = [d for d in decisions if d['id'] != args.id]
