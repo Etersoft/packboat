@@ -304,6 +304,18 @@ class Board:
             item['rdeps'] = self.rdeps(card_packages(item))
             item['docker'] = self.docker_tests(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
+        # own Sisyphus test-only tasks of this round without a card: shown anyway, nothing gets lost
+        carded = ({int(item['task']) for item in self.review()} | set(groups) | set(member_of)
+                  | {int(t) for t in self.review('hidden')})  # hidden: held by the user, stay in gita ls only
+        first = min(carded) if carded else 0
+        for row in rows:
+            if (row['task'] >= first and row['task'] not in carded and row['branch'] == 'sisyphus'
+                    and '[test-only]' in row['subtasks'] and row['state'] in ('TESTED', 'FAILED', 'AWAITING', 'BUILDING', 'PENDING')):
+                names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks'])
+                review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
+                               'comment': 'Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.',
+                               'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
+                               'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names})})
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
         decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
@@ -711,6 +723,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/agents'):
+            try:
+                agents = json.loads((self.board.directory / 'agents.json').read_text())
+            except (OSError, ValueError):
+                agents = []
+            self.send(200, [a for a in agents if not a.get('done')])
         elif self.path.startswith('/api/work'):
             self.send(200, {'work': local_work(), 'at': datetime.now().strftime('%H:%M:%S')})
         elif self.path.startswith('/api/queue'):
@@ -989,11 +1007,13 @@ let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;rwHold=false;$('#rwtitle').t
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
-async function loadWork(){try{const r=await fetch('/api/work');WORK=await r.json();renderWork()}catch(e){}}
+let AGENTS=[];async function loadWork(){try{const r=await fetch('/api/work');WORK=await r.json();const a=await fetch('/api/agents');AGENTS=a.ok?await a.json():[];renderWork()}catch(e){}}
 function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.package));
  const note=n=>PENDING.find(t=>pkgOf(t)===n);
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
- const n=live.length+waiting.length;
+ const n=live.length+waiting.length+AGENTS.length;
+ const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div></td><td><span class="st BUILDING">агент</span></td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
@@ -1001,7 +1021,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   <div class="comment">${esc(t.comment||'')}</div>
   ${dockerHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
- $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length?`<div class="card work"><table>${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
+ $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
