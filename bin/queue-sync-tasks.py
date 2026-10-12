@@ -54,11 +54,14 @@ def sisyphus_version(name):
 
 def cards(board):
     """(package, version, task) for every package line "NAME OLD -> NEW" of a card."""
+    latest = {}  # a package on several cards (resent, alt2): the newest task wins
     for card in board.get('tasks', []):
         for line in card.get('packages', []):
             m = re.match(r'(\S+) .*?->\s*(\S+)', line) or re.match(r'(\S+) (\S+) \(new package\)', line)
-            if m:
-                yield m[1], m[2], int(card['task'])
+            if m and int(card['task']) > latest.get(m[1], (None, 0))[1]:
+                latest[m[1]] = (re.sub(r'-alt[\d.]+$', '', m[2]), int(card['task']))
+    for name, (version, task) in latest.items():
+        yield name, version, task
 
 
 def sync(directory, dry_run=False):
