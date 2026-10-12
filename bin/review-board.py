@@ -306,7 +306,16 @@ class Board:
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
-        decisions = [d for d in self.review('decisions') if not d.get('answer')]
+        decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
+        for d in decisions:  # same card as in review: the task's own card, or packages' rdeps/docker
+            card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
+            if card:
+                review.remove(card)
+            else:
+                card = {'packages': d.get('packages', []), 'history': d.get('packages', []),
+                        'rdeps': self.rdeps(d.get('packages', []))}
+                card['docker'] = self.docker_tests(card)
+            d['card'] = card
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
@@ -848,7 +857,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
-.decision .comment{white-space:pre-wrap}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
@@ -889,16 +898,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
  const shown=s.review.filter(t=>!FILTER||t.level===FILTER);
- $('#review').innerHTML=shown.length?shown.map(t=>{const st=t.live.state;return `<div class="card">
-  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
-  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
-  <div class="comment">${esc(t.comment)}</div>
-  ${rdepsHtml(t)}
-  ${dockerHtml(t)}
-  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
-  <div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
-  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
-  <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
+ $('#review').innerHTML=shown.length?shown.map(t=>reviewCard(t)).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();
  renderDecisions(s.decisions||[]);
@@ -937,16 +937,27 @@ async function groupCommit(btn){const list=[...SEL].sort();
  btn.textContent='Commit одной задачей';
  toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load()}
+function questionHtml(d){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
+  <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button onclick="decide('${esc(d.id)}','',this)">Ответить комментарием</button></div>
+  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант…"></textarea></div>`}
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
- $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>`<div class="card decision">
-  <div class="top"><b>${esc(d.title)}</b>${d.task?` <a class="task" href="${TASKURL}${d.task}/" target="_blank">#${d.task}</a>`:''}<span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="mute">${esc((d.at||'').replace('T',' ').slice(0,16))}</span></div>
-  <div class="comment">${esc(d.text||'')}</div>
-  <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0&&d.recommended!==false?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
-  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант…"></textarea>
-  <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="decide('${esc(d.id)}','',this)">Ответить комментарием</button></div></div>`).join('')+'</div>'}
+ $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?reviewCard(d.card,questionHtml(d)):`<div class="card">
+  <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
+  ${d.card?rdepsHtml(d.card)+dockerHtml(d.card):''}${questionHtml(d)}
+  <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>'}
 async function decide(id,answer,btn){const text=(document.getElementById('dt-'+id)||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
  btn.disabled=true;const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
  toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));load()}
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card">
+  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
+  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
+  <div class="comment">${esc(t.comment)}</div>
+  ${rdepsHtml(t)}
+  ${dockerHtml(t)}
+  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
+  ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
+  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
+  <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
