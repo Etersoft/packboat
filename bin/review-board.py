@@ -15,6 +15,8 @@ A rework request shows on the card as "requested" until the agent sets
 "rework": {"status": "working"|"done", "at": <request time>, "text": ..., "note": ...} in review-board.json.
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
   Commit   -> runs `gita commit TASK` right away, logs the result;
+  checkboxes + "Commit одной задачей" -> gita new BRANCH; gita add NEW build repo.git=tag ... (all
+             gear subtasks of the selected TESTED tasks); gita commit NEW [-m comment];
   Rework   -> logs the user's text for the agent.
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
@@ -236,7 +238,7 @@ class Board:
     def state(self, force=False):
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
-        requests, commits = {}, {}
+        requests, commits, via = {}, {}, {}
         try:
             for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
                 event = json.loads(line)
@@ -244,6 +246,8 @@ class Board:
                     requests[int(event['task'])] = event
                 elif event.get('kind') in ('commit', 'gcommit') and event.get('rc') == 0 and event.get('task'):
                     commits[int(event['task'])] = event['at']
+                    if event.get('via'):
+                        via[int(event['task'])] = event['via']
         except (OSError, ValueError):
             pass
         review, committed = [], []
@@ -259,7 +263,7 @@ class Board:
             # girar keeps [test-only] for a while after the commit: a later successful Commit counts too
             recommitted = commits.get(int(item['task']), '') > (request or {}).get('at', '')
             if live and ('[test-only]' not in live.get('subtasks', '') or recommitted):
-                committed.append({**item, 'live': live})  # sent to commit: girar builds it for Sisyphus
+                committed.append({**item, 'live': live, 'via': via.get(int(item['task']))})  # sent to commit: girar builds it for Sisyphus
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
@@ -337,6 +341,63 @@ class Board:
         self.event('commit', task, user=user, rc=result.returncode, output=output[-2000:])
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
+
+    def group_commit(self, tasks, message, user=None):
+        """Selected TESTED review tasks -> one new task with all their gear subtasks, committed at once:
+        gita new BRANCH; gita add NEW build repo.git=tag ...; gita commit NEW [-m MESSAGE]."""
+        tasks = sorted(set(tasks))
+        if len(tasks) < 2:
+            return 400, {'error': 'отметьте хотя бы две задачи'}
+        listed = {int(item['task']): item for item in self.review()}
+        rows, _ = self.gita_ls(force=True)
+        by_task = {row['task']: row for row in rows}
+        branches, repos = set(), []
+        for task in tasks:
+            if task not in listed:
+                return 400, {'error': f'задачи {task} нет в списке на согласование'}
+            rework = listed[task].get('rework') or {}
+            if rework.get('status') in ('requested', 'working'):
+                return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")})'}
+            live = by_task.get(task)
+            if not live or live['state'] != 'TESTED':
+                return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
+            branches.add(live['branch'])
+            show = subprocess.run(['gita', 'show', str(task)], capture_output=True, text=True, timeout=90).stdout
+            subtasks = [line for line in show.splitlines() if re.match(r'\s*\d+:', line)]
+            if not subtasks:
+                return 500, {'error': f'не удалось прочитать подзадачи {task}'}
+            for line in subtasks:
+                match = re.match(r'\s*\d+:\s+(\S+\.git)\s+=\s+(\S+)', line)
+                if not match:
+                    return 409, {'error': f'задача {task}: подзадача не из gear-репозитория ({line.strip()}), объединять вручную'}
+                repos.append(f'{match[1]}={match[2]}')
+        if len(branches) != 1:
+            return 409, {'error': 'задачи из разных веток: ' + ', '.join(sorted(branches))}
+        branch = branches.pop()
+        log = []
+
+        def step(command, stdin=None):
+            result = subprocess.run(command, capture_output=True, text=True, timeout=300, input=stdin)
+            log.append('$ ' + ' '.join(command) + '\n' + (result.stdout + result.stderr).strip())
+            return result
+
+        created = step(['gita', 'new', branch])
+        match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
+        if created.returncode or not match:
+            output = '\n\n'.join(log)
+            self.event('group-commit', None, tasks=tasks, user=user, rc=created.returncode or 1, output=output[-2000:])
+            return 500, {'error': 'gita new не вернул номер задачи', 'output': output}
+        new = int(match[1])
+        rc = step(['gita', 'add', str(new), 'build'] + repos).returncode
+        if not rc:
+            rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
+        output = '\n\n'.join(log)
+        self.event('group-commit', new, tasks=tasks, repos=repos, message=message, user=user, rc=rc, output=output[-3000:])
+        if not rc:  # the selected cards move to "sent to Sisyphus"; their test-only tasks stay in girar
+            for task in tasks:
+                self.event('commit', task, user=user, rc=0, via=new, output=f'committed as part of #{new}')
+        self.gita_ls(force=True)
+        return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
 
     def action(self, task, action, message, user=None):
         """run / commit / rm for any own task from gita ls (the second list)."""
@@ -630,6 +691,13 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
                 stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» в очереди, {stamp}): {' '.join(text.split())}\n")
             return self.send(200, self.board.event('rework', None, package=name, text=text, user=self.user))
+        if self.path == '/api/group-commit':
+            try:
+                tasks = [int(task) for task in body.get('tasks', [])]
+            except (ValueError, TypeError):
+                return self.send(400, {'error': 'bad request'})
+            code, result = self.board.group_commit(tasks, str(body.get('message', '')).strip(), self.user)
+            return self.send(code, result)
         try:
             task = int(body['task'])
         except (ValueError, KeyError, TypeError):
@@ -702,6 +770,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
@@ -715,6 +784,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
 <header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()">Отметить все TESTED</button><button onclick="clearSel()">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
 <table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
@@ -740,7 +810,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
  const shown=s.review.filter(t=>!FILTER||t.level===FILTER);
  $('#review').innerHTML=shown.length?shown.map(t=>{const st=t.live.state;return `<div class="card">
-  <div class="top"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
+  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
   ${rdepsHtml(t)}
@@ -750,10 +820,11 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
+ const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();
  PENDING=s.pending||[];renderWork();
  $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
+ $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.via?` <span class="mute">→ в задаче <a href="${TASKURL}${t.via}/" target="_blank">#${t.via}</a></span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
  if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
@@ -773,6 +844,18 @@ async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'git
  toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
 async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').innerHTML='<span class="spin"></span> загрузка…';$('#hist').showModal();const r=await fetch('/api/diff?task='+task);const t=await r.text();
  $('#htext').innerHTML=t.split('\n').map(l=>{const c=l.startsWith('+')&&!l.startsWith('+++')?'add':l.startsWith('-')&&!l.startsWith('---')?'del':l.startsWith('@@')?'hunk':l.startsWith('###')?'file':'';return `<span class="${c}">${esc(l)}</span>`}).join('\n')}
+const SEL=new Set();
+function updSel(){$('#gsel').textContent='Отмечено: '+SEL.size+(SEL.size?' ('+[...SEL].sort().map(x=>'#'+x).join(', ')+')':'');$('#gcommit').disabled=SEL.size<2}
+function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
+function selectTested(){document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});updSel()}
+function clearSel(){SEL.clear();document.querySelectorAll('#review .sel').forEach(c=>c.checked=false);updSel()}
+async function groupCommit(btn){const list=[...SEL].sort();
+ const message=prompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita add NEW build repo.git=tag ...; gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
+ btn.disabled=true;btn.textContent='…';
+ const r=await fetch('/api/group-commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:list,message})});const j=await r.json();
+ btn.textContent='Commit одной задачей';
+ toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
+ if(r.ok)SEL.clear();load()}
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
