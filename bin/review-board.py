@@ -661,11 +661,11 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
-<header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
-<h2 id="committedh">Отправлены в Sisyphus (commit)</h2>
+<h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
 <table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
-<h2>Остальные задачи (gita ls)</h2>
+<h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </div></div>
 </main>
@@ -697,6 +697,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  PENDING=s.pending||[];renderWork();
+ $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
