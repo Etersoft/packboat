@@ -271,6 +271,22 @@ class Board:
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
+    def ignore(self, name, text):
+        """User: never check this package again (status ignored survives refreshes, no job takes it)."""
+        with self.lock:
+            path = self.directory / 'manual-overrides.json'
+            overrides = json.loads(path.read_text())
+            row = overrides.setdefault(name, {})
+            for key in ('execution', 'build', 'review', 'existing_task'):
+                row.pop(key, None)
+            row.update(status='ignored', user_hold=True,
+                       reason='User: do not check' + (f': {text}' if text else ''))
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
+            tmp.replace(path)
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def hold(self, name, text):
         """User hold from the board: the queue manifest keeps it across refreshes, pending card goes away."""
         with self.lock:
@@ -426,7 +442,7 @@ class Board:
                 except ValueError:
                     pass
         order = ['in-progress', 'ready', 'built', 'needs-review', 'pending', 'tested', 'needs-disambiguation',
-                 'current-version-unavailable', 'blocked', 'held', 'done', 'up-to-date']
+                 'current-version-unavailable', 'blocked', 'held', 'done', 'up-to-date', 'ignored']
         groups = {}
         for item in items:
             groups.setdefault(item['status'], []).append(item)
@@ -587,6 +603,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/package-ignore':
+            name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужен пакет'})
+            stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- Не проверять (пользователь{' ' + self.user if self.user else ''}, {stamp})"
+                             + (f": {' '.join(text.split())}" if text else '') + "\n")
+            self.board.ignore(name, text)
+            return self.send(200, self.board.event('ignore', None, package=name, text=text, user=self.user))
         if self.path == '/api/package-hold':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             if not re.fullmatch(r'[\w.+-]+', name) or not text:
@@ -759,13 +785,17 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
 let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
-const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','current-version-unavailable':'нет текущей версии в Sisyphus'};
+const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
  const total=q.groups.reduce((n,g)=>n+g.items.length,0);
- $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${esc(i.name)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${esc(i.name)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
+const QIGN=new Set(['held','blocked']);
+async function ignorePkg(n){const text=prompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
+ const r=await fetch('/api/package-ignore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text})});
+ toast(r.ok?'Больше не проверяется: '+n:'Ошибка');loadQueue()}
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 let PENDING=[],WORK={work:[],at:''};

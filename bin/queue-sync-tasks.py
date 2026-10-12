@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FINAL = {'done', 'up-to-date'}
+FINAL = {'done', 'up-to-date', 'ignored'}
 
 
 def queue_module():

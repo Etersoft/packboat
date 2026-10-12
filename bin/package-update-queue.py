@@ -604,6 +604,8 @@ def reconcile_live(directory, row):
     row['rdb_tasks'] = tasks
     target = row.get('target_version')
     comparison = compare_versions(target, version) if target and version else None
+    if row.get('status') == 'ignored':  # user: never check this package again
+        return
     user_held = row.get('user_hold') or (row['status'] == 'held' and
                 re.search(r'user|explicit', row.get('reason', ''), re.I))
     if user_held:
