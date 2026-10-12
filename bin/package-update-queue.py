@@ -519,13 +519,21 @@ def render(directory, watch, specs):
         row.update(manual.get(name, {}))
         previous = old.get(name, {})
         state = {**previous, **manual.get(name, {})}
-        if state.get('status') == 'in-progress':
+        if state.get('status') == 'tested' and state.get('existing_task') and previous.get('target_version') \
+                and row['target_version'] and row['target_version'] != previous['target_version']:
+            # A girar task waits for commit: keep its version until the task is DONE
+            # (queue-sync-tasks.py then marks it done and the next refresh takes the newer one).
+            row['newer_upstream'] = row['target_version']
+            for key in ('target_version', 'target_source', 'target_urls'):
+                if key in previous:
+                    row[key] = previous[key]
+        elif state.get('status') == 'in-progress':
             # A running job owns the version it claimed, even if watcher advances.
             for key in ('target_version', 'target_source', 'target_urls'):
                 if key in previous:
                     row[key] = previous[key]
             row['target_version'] = (state.get('execution') or {}).get('target_version', row['target_version'])
-        elif (state.get('status') in ('done', 'built', 'tested', 'blocked', 'failed') and
+        elif (state.get('status') in ('done', 'built', 'blocked', 'failed') and
               worked_version(state, previous) and row['target_version'] and
               worked_version(state, previous) != row['target_version']):
             history = list(previous.get('history', []))
