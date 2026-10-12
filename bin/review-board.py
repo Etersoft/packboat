@@ -651,6 +651,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, body, kind='application/json; charset=utf-8'):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        if self.command == 'POST':  # every action and its outcome, to diagnose "the button does nothing"
+            print(f"{datetime.now():%H:%M:%S} POST {self.path} -> {code} {getattr(self, 'user', None) or '-'}"
+                  f" {data[:200].decode(errors='replace') if code >= 400 else ''}", flush=True)
         self.send_response(code)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
@@ -687,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.fqdn:
             return False
         host = (self.headers.get('Host') or '').split(':')[0]
-        if host and host != self.fqdn and not host.startswith('127.') and host != 'localhost':
+        # 127.0.0.1/localhost too: SPNEGO has no HTTP/127.0.0.1 principal, actions would get 401
+        if host and host != self.fqdn and (self.kerberos or not (host.startswith('127.') or host == 'localhost')):
             self.send_response(302)
             self.send_header('Location', f'http://{self.fqdn}:{self.server.server_address[1]}{self.path}')
             self.send_header('Content-Length', '0')
@@ -969,7 +973,7 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
-let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
+let WHO='';fetch('/api/whoami').then(r=>{if(r.status===401)toast('Нет Kerberos-билета для действий: kinit и Negotiate для '+location.hostname+' (network.negotiate-auth.trusted-uris)',15000);return r.ok?r.json():{user:'нет доступа'}}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
