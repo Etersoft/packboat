@@ -311,6 +311,9 @@ class Board:
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
+        rework = (next((i for i in self.review() if int(i['task']) == task), {}) or {}).get('rework') or {}
+        if rework.get('status') in ('requested', 'working'):
+            return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован'}
         if not live or live['state'] != 'TESTED':
             return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
         result = subprocess.run(['gita', 'commit', str(task)], capture_output=True, text=True, timeout=300)
@@ -719,7 +722,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   <div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
-  <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
+  <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  PENDING=s.pending||[];renderWork();
  $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
