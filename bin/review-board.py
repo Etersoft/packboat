@@ -383,7 +383,7 @@ class Board:
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
 
-    def commit(self, task, user=None):
+    def commit(self, task, user=None, message=''):
         listed = {int(item['task']) for item in self.review()}
         if task not in listed:
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
@@ -394,9 +394,10 @@ class Board:
             return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован'}
         if not live or live['state'] != 'TESTED':
             return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
-        result = subprocess.run(['gita', 'commit', str(task)], capture_output=True, text=True, timeout=300)
+        result = subprocess.run(['gita', 'commit', str(task)] + (['-m', message] if message else []),
+                                capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
-        self.event('commit', task, user=user, rc=result.returncode, output=output[-2000:])
+        self.event('commit', task, user=user, message=message, rc=result.returncode, output=output[-2000:])
         self.gita_ls(force=True)
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
@@ -894,7 +895,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             return self.send(400, {'error': 'bad request'})
         if self.path == '/api/commit':
-            code, result = self.board.commit(task, self.user)
+            code, result = self.board.commit(task, self.user, str(body.get('message', '')).strip())
             self.send(code, result)
         elif self.path in ('/api/run', '/api/gcommit', '/api/rm'):
             action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm'}[self.path]
@@ -1073,8 +1074,8 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
-async function commit(task,btn){if(!await askConfirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
- const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
+async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
+ const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
 let rwTask=0,rwHold=false;function rework(task){rwTask=task;rwPkg='';rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
 function holdPkg(n){rwPkg=n;rwTask=0;rwHold=true;$('#rwtitle').textContent='Отложить (hold)';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
