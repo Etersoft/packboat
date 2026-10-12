@@ -964,6 +964,8 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+#qf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
+.qi mark{background:var(--l2);color:inherit;border-radius:3px}
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button{opacity:.45;pointer-events:none}
@@ -979,7 +981,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
 </style></head><body><main>
-<div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
+<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><input id="qf" type="search" placeholder="поиск: имя, причина, задача…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
 <header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><a href="/branches">Бранчи →</a><button id="refresh">Обновить</button></header>
@@ -1093,9 +1095,15 @@ async function checkAuth(){const a=document.getElementById('auth');let j={};try{
 checkAuth().then(()=>load());
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
-async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
- const total=q.groups.reduce((n,g)=>n+g.items.length,0);
- $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${esc(i.name)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
+let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
+async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue()}
+function qmatch(i,f){return !f||[i.name,i.reason,i.category,i.task,i.current,i.target,i.stage,...(i.tasks||[]).map(t=>t.task+' '+t.owner)].join(' ').toLowerCase().includes(f)}
+function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
+function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
+ const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
+ const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
+ $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
+ $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
@@ -1103,7 +1111,8 @@ async function ignorePkg(n){const text=await askPrompt('Не проверять 
  const r=await fetch('/api/package-ignore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text})});
  toast(r.ok?'Больше не проверяется: '+n:'Ошибка');loadQueue()}
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
-function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
+function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);renderQueue()}
+$('#qf').value=QF;$('#qf').oninput=e=>{QF=e.target.value;try{localStorage.setItem('rbQueueFilter',QF)}catch(e){};renderQueue()};
 let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
 let AGENTS=[];async function loadWork(){try{const r=await fetch('/api/work');WORK=await r.json();const a=await fetch('/api/agents');AGENTS=a.ok?await a.json():[];renderWork()}catch(e){}}
