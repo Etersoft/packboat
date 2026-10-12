@@ -914,9 +914,9 @@ PAGE = r'''<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Задачи на проверку</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
+:root{--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
 --l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229;--l4:#e6effc;--l4i:#1f4f9a}
-@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
+@media (prefers-color-scheme:dark){:root{--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
@@ -930,8 +930,10 @@ main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
 .qc{display:none}.qopen .qc{display:block}
 header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin:32px 0 14px}
 h1,h2{font-size:22px;font-weight:700;margin:0}h2{margin:32px 0 14px}.mute{color:var(--mute);font-size:13px}
-button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;cursor:pointer}
-button:hover{border-color:var(--accent)}button.primary{background:var(--ok);border-color:var(--ok);color:#fff}
+button{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--btn);color:var(--ink);padding:7px 14px;cursor:pointer}
+button:hover{border-color:var(--accent);background:var(--btnh);box-shadow:0 0 0 1px var(--accent)}
+button.primary:hover{background:var(--ok);border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);filter:brightness(1.08)}
+button:disabled:hover{box-shadow:none;border-color:var(--line);filter:none}button.primary{background:var(--ok);border-color:var(--ok);color:#fff}
 button:disabled{opacity:.5;cursor:default}
 .cards{display:grid;gap:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
