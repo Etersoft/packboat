@@ -215,12 +215,14 @@ class Board:
     def state(self, force=False):
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
-        requests = {}
+        requests, commits = {}, {}
         try:
             for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
                 event = json.loads(line)
                 if event.get('kind') == 'rework' and event.get('task'):  # package reworks have no task
                     requests[int(event['task'])] = event
+                elif event.get('kind') in ('commit', 'gcommit') and event.get('rc') == 0 and event.get('task'):
+                    commits[int(event['task'])] = event['at']
         except (OSError, ValueError):
             pass
         review, committed = [], []
@@ -233,7 +235,9 @@ class Board:
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
                 continue  # committed (DONE) or removed: no longer awaits review
-            if live and '[test-only]' not in live.get('subtasks', ''):
+            # girar keeps [test-only] for a while after the commit: a later successful Commit counts too
+            recommitted = commits.get(int(item['task']), '') > (request or {}).get('at', '')
+            if live and ('[test-only]' not in live.get('subtasks', '') or recommitted):
                 committed.append({**item, 'live': live})  # sent to commit: girar builds it for Sisyphus
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
