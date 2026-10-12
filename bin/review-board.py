@@ -148,6 +148,7 @@ def load_module(name, filename):
 
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
 SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
+BRANCH = load_module('branch_watch', 'branch-watch.py')
 SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
@@ -475,6 +476,68 @@ class Board:
         return 200, self.event('decision', item.get('task'), id=ident, title=item.get('title'), answer=answer,
                                text=text, packages=item.get('packages', []), user=user)
 
+    def branches(self, force=False):
+        """Rows of the branches page (RDB, specs, gita ls), refreshed in the background every 10 min."""
+        cached = getattr(self, 'branch_cache', None)
+        if force or not cached or time.time() - cached[0] > 600:
+            if not getattr(self, 'branch_busy', False):
+                self.branch_busy = True
+
+                def work():
+                    try:
+                        rows, _ = self.gita_ls(force=True)
+                        committed = self.committed_tasks(rows)
+                        self.branch_cache = (time.time(), BRANCH.rows(self.directory, rows, committed))
+                    except Exception as error:  # keep the old table, show the error
+                        self.branch_error = str(error)
+                    finally:
+                        self.branch_busy = False
+                thread = threading.Thread(target=work, daemon=True)
+                thread.start()
+                if not cached:
+                    thread.join(timeout=240)
+        cached = getattr(self, 'branch_cache', None)
+        return {'rows': cached[1] if cached else [], 'busy': getattr(self, 'branch_busy', False),
+                'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
+                'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES}
+
+    def committed_tasks(self, rows):
+        """Card tasks that went to Sisyphus: commit started (no [test-only]) or gone from gita ls."""
+        live = {row['task']: row for row in rows}
+        return {int(card['task']) for card in self.review()
+                if int(card['task']) not in live or '[test-only]' not in live[int(card['task'])]['subtasks']}
+
+    def branch_send(self, branch, names, message, user=None):
+        if branch not in BRANCH.BRANCHES or not names or not message:
+            return 400, {'error': 'нужны ветка, пакеты и причина (-m)'}
+        rows, _ = self.gita_ls(force=True)
+        rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows))
+        output = '\n\n'.join(log)
+        self.event('branch-send', new, branch=branch, packages=names, message=message, user=user, rc=rc,
+                   output=output[-3000:])
+        for name in names:
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- В ветку {branch}{' (' + user + ')' if user else ''}: "
+                             f"{'задача ' + str(new) if new else 'ошибка'} rc={rc}, причина: {message}\n")
+        self.gita_ls(force=True)
+        self.branch_cache = None
+        return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
+
+    def branch_watch(self, name, action):
+        path = self.directory / 'branch-watch.json'
+        try:
+            watch = json.loads(path.read_text())
+        except (OSError, ValueError):
+            watch = {}
+        for key in ('packages', 'excluded'):
+            watch.setdefault(key, [])
+            if name in watch[key]:
+                watch[key].remove(name)
+        watch['packages' if action == 'add' else 'excluded'].append(name)
+        path.write_text(json.dumps(watch, indent=2, ensure_ascii=False) + '\n')
+        self.branch_cache = None
+        return 200, {'ok': True}
+
     def cleanup_group(self, new, tasks, by_task):
         """The group task reached DONE: remove its member test-only tasks still in gita ls (once)."""
         if new in self.cleaning:
@@ -721,6 +784,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/branches':
+            self.send(200, BRANCH_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/branches'):
+            self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
         elif self.path.startswith('/api/agents'):
@@ -793,6 +860,16 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
                 stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» в очереди, {stamp}): {' '.join(text.split())}\n")
             return self.send(200, self.board.event('rework', None, package=name, text=text, user=self.user))
+        if self.path == '/api/branch-send':
+            names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
+            code, result = self.board.branch_send(str(body.get('branch', '')), names,
+                                                  str(body.get('message', '')).strip(), self.user)
+            return self.send(code, result)
+        if self.path == '/api/branch-watch':
+            name = str(body.get('package', ''))
+            if not re.fullmatch(r'[\w.+-]+', name) or body.get('action') not in ('add', 'exclude'):
+                return self.send(400, {'error': 'bad request'})
+            return self.send(*self.board.branch_watch(name, body['action']))
         if self.path == '/api/decision':
             ident, answer = str(body.get('id', '')), str(body.get('answer', '')).strip()
             text = str(body.get('text', '')).strip()
@@ -894,7 +971,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
-<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
+<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><a href="/branches">Бранчи →</a><button id="refresh">Обновить</button></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()">Отметить все TESTED</button><button onclick="clearSel()">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
@@ -1024,6 +1101,52 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
+
+
+BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Бранчи</title>') + r"""
+.bw td{vertical-align:top;font-size:14px}.bw .ver{white-space:nowrap}.bw tr.sec td:first-child{border-left:4px solid var(--bad)}
+.bw .secb{background:var(--l3);color:var(--l3i)}.bw li.sec{color:var(--bad)}.bw ul{margin:4px 0 0;padding-left:18px}.bw details summary{cursor:pointer}
+.bw .ok{color:var(--ok)}.bw .behind{color:var(--warn)}.bw .grp{font-size:12px}.bw .bt{margin-top:4px}
+</style></head><body><main>
+<header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
+<label><input type="checkbox" id="fs"> только security</label><span class="mute" id="upd"></span><a href="/">← Задачи на проверку</a><button id="refresh">Обновить</button></header>
+<p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
+<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
+<table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
+</main><div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const TASKURL='https://packages.altlinux.org/ru/tasks/', PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';
+function toast(t,ms=8000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
+let DATA={rows:[],branches:[]};
+try{$('#fb').checked=localStorage.getItem('bwBehind')!=='0';$('#fs').checked=localStorage.getItem('bwSec')==='1'}catch(e){}
+$('#fb').onchange=$('#fs').onchange=()=>{try{localStorage.setItem('bwBehind',$('#fb').checked?'1':'0');localStorage.setItem('bwSec',$('#fs').checked?'1':'0')}catch(e){};render()};
+function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
+ const tasks=(i.tasks||[]).map(t=>`<a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span>`).join('<br>');
+ const list=miss.length?`<details><summary class="${i.security?'bad':'behind'}">${miss.length} записей changelog${i.security?' · security':''}</summary><ul>${miss.map(m=>`<li class="${m.security?'sec':''}"><b>${esc(m.evr)}</b>${m.lines.map(l=>'<br>'+esc(l)).join('')}</li>`).join('')}</ul></details>`:'<span class="ok">актуально</span>';
+ const grp=r.group?r.group.order.filter(n=>DATA.rows.some(x=>x.name===n)):[r.name];
+ const can=miss.length&&!(i.tasks||[]).some(t=>!['DONE','FAILED'].includes(t.state));
+ return `<div class="ver">${i.version?esc(i.version):'<span class="mute">нет в ветке</span>'}</div>${list}${tasks?'<div class="bt">'+tasks+'</div>':''}
+  ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
+function render(){const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').textContent=B[1]||'';
+ const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
+ $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
+ $('#rows').innerHTML=rows.length?rows.map(r=>`<tr class="${r.security?'sec':''}"><td><a href="${PKGURL}${esc(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a>${r.security?' <span class="badge secb">security</span>':''}
+  ${r.group?`<div class="grp mute">группа ${esc(r.group.name)}: ${esc(r.group.order.join(' → '))}</div>`:''}
+  ${r.sisyphus_task?`<div class="grp"><a href="${TASKURL}${r.sisyphus_task}/" target="_blank">#${r.sisyphus_task}</a> в Sisyphus</div>`:''}
+  <div class="grp"><a href="#" onclick="watch('${esc(r.name)}','exclude');return false">не отслеживать</a></div></td>
+  <td class="ver">${esc(r.ours)}</td><td class="ver">${esc(r.sisyphus||'—')}</td>${B.map(b=>`<td>${cell(r,b)}</td>`).join('')}</tr>`).join('')
+  :'<tr><td colspan="5" class="mute">Нет пакетов по фильтру.</td></tr>'}
+async function load(force){const r=await fetch('/api/branches'+(force?'?force=1':''));DATA=await r.json();
+ $('#upd').textContent=(DATA.busy?'обновляется… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');render()}
+async function send(branch,names,btn){const reason=prompt('gita new '+branch+'; gita add build '+names.join(' ')+'; gita commit -m …\nПричина (обязательна для '+branch+'):','');
+ if(reason===null)return;if(!reason.trim()){toast('Нужна причина');return}
+ btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,message:reason})});const j=await r.json();
+ toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
+async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
+ toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
+fetch('/api/whoami');$('#refresh').onclick=()=>load(true);load();setInterval(()=>load(),60000);
+</script></body></html>"""
 
 
 def default_port():
