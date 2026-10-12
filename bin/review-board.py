@@ -779,9 +779,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/whoami'):
             # The page calls this to make the browser negotiate; viewing stays open.
-            if self.authenticate():
-                self.send(200, {'user': self.user, 'kerberos': bool(self.kerberos)})
-            return
+            if not self.kerberos:
+                return self.send(200, {'user': None, 'kerberos': False, 'authenticated': False, 'allowed': True})
+            principal, token = self.kerberos.accept(self.headers.get('Authorization'))
+            self.reply_token = token
+            if not principal:
+                return self.send(401, {'kerberos': True, 'authenticated': False, 'allowed': False})
+            return self.send(200, {'user': principal, 'kerberos': True, 'authenticated': True,
+                                   'allowed': self.kerberos.allowed(principal)})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/branches':
@@ -956,6 +961,9 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
+.auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
+body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button{opacity:.45;pointer-events:none}
 .decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
@@ -971,7 +979,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
-<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><a href="/branches">Бранчи →</a><button id="refresh">Обновить</button></header>
+<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><a href="/branches">Бранчи →</a><button id="refresh">Обновить</button></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()">Отметить все TESTED</button><button onclick="clearSel()">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
@@ -993,7 +1001,7 @@ const LV={new:'новый пакет',version:'простое обновлени
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
- $('#upd').textContent=(WHO?WHO+' · ':'')+'обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
+ $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
  const shown=s.review.filter(t=>!FILTER||t.level===FILTER);
@@ -1068,7 +1076,12 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
-let WHO='';fetch('/api/whoami').then(r=>{if(r.status===401)toast('Нет Kerberos-билета для действий: kinit и Negotiate для '+location.hostname+' (network.negotiate-auth.trusted-uris)',15000);return r.ok?r.json():{user:'нет доступа'}}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
+let WHO='';function authHelp(){alert('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
+ WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
+  :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
+checkAuth().then(()=>load());
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
@@ -1109,7 +1122,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .bw .ok{color:var(--ok)}.bw .behind{color:var(--warn)}.bw .grp{font-size:12px}.bw .bt{margin-top:4px}
 </style></head><body><main>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
-<label><input type="checkbox" id="fs"> только security</label><span class="mute" id="upd"></span><a href="/">← Задачи на проверку</a><button id="refresh">Обновить</button></header>
+<label><input type="checkbox" id="fs"> только security</label><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><a href="/">← Задачи на проверку</a><button id="refresh">Обновить</button></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
 <div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
 <table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
@@ -1145,7 +1158,12 @@ async function send(branch,names,btn){const reason=prompt('gita new '+branch+'; 
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
-fetch('/api/whoami');$('#refresh').onclick=()=>load(true);load();setInterval(()=>load(),60000);
+let WHO='';function authHelp(){alert('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
+ WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
+  :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
+checkAuth();$('#refresh').onclick=()=>load(true);load();setInterval(()=>load(),60000);
 </script></body></html>"""
 
 
