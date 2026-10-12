@@ -248,6 +248,26 @@ class Board:
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
+    def hold(self, name, text):
+        """User hold from the board: the queue manifest keeps it across refreshes, pending card goes away."""
+        with self.lock:
+            path = self.directory / 'manual-overrides.json'
+            overrides = json.loads(path.read_text())
+            row = overrides.setdefault(name, {})
+            for key in ('status', 'execution', 'build', 'review', 'existing_task'):
+                row.pop(key, None)
+            row.update(status='held', user_hold=True, reason=f'User hold from the review board: {text}')
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
+            tmp.replace(path)
+            board_path = self.directory / 'review-board.json'
+            board = json.loads(board_path.read_text())
+            board['pending'] = [x for x in board.get('pending', [])
+                                if ((x.get('history') or [''])[0] or x['packages'][0].split()[0]) != name]
+            board_path.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def event(self, kind, task, **data):
         record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'kind': kind, 'task': task, **data}
         with open(self.directory / 'review-events.jsonl', 'a') as stream:
@@ -541,6 +561,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/package-hold':
+            name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
+            if not re.fullmatch(r'[\w.+-]+', name) or not text:
+                return self.send(400, {'error': 'нужны пакет и комментарий'})
+            stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- Отложено пользователем{' ' + self.user if self.user else ''} ({stamp}): {' '.join(text.split())}\n")
+            self.board.hold(name, text)
+            return self.send(200, self.board.event('hold', None, package=name, text=text, user=self.user))
         if self.path == '/api/package-rework':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             if not re.fullmatch(r'[\w.+-]+', name) or not text:
@@ -640,7 +669,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </div></div>
 </main>
-<dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px">Переделать <span id="rwtask"></span></h3>
+<dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
@@ -686,20 +715,23 @@ async function showDiff(task){$('#htitle').textContent='Diff коммита #'+t
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
-let rwTask=0;function rework(task){rwTask=task;rwPkg='';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
+let rwTask=0,rwHold=false;function rework(task){rwTask=task;rwPkg='';rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
+function holdPkg(n){rwPkg=n;rwTask=0;rwHold=true;$('#rwtitle').textContent='Отложить (hold)';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='send')return;const text=$('#rwtext').value.trim();if(!text)return;
- const r=rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
+ const r=rwHold?await fetch('/api/package-hold',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})})
+  :rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
- toast(r.ok?'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg):'Ошибка отправки');rwPkg=''});
+ toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
 let WHO='';fetch('/api/whoami').then(r=>r.ok?r.json():{user:'нет доступа'}).then(j=>{WHO=j.kerberos?(j.user||''):'';load()}).catch(()=>{});
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 async function loadQueue(){const r=await fetch('/api/queue');const q=await r.json();
  const total=q.groups.reduce((n,g)=>n+g.items.length,0);
- $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#queue').innerHTML=`<b>Очередь обновлений · ${total}</b>`+(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+q.groups.map(g=>`<div class="${QOPEN.has(g.status)?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n">${i.history?`<a href="#" onclick="showHist('${esc(i.name)}');return false">${esc(i.name)}</a>`:esc(i.name)}</span> <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
-let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
+const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
+let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
 function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);loadQueue()}
 let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
@@ -709,11 +741,11 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length;
  if(!n){$('#work').innerHTML='';return}
- const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td></tr>`}).join('');
+ const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   <div class="comment">${esc(t.comment||'')}</div>
-  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
+  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length?`<div class="card work"><table>${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
