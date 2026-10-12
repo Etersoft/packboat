@@ -149,6 +149,7 @@ def load_module(name, filename):
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
 SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
 BRANCH = load_module('branch_watch', 'branch-watch.py')
+BUGS = load_module('package_bugs', 'package-bugs.py')
 SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
@@ -161,6 +162,7 @@ class Board:
     def __init__(self, directory):
         self.directory = directory
         self.rdeps_pending = set()
+        self.bugs_pending = set()
         self.sync_at = 0
         self.lock = threading.Lock()
         self.ls_at = 0
@@ -190,6 +192,54 @@ class Board:
             print(f'rdeps {name}: {error}', flush=True)
         finally:
             self.rdeps_pending.discard(name)
+
+    def bugs(self, item):
+        """Open ALT Bugzilla bugs of the card's packages (RDB, cached 12 h in evidence/bugs/NAME.json,
+        refreshed in the background) and the ids the new changelog entry closes."""
+        result = {}
+        for name in card_packages(item):
+            path = self.directory / 'evidence/bugs' / f'{name}.json'
+            try:
+                record = json.loads(path.read_text())
+                stale = time.time() - path.stat().st_mtime > 12 * 3600
+            except (OSError, ValueError):
+                record, stale = None, True
+            if record is not None:
+                result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee')}
+                                for bug in record.get('bugs', [])]
+            if stale and name not in self.bugs_pending:
+                self.bugs_pending.add(name)
+                threading.Thread(target=self.fetch_bugs, args=(name,), daemon=True).start()
+        # bugs closed by the changelog entries newer than the card's old version ("NAME OLD -> NEW")
+        old = {m[1]: m[2] for m in (re.match(r'(\S+) (\S+) ->', line) for line in item.get('packages', [])) if m}
+        closes = set()
+        for directory in item.get('dirs', []):
+            for spec in list(Path(directory).glob('*.spec')) + list(Path(directory).glob('.gear/*.spec')):
+                try:
+                    log = spec.read_text(errors='replace').split('\n%changelog\n', 1)[1]
+                except (OSError, IndexError):
+                    continue
+                since = old.get(Path(directory).name)
+                for entry in log.split('\n* ')[:20]:
+                    head = entry.split('\n', 1)[0]
+                    if since and re.search(rf'(^|[\s:]){re.escape(since)}(-alt|$)', head):
+                        break  # reached the version that is already in Sisyphus
+                    closes |= {int(n) for n in re.findall(r'closes:?\s*#?(\d+)', entry, re.I)}
+                    if not since:
+                        break  # no old version known: only the newest entry
+        return {'packages': result, 'closes': sorted(closes)}
+
+    def fetch_bugs(self, name):
+        try:
+            bugs = BUGS.open_bugs(name)
+            path = self.directory / 'evidence/bugs' / f'{name}.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                                        'bugs': bugs}, indent=2, ensure_ascii=False) + '\n')
+        except Exception as error:  # RDB down: keep the old record
+            print(f'bugs {name}: {error}', flush=True)
+        finally:
+            self.bugs_pending.discard(name)
 
     def docker_tests(self, item):
         """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
@@ -304,6 +354,7 @@ class Board:
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
             item['docker'] = self.docker_tests(item)
+            item['bugs'] = self.bugs(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own Sisyphus test-only tasks of this round without a card: shown anyway, nothing gets lost
         carded = ({int(item['task']) for item in self.review()} | set(groups) | set(member_of)
@@ -316,9 +367,10 @@ class Board:
                 review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
                                'comment': 'Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.',
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
-                               'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names})})
+                               'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
+                               'bugs': self.bugs({'packages': names})})
         listed = {int(item['task']) for item in review + committed} | set(member_of)
-        pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
+        pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item)} for item in self.review('pending')]
         decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
         for d in decisions:  # same card as in review: the task's own card, or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
@@ -328,6 +380,7 @@ class Board:
                 card = {'packages': d.get('packages', []), 'history': d.get('packages', []),
                         'rdeps': self.rdeps(d.get('packages', []))}
                 card['docker'] = self.docker_tests(card)
+                card['bugs'] = self.bugs(card)
             d['card'] = card
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
@@ -964,6 +1017,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
 #qf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
@@ -1029,6 +1083,12 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return '';
+ const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
+ if(!all.length)return `<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
+ const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
+ return all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
  if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
  const run=m=>{const x=(r.runs||[]).find(x=>x.mode===m);if(!x)return `${m} —`;
@@ -1065,7 +1125,7 @@ function questionHtml(d){return `<div class="rework decision"><b>Требует�
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
  $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?reviewCard(d.card,questionHtml(d)):`<div class="card">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
-  ${d.card?rdepsHtml(d.card)+dockerHtml(d.card):''}${questionHtml(d)}
+  ${d.card?rdepsHtml(d.card)+dockerHtml(d.card)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>'}
 async function decide(id,answer,btn){const text=(document.getElementById('dt-'+id)||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
  btn.disabled=true;const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
@@ -1076,6 +1136,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   <div class="comment">${esc(t.comment)}</div>
   ${rdepsHtml(t)}
   ${dockerHtml(t)}
+  ${bugsHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
@@ -1132,6 +1193,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   <div class="comment">${esc(t.comment||'')}</div>
   ${dockerHtml(t)}
+  ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
