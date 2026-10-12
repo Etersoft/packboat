@@ -223,7 +223,7 @@ class Board:
                     requests[int(event['task'])] = event
         except (OSError, ValueError):
             pass
-        review = []
+        review, committed = [], []
         for item in self.review():
             request = requests.get(int(item['task']))
             if request and not item.get('rework'):
@@ -233,11 +233,14 @@ class Board:
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
                 continue  # committed (DONE) or removed: no longer awaits review
+            if live and '[test-only]' not in live.get('subtasks', ''):
+                committed.append({**item, 'live': live})  # sent to commit: girar builds it for Sisyphus
+                continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
-        listed = {int(item['task']) for item in review}
-        return {'review': review, 'pending': self.review('pending'), 'other': [row for row in rows if row['task'] not in listed],
+        listed = {int(item['task']) for item in review + committed}
+        return {'review': review, 'committed': committed, 'pending': self.review('pending'), 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
@@ -626,6 +629,8 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 <div id="work"></div>
 <header><h1>Задачи на проверку</h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
+<h2 id="committedh">Отправлены в Sisyphus (commit)</h2>
+<table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
 <h2>Остальные задачи (gita ls)</h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
 </div></div>
@@ -658,6 +663,8 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <button class="primary" ${st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  PENDING=s.pending||[];renderWork();
+ const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
+ $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td>${esc((t.packages||[]).join(', '))}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
