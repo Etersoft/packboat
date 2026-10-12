@@ -1017,6 +1017,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+#hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
 #qf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
@@ -1050,7 +1051,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -1105,8 +1106,18 @@ async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'git
  else if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return;
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
  toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
-async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').innerHTML='<span class="spin"></span> загрузка…';$('#hist').showModal();const r=await fetch('/api/diff?task='+task);const t=await r.text();
- $('#htext').innerHTML=t.split('\n').map(l=>{const c=l.startsWith('+')&&!l.startsWith('+++')?'add':l.startsWith('-')&&!l.startsWith('---')?'del':l.startsWith('@@')?'hunk':l.startsWith('###')?'file':'';return `<span class="${c}">${esc(l)}</span>`}).join('\n')}
+// diff rendering in the browser: diff2html (jsdelivr, pinned), loaded on first use
+const D2H='https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/';let d2hReady=null;
+function loadD2H(){return d2hReady=d2hReady||new Promise((ok,bad)=>{const l=document.createElement('link');l.rel='stylesheet';l.href=D2H+'css/diff2html.min.css';document.head.appendChild(l);
+ const s=document.createElement('script');s.src=D2H+'js/diff2html-ui.min.js';s.onload=ok;s.onerror=bad;document.head.appendChild(s)})}
+async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').style.display='none';const box=$('#hdiff');box.innerHTML='<span class="spin"></span> загрузка…';$('#hist').classList.add('wide');$('#hist').showModal();
+ const [r]=await Promise.all([fetch('/api/diff?task='+task),loadD2H().catch(()=>null)]);const t=await r.text();box.innerHTML='';
+ // one part per package: "### NAME TAG", commit header and message (plain text), then the diff
+ for(const part of t.split(/^(?=### )/m).filter(x=>x.trim())){const k=part.search(/^diff --git /m);const head=k<0?part:part.slice(0,k),diff=k<0?'':part.slice(k);
+  const pre=document.createElement('pre');pre.className='dhead';pre.textContent=head.trimEnd();box.appendChild(pre);
+  if(!diff)continue;const div=document.createElement('div');box.appendChild(div);
+  if(window.Diff2HtmlUI){const ui=new Diff2HtmlUI(div,diff,{drawFileList:false,matching:'lines',outputFormat:'line-by-line',highlight:true,colorScheme:'auto',fileContentToggle:false});ui.draw();ui.highlightCode()}
+  else{const p2=document.createElement('pre');p2.textContent=diff;div.appendChild(p2)}}}
 const SEL=new Set();
 function updSel(){$('#gsel').textContent='Отмечено: '+SEL.size+(SEL.size?' ('+[...SEL].sort().map(x=>'#'+x).join(', ')+')':'');$('#gcommit').disabled=SEL.size<2}
 function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
@@ -1151,7 +1162,7 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
-async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
+async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
 let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
