@@ -3,34 +3,53 @@
 
 Usage: queue-sync-tasks.py [UPDATE_QUEUE] [--dry-run]
 
-Every package on a review-board card (review-board.json "tasks", plus "done"
-cards) gets status "tested" with its task in manual-overrides.json, or "done"
-once Sisyphus has the target version (checked through RDB). The inventory is
+Every package on a review-board card gets status "tested" with its task in
+manual-overrides.json, or "done" once Sisyphus has the target version. Any
+other package that is not done yet (blocked, built, in progress, ready, held...)
+also becomes "done" when Sisyphus already has its target version or newer
+(RDB), so stale statuses of packages published long ago disappear. The inventory is
 then re-rendered offline. Without this the queue keeps showing published
 packages as "built"/"in progress" (rpmbs -B -u does not record anything).
 The review board runs it on every queue refresh.
 """
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+FINAL = {'done', 'up-to-date'}
+
+
+def queue_module():
+    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'scripts/package-update-queue.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sisyphus_version(name):
     url = 'https://rdb.altlinux.org/api/site/source_package_versions?' + urllib.parse.urlencode({'name': name})
-    try:
-        with urllib.request.urlopen(url, timeout=60) as f:
-            versions = json.load(f).get('versions', [])
-    except Exception:
-        return None
-    return next((v['version'] for v in versions if v.get('branch') == 'sisyphus'), None)
+    for attempt in range(3):  # RDB drops part of a burst of parallel requests
+        try:
+            with urllib.request.urlopen(url, timeout=60) as f:
+                versions = json.load(f).get('versions', [])
+            return next((v['version'] for v in versions if v.get('branch') == 'sisyphus'), None)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+        except Exception:
+            pass
+        time.sleep(2 * (attempt + 1))
+    return None
 
 
 def cards(board):
@@ -60,6 +79,23 @@ def sync(directory, dry_run=False):
         row.setdefault('execution', {})['task'] = task
         row.pop('user_hold', None)
         changed.append(f'{name} {version} -> {status} #{task}')
+    # packages published some other way (earlier rounds, by hand): Sisyphus already has the target
+    queue = queue_module()
+    carded = {name for name, _, _ in cards(board)}
+    candidates = [p for p in inventory.values() if p.get('status') not in FINAL and p.get('target_version')
+                  and p['name'] not in carded]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        versions = dict(zip([p['name'] for p in candidates], pool.map(lambda p: sisyphus_version(p['name']), candidates)))
+    for package in candidates:
+        current = versions.get(package['name'])
+        if current and queue.compare_versions(current, package['target_version']) in (0, 1):
+            row = overrides.setdefault(package['name'], {})
+            for key in ('execution', 'build', 'review', 'user_hold'):
+                row.pop(key, None)
+            row.update(status='done', target_version=package['target_version'],
+                       reason=f'Sisyphus already has {current} (target {package["target_version"]})')
+            changed.append(f'{package["name"]} {package["status"]} -> done (Sisyphus {current})')
     if changed and not dry_run:
         tmp = overrides_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
