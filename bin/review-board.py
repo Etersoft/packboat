@@ -994,7 +994,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 </div></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
-<p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
+<p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
@@ -1011,6 +1011,10 @@ function ask(text,input,def,info){return new Promise(res=>{const d=document.getE
  a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
  d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
+// Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;
+ const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
+ if(b){e.preventDefault();b.click()}});
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
@@ -1056,8 +1060,8 @@ async function groupCommit(btn){const list=[...SEL].sort();
  toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load()}
 function questionHtml(d){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
-  <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button onclick="decide('${esc(d.id)}','',this)">Ответить комментарием</button></div>
-  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант…"></textarea></div>`}
+  <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
+  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
  $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?reviewCard(d.card,questionHtml(d)):`<div class="card">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
@@ -1155,6 +1159,10 @@ function ask(text,input,def,info){return new Promise(res=>{const d=document.getE
  a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
  d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
+// Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;
+ const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
+ if(b){e.preventDefault();b.click()}});
 let DATA={rows:[],branches:[]};
 try{$('#fb').checked=localStorage.getItem('bwBehind')!=='0';$('#fs').checked=localStorage.getItem('bwSec')==='1'}catch(e){}
 $('#fb').onchange=$('#fs').onchange=()=>{try{localStorage.setItem('bwBehind',$('#fb').checked?'1':'0');localStorage.setItem('bwSec',$('#fs').checked?'1':'0')}catch(e){};render()};
