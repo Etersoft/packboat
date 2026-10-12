@@ -17,6 +17,8 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
   Commit   -> runs `gita commit TASK` right away, logs the result;
   checkboxes + "Commit одной задачей" -> gita new BRANCH; gita add NEW build repo.git=tag ... (all
              gear subtasks of the selected TESTED tasks); gita commit NEW [-m comment];
+             the group task is listed under "sent to Sisyphus" instead of its members; once it is
+             DONE the member test-only tasks are removed (gita rm, event group-cleanup);
   Rework   -> logs the user's text for the agent.
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
@@ -157,6 +159,7 @@ class Board:
         self.ls_rows = []
         self.ls_error = None
         self.subtasks_cache = {}
+        self.cleaning = set()
 
     def rdeps(self, names):
         """Cached reverse dependencies; missing or stale ones are fetched in the background."""
@@ -238,7 +241,7 @@ class Board:
     def state(self, force=False):
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
-        requests, commits, via = {}, {}, {}
+        requests, commits, groups, cleaned = {}, {}, {}, set()
         try:
             for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
                 event = json.loads(line)
@@ -246,12 +249,37 @@ class Board:
                     requests[int(event['task'])] = event
                 elif event.get('kind') in ('commit', 'gcommit') and event.get('rc') == 0 and event.get('task'):
                     commits[int(event['task'])] = event['at']
-                    if event.get('via'):
-                        via[int(event['task'])] = event['via']
+                elif event.get('kind') == 'group-commit' and event.get('rc') == 0 and event.get('task'):
+                    groups[int(event['task'])] = event
+                elif event.get('kind') == 'group-cleanup' and event.get('task'):
+                    cleaned.add(int(event['task']))
         except (OSError, ValueError):
             pass
         review, committed = [], []
+        # group commits: the new task replaces its members on the board while it is not FAILED
+        group_state = {new: (by_task.get(new) or {}).get('state') or self.task_info(new).get('state', '')
+                       for new in groups}
+        member_of = {int(task): new for new, event in groups.items() for task in event.get('tasks', [])
+                     if group_state[new] not in ('FAILED', 'EPERM')}
+        items = {int(item['task']): item for item in self.review()}
+        for new, event in sorted(groups.items(), reverse=True):
+            members = [items[int(task)] for task in event.get('tasks', []) if int(task) in items]
+            live = by_task.get(new) or {'state': group_state[new] or 'DONE?', 'try': '', 'branch': '', 'subtasks': ''}
+            if new not in by_task and rows and not error and group_state[new] == 'DONE' and new in cleaned:
+                continue  # in Sisyphus and cleaned up long ago
+            committed.append({'task': new, 'group': True, 'live': live, 'members': event.get('tasks', []),
+                              'packages': [p for m in members for p in m.get('packages', [])],
+                              'history': [h for m in members for h in m.get('history', [])],
+                              'level': next((m.get('level') for m in members if m.get('level') == 'rework'), None)
+                              or next((m.get('level') for m in members), None),
+                              'comment': f"Групповой commit из {', '.join('#' + str(t) for t in event.get('tasks', []))}"
+                              + (f": {event['message']}" if event.get('message') else '')
+                              + (f" ({event['user']})" if event.get('user') else '')})
+            if group_state[new] == 'DONE' and new not in cleaned:
+                self.cleanup_group(new, [int(t) for t in event.get('tasks', [])], by_task)
         for item in self.review():
+            if int(item['task']) in member_of:
+                continue  # shown inside its group commit
             request = requests.get(int(item['task']))
             if request and not item.get('rework'):
                 item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
@@ -263,13 +291,13 @@ class Board:
             # girar keeps [test-only] for a while after the commit: a later successful Commit counts too
             recommitted = commits.get(int(item['task']), '') > (request or {}).get('at', '')
             if live and ('[test-only]' not in live.get('subtasks', '') or recommitted):
-                committed.append({**item, 'live': live, 'via': via.get(int(item['task']))})  # sent to commit: girar builds it for Sisyphus
+                committed.append({**item, 'live': live})  # sent to commit: girar builds it for Sisyphus
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
             item['docker'] = self.docker_tests(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
-        listed = {int(item['task']) for item in review + committed}
+        listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
         return {'review': review, 'committed': committed, 'pending': pending, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
@@ -393,11 +421,24 @@ class Board:
             rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
         output = '\n\n'.join(log)
         self.event('group-commit', new, tasks=tasks, repos=repos, message=message, user=user, rc=rc, output=output[-3000:])
-        if not rc:  # the selected cards move to "sent to Sisyphus"; their test-only tasks stay in girar
-            for task in tasks:
-                self.event('commit', task, user=user, rc=0, via=new, output=f'committed as part of #{new}')
         self.gita_ls(force=True)
         return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
+
+    def cleanup_group(self, new, tasks, by_task):
+        """The group task reached DONE: remove its member test-only tasks still in gita ls (once)."""
+        if new in self.cleaning:
+            return
+        self.cleaning.add(new)
+
+        def work():
+            log = []
+            for task in tasks:
+                if task in by_task and by_task[task]['state'] in ALLOWED['rm']:
+                    result = subprocess.run(['gita', 'rm', str(task)], capture_output=True, text=True, timeout=300)
+                    log.append(f'gita rm {task}: rc={result.returncode} ' + (result.stdout + result.stderr).strip()[-300:])
+            self.event('group-cleanup', new, tasks=tasks, output='\n'.join(log)[-2000:])
+            self.gita_ls(force=True)
+        threading.Thread(target=work, daemon=True).start()
 
     def action(self, task, action, message, user=None):
         """run / commit / rm for any own task from gita ls (the second list)."""
@@ -824,7 +865,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  PENDING=s.pending||[];renderWork();
  $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.via?` <span class="mute">→ в задаче <a href="${TASKURL}${t.via}/" target="_blank">#${t.via}</a></span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
+ $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
  if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
