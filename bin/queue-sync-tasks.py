@@ -4,7 +4,8 @@
 Usage: queue-sync-tasks.py [UPDATE_QUEUE] [--dry-run]
 
 Every package on a review-board card gets status "tested" with its task in
-manual-overrides.json, or "done" once Sisyphus has the target version. Any
+manual-overrides.json, or "done" once its girar task is DONE (tasks API; RDB
+publishes the new version with a delay) or Sisyphus has the target version. Any
 other package that is not done yet (blocked, built, in progress, ready, held...)
 also becomes "done" when Sisyphus already has its target version or newer
 (RDB), so stale statuses of packages published long ago disappear. The inventory is
@@ -52,6 +53,15 @@ def sisyphus_version(name):
     return None
 
 
+def task_state(task):
+    """girar task state from the tasks API (DONE before RDB shows the version)."""
+    try:
+        with urllib.request.urlopen(f'https://git.altlinux.org/tasks/api/tasks/{task}', timeout=30) as f:
+            return json.load(f).get('state')
+    except Exception:
+        return None
+
+
 def cards(board):
     """(package, version, task) for every package line "NAME OLD -> NEW" of a card."""
     latest = {}  # a package on several cards (resent, alt2): the newest task wins
@@ -74,7 +84,8 @@ def sync(directory, dry_run=False):
         if name not in inventory:
             continue
         row = overrides.setdefault(name, {})
-        status = 'done' if sisyphus_version(name) == version else 'tested'
+        state = task_state(task)
+        status = 'done' if state == 'DONE' or sisyphus_version(name) == version else 'tested'
         if row.get('status') == status and str(row.get('existing_task')) == str(task):
             continue
         row.update(status=status, existing_task=str(task), target_version=version,

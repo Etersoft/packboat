@@ -619,6 +619,8 @@ def reconcile_live(directory, row):
     elif comparison is not None and comparison <= 0:
         row['status'] = 'done' if row.get('execution') else 'up-to-date'
         row['reason'] = 'Target version is already present in Sisyphus according to RDB'
+    elif row['status'] in ('tested', 'done') and row.get('existing_task'):
+        pass  # queue-sync-tasks.py follows our girar task (DONE = done before RDB publishes it)
     elif tasks:
         row['status'] = 'pending'
         row['existing_task'] = ','.join(str(task['task']) for task in tasks)
