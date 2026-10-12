@@ -992,6 +992,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать…"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
 <div id="toast"></div>
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
@@ -1000,6 +1001,11 @@ const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinu
 const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
+// in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
+function ask(text,input,def,info){return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a');d.querySelector('.q').textContent=text;
+ a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
+ d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
+const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
@@ -1025,9 +1031,9 @@ function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.l
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
  return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>Зависят от него:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
- if(kind!=='rm'){message=prompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
+ if(kind!=='rm'){message=await askPrompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
- else if(!confirm('gita rm '+task+'? Задача будет удалена.'))return;
+ else if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return;
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
  toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
 async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').innerHTML='<span class="spin"></span> загрузка…';$('#hist').showModal();const r=await fetch('/api/diff?task='+task);const t=await r.text();
@@ -1038,7 +1044,7 @@ function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
 function selectTested(){document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});updSel()}
 function clearSel(){SEL.clear();document.querySelectorAll('#review .sel').forEach(c=>c.checked=false);updSel()}
 async function groupCommit(btn){const list=[...SEL].sort();
- const message=prompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita add NEW build repo.git=tag ...; gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
+ const message=await askPrompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita add NEW build repo.git=tag ...; gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
  btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/group-commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:list,message})});const j=await r.json();
  btn.textContent='Commit одной задачей';
@@ -1065,7 +1071,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
-async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
+async function commit(task,btn){if(!await askConfirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
 let rwTask=0,rwHold=false;function rework(task){rwTask=task;rwPkg='';rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}
@@ -1076,7 +1082,7 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
-let WHO='';function authHelp(){alert('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
@@ -1090,7 +1096,7 @@ async function loadQueue(){const r=await fetch('/api/queue');const q=await r.jso
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
-async function ignorePkg(n){const text=prompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
+async function ignorePkg(n){const text=await askPrompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
  const r=await fetch('/api/package-ignore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text})});
  toast(r.ok?'Больше не проверяется: '+n:'Ошибка');loadQueue()}
 let rwPkg='';function reworkPkg(n){rwPkg=n;rwTask=0;rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent=n;$('#rwtext').value='';$('#rework').showModal()}
@@ -1126,11 +1132,17 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
 <div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
 <table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
-</main><div id="toast"></div>
+</main><dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
+<div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const TASKURL='https://packages.altlinux.org/ru/tasks/', PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';
 function toast(t,ms=8000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
+// in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
+function ask(text,input,def,info){return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a');d.querySelector('.q').textContent=text;
+ a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
+ d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
+const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 let DATA={rows:[],branches:[]};
 try{$('#fb').checked=localStorage.getItem('bwBehind')!=='0';$('#fs').checked=localStorage.getItem('bwSec')==='1'}catch(e){}
 $('#fb').onchange=$('#fs').onchange=()=>{try{localStorage.setItem('bwBehind',$('#fb').checked?'1':'0');localStorage.setItem('bwSec',$('#fs').checked?'1':'0')}catch(e){};render()};
@@ -1152,13 +1164,13 @@ function render(){const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').t
   :'<tr><td colspan="5" class="mute">Нет пакетов по фильтру.</td></tr>'}
 async function load(force){const r=await fetch('/api/branches'+(force?'?force=1':''));DATA=await r.json();
  $('#upd').textContent=(DATA.busy?'обновляется… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');render()}
-async function send(branch,names,btn){const reason=prompt('gita new '+branch+'; gita add build '+names.join(' ')+'; gita commit -m …\nПричина (обязательна для '+branch+'):','');
+async function send(branch,names,btn){const reason=await askPrompt('gita new '+branch+'; gita add build '+names.join(' ')+'; gita commit -m …\nПричина (обязательна для '+branch+'):','');
  if(reason===null)return;if(!reason.trim()){toast('Нужна причина');return}
  btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,message:reason})});const j=await r.json();
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
-let WHO='';function authHelp(){alert('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
