@@ -6,6 +6,10 @@
 The default port is per user, 30000 + uid % 30000 (uid 502 -> 30502), so boards of
 several users on one host do not collide; REVIEW_BOARD_PORT or --port override it.
 
+"Требуется решение" (under "В работе"): open questions from review-board.json "decisions"
+(scripts/board-decision.py add ...); an answer (option button and/or comment) is stored in the
+item and logged as event "decision" in review-events.jsonl.
+
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
               "level": "new|version|spec|rework", "comment": "...", "history": ["treeline"]}]}
@@ -302,7 +306,8 @@ class Board:
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
-        return {'review': review, 'committed': committed, 'pending': pending, 'other': [row for row in rows if row['task'] not in listed],
+        decisions = [d for d in self.review('decisions') if not d.get('answer')]
+        return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
@@ -426,6 +431,28 @@ class Board:
         self.event('group-commit', new, tasks=tasks, repos=repos, message=message, user=user, rc=rc, output=output[-3000:])
         self.gita_ls(force=True)
         return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
+
+    def answer_decision(self, ident, answer, text, user=None):
+        """User's answer to a "decision required" question: stored in review-board.json, logged as an event."""
+        path = self.directory / 'review-board.json'
+        with self.lock:
+            board = json.loads(path.read_text())
+            item = next((d for d in board.get('decisions', []) if d.get('id') == ident), None)
+            if not item:
+                return 404, {'error': f'вопроса {ident} нет'}
+            if item.get('answer'):
+                return 409, {'error': 'на вопрос уже ответили'}
+            stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            item.update(answer=answer, answer_text=text, answered_by=user, answered_at=stamp)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
+            tmp.replace(path)
+        for name in item.get('packages', []):
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- Решение пользователя{' ' + user if user else ''} ({stamp[:16].replace('T', ' ')} UTC) "
+                             f"на «{item.get('title', ident)}»: {answer}" + (f" — {' '.join(text.split())}" if text else '') + "\n")
+        return 200, self.event('decision', item.get('task'), id=ident, title=item.get('title'), answer=answer,
+                               text=text, packages=item.get('packages', []), user=user)
 
     def cleanup_group(self, new, tasks, by_task):
         """The group task reached DONE: remove its member test-only tasks still in gita ls (once)."""
@@ -735,6 +762,13 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
                 stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» в очереди, {stamp}): {' '.join(text.split())}\n")
             return self.send(200, self.board.event('rework', None, package=name, text=text, user=self.user))
+        if self.path == '/api/decision':
+            ident, answer = str(body.get('id', '')), str(body.get('answer', '')).strip()
+            text = str(body.get('text', '')).strip()
+            if not ident or not (answer or text):
+                return self.send(400, {'error': 'нужен вариант или комментарий'})
+            code, result = self.board.answer_decision(ident, answer or 'свой ответ', text, self.user)
+            return self.send(code, result)
         if self.path == '/api/group-commit':
             try:
                 tasks = [int(task) for task in body.get('tasks', [])]
@@ -814,6 +848,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.decision .comment{white-space:pre-wrap}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
@@ -827,6 +862,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 </style></head><body><main>
 <div class="layout"><aside id="queue"><span class="mute">очередь…</span></aside><div>
 <div id="work"></div>
+<div id="decisions"></div>
 <header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><span class="spacer"></span><span class="mute" id="upd"></span><button id="refresh">Обновить</button></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()">Отметить все TESTED</button><button onclick="clearSel()">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
@@ -865,6 +901,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}).join('')
   :`<div class="card mute">${FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();
+ renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
  $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
@@ -900,6 +937,16 @@ async function groupCommit(btn){const list=[...SEL].sort();
  btn.textContent='Commit одной задачей';
  toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load()}
+function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
+ $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>`<div class="card decision">
+  <div class="top"><b>${esc(d.title)}</b>${d.task?` <a class="task" href="${TASKURL}${d.task}/" target="_blank">#${d.task}</a>`:''}<span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="mute">${esc((d.at||'').replace('T',' ').slice(0,16))}</span></div>
+  <div class="comment">${esc(d.text||'')}</div>
+  <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0&&d.recommended!==false?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант…"></textarea>
+  <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="decide('${esc(d.id)}','',this)">Ответить комментарием</button></div></div>`).join('')+'</div>'}
+async function decide(id,answer,btn){const text=(document.getElementById('dt-'+id)||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
+ btn.disabled=true;const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
+ toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));load()}
 async function commit(task,btn){if(!confirm('gita commit '+task+'?'))return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
