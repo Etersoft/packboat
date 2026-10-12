@@ -649,7 +649,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};load()}
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/';  // task link as in gita ls
-const LV={new:'новый пакет',version:'новая версия',spec:'исправления спека',rework:'большая переделка'};
+const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
