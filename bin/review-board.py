@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Local review board for girar tasks prepared by the update agents.
 
-  review-board.py [--port 8790] [--host 127.0.0.1 [--host builder ...]] UPDATE_QUEUE_DIR
+  review-board.py [--port N] [--host 127.0.0.1 [--host builder ...]] UPDATE_QUEUE_DIR
+
+The default port is per user, 8000 + uid % 50000 (uid 502 -> 8502), so boards of
+several users on one host do not collide; REVIEW_BOARD_PORT or --port override it.
 
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
   {"tasks": [{"task": 436405, "packages": ["treeline 3.1.6 -> 3.2.1"], "dirs": ["/path/to/pkg"],
@@ -941,12 +944,18 @@ $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue()
 </script></body></html>'''
 
 
+def default_port():
+    """Per-user port: 8000 + uid % 50000 (REVIEW_BOARD_PORT overrides)."""
+    return int(os.environ.get('REVIEW_BOARD_PORT') or 8000 + os.getuid() % 50000)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
                         help='UPDATE_QUEUE (default: the newest manifests/updates-* of this repository)')
     parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS from config.md, else 127.0.0.1)')
-    parser.add_argument('--port', type=int, default=8790)
+    parser.add_argument('--port', type=int, default=default_port(),
+                        help='default: REVIEW_BOARD_PORT, else 8000 + uid %% 50000')
     args = parser.parse_args()
     if args.directory is None:
         queues = sorted((Path(__file__).resolve().parent.parent / 'manifests').glob('updates-*'))
