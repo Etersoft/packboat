@@ -16,6 +16,8 @@ A rework request shows on the card as "requested" until the agent sets
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
   Commit   -> runs `gita commit TASK` right away, logs the result;
   Rework   -> logs the user's text for the agent.
+Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
+(scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
 Second list: `gita ls` tasks not on the review list, with run / commit / remove buttons.
 Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes in config.md:
@@ -53,7 +55,8 @@ PACKAGE_ROOT = '/srv/lav/Projects/git-alt/'
 STAGES = [('rpmgs', 'загрузка исходников'), ('rpmrb', 'обновление версии'), ('gear', 'подготовка srpm'),
           ('rpmbb', 'тестовая сборка'), ('rpmbsh', 'сборка'), ('hsh-rebuild', 'сборка в hasher'),
           ('loginhsh', 'проверка установки'), ('review-task.sh', 'проверки спека'),
-          ('gui-smoke-test.sh', 'GUI-тест'), ('service-container-test.sh', 'сервисный тест'),
+          ('package-docker-test.sh', 'docker-тест'), ('gui-smoke-test.sh', 'GUI-тест'),
+          ('service-container-test.sh', 'сервисный тест'),
           ('rpmbs', 'подпись и отправка в girar'), ('gpush', 'отправка в gitery')]
 TOOLS = {tool: rank for rank, (tool, _) in enumerate(STAGES)}
 HZ = os.sysconf('SC_CLK_TCK')
@@ -175,6 +178,24 @@ class Board:
         finally:
             self.rdeps_pending.discard(name)
 
+    def docker_tests(self, item):
+        """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
+        result = {}
+        for entry in item.get('packages', []):
+            words = entry.split()
+            if not words or words[0] == 'rebuild':  # "rebuild A, B": rdeps rebuilt in the task, not tested
+                continue
+            try:
+                record = json.loads((self.directory / 'evidence/docker-tests' / f'{words[0]}.json').read_text())
+            except (OSError, ValueError):
+                record = None
+            if record:
+                target = words[3] if len(words) > 3 and words[2] == '->' else words[1] if len(words) > 1 else ''
+                record['stale'] = bool(target and record.get('version') and
+                                       not record['version'].startswith(target + '-'))
+            result[words[0]] = record
+        return result
+
     def review(self, key='tasks'):
         try:
             return json.loads((self.directory / 'review-board.json').read_text()).get(key, [])
@@ -242,9 +263,11 @@ class Board:
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
+            item['docker'] = self.docker_tests(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         listed = {int(item['task']) for item in review + committed}
-        return {'review': review, 'committed': committed, 'pending': self.review('pending'), 'other': [row for row in rows if row['task'] not in listed],
+        pending = [{**item, 'docker': self.docker_tests(item)} for item in self.review('pending')]
+        return {'review': review, 'committed': committed, 'pending': pending, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
@@ -655,6 +678,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
 .rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
@@ -691,6 +715,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>
   ${rdepsHtml(t)}
+  ${dockerHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   <div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
@@ -701,6 +726,12 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
+ if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
+ const run=m=>{const x=(r.runs||[]).find(x=>x.mode===m);if(!x)return `${m} —`;
+  return x.result==='passed'?`<span class="ok">${m} ✓</span>`:x.result==='failed'?`<span class="bad">${m} ✗</span>`:`<span class="mute" title="${esc(x.details)}">${m} —</span>`};
+ const failed=(r.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
+ return `<div class="docker" title="${esc(r.details||'')}"><b>Docker-тест${Object.keys(d).length>1?' '+esc(n):''}:</b> ${esc(r.kind)} · ${run('clean')} · ${run('upgrade')} · ${esc((r.at||'').replace('T',' ').slice(0,16))}${r.version?' · '+esc(r.version):''}${r.stale?' <span class="bad">— другая версия</span>':''}${failed?`<div class="det">${esc(failed)}</div>`:''}</div>`}).join('')}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
@@ -746,6 +777,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   <div class="comment">${esc(t.comment||'')}</div>
+  ${dockerHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length?`<div class="card work"><table>${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=()=>{load(true);loadQueue();loadWork()};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
