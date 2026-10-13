@@ -800,9 +800,17 @@ class Board:
                 found = subprocess.run(['git', '-C', directory, 'describe', '--tags', '--exact-match', 'HEAD'],
                                        capture_output=True, text=True).stdout.strip()
                 tag = found or 'HEAD'
+            if tag != 'HEAD' and subprocess.run(['git', '-C', directory, 'rev-parse', '-q', '--verify', tag + '^{commit}'],
+                                                capture_output=True).returncode:
+                # sent as src.rpm (rpmbs -S): no tag, the release commit is named after it
+                found = subprocess.run(['git', '-C', directory, 'log', '-1', '--format=%H', '--fixed-strings',
+                                        '--grep', tag], capture_output=True, text=True).stdout.strip()
+                label, tag = (f'{tag} (src.rpm, без тега)', found) if found else (tag, tag)
+            else:
+                label = tag
             result = subprocess.run(['git', '-C', directory, 'show', '--stat', '--patch', '--format=%h %an %ad%n%n%B',
                                      tag + '^{commit}'], capture_output=True, text=True, timeout=60)
-            parts.append(f'### {name} {tag}\n' + (result.stdout or result.stderr))
+            parts.append(f'### {name} {label}\n' + (result.stdout or result.stderr))
         return 200, '\n'.join(parts)
 
 
