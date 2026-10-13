@@ -1230,8 +1230,8 @@ class Board:
             return 404, {'error': 'задачи нет среди задач подопечных'}
         log, rc = [], 0
         for sub in card['subtasks']:
-            if MAINTAINER_NICK in sub['approved']:
-                continue
+            if MAINTAINER_NICK in sub['approved'] or not (sub['package'] or sub['dir'] or sub['tag']):
+                continue  # already approved, or an empty leftover subtask (girar: "subtask not found")
             result = subprocess.run(['gita', 'approve', str(task), str(sub['id']), '-m', message],
                                     capture_output=True, text=True, timeout=300)
             rc = rc or result.returncode
@@ -2071,7 +2071,7 @@ function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
  const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div></div>`}
-function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.includes(me));
+function taskCard(t){const me=DATA.me;const mine=t.subtasks.filter(x=>x.package||x.dir||x.tag).every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
   ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
