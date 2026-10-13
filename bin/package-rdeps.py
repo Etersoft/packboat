@@ -1,16 +1,21 @@
 #!/usr/bin/python3
 """Reverse dependencies of source packages in Sisyphus, from RDB.
 
-Usage: package-rdeps.py [--queue UPDATE_QUEUE] [--max-age HOURS] [--json] PKG...
+Usage: package-rdeps.py [--queue UPDATE_QUEUE] [--max-age HOURS] [--json] [--acl] PKG...
 
 For each source package asks RDB dependencies/what_depends_src twice:
 dp_type=binary (packages whose binaries require ours at runtime) and
 dp_type=source (packages that need ours to build). Results are cached in
 UPDATE_QUEUE/evidence/rdeps/PKG.json and reused while younger than --max-age;
 the review board shows them on every card.
+
+--acl marks runtime users whose Sisyphus ACL has @norebuild ("NAME[@norebuild]"):
+their maintainers do not accept rebuilds by others, so a soname change must not
+rely on rebuilding them - keep a legacy library package instead.
 """
 
 import argparse
+import subprocess
 import json
 import sys
 import time
@@ -61,22 +66,32 @@ def cached(directory, name, max_age=MAX_AGE_HOURS, refresh=True):
     return record
 
 
+def norebuild(name):
+    acl = subprocess.run(['ssh', '-n', 'gyle', 'acl', 'sisyphus', name, 'show'],
+                         capture_output=True, text=True, timeout=60).stdout
+    return '@norebuild' in acl.split()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('packages', nargs='+')
     parser.add_argument('--queue', type=Path, help='UPDATE_QUEUE: cache in evidence/rdeps')
     parser.add_argument('--max-age', type=float, default=MAX_AGE_HOURS)
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--acl', action='store_true', help='mark runtime users with @norebuild in ACL')
     args = parser.parse_args()
     for name in args.packages:
         record = cached(args.queue, name, args.max_age) if args.queue else fetch(name)
+        if args.acl:
+            record['norebuild'] = [user for user in record['runtime'] if norebuild(user)]
         if args.json:
             print(json.dumps(record, ensure_ascii=False))
             continue
         print(f'{name}: runtime {len(record["runtime"])}, build {len(record["build"])}')
         for kind in ('runtime', 'build'):
             if record[kind]:
-                print(f'  {kind}: ' + ' '.join(record[kind]))
+                print(f'  {kind}: ' + ' '.join(user + ('[@norebuild]' if user in record.get('norebuild', ()) else '')
+                                               for user in record[kind]))
     return 0
 
 
