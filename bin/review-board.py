@@ -36,6 +36,7 @@ service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
 import argparse
+import pwd
 import urllib.parse
 import base64
 from datetime import datetime, timezone
@@ -923,7 +924,8 @@ class Kerberos:
         if keytab:
             os.environ['KRB5_KTNAME'] = keytab
         self.credentials = gssapi.Credentials(usage='accept')
-        self.principals = set(principals)
+        self.principals = set(principals)  # extra allowed principals (REVIEW_BOARD_PRINCIPALS)
+        self.owner = pwd.getpwuid(os.getuid()).pw_name  # the user the board runs as
 
     def accept(self, header):
         if not header or not header.startswith('Negotiate '):
@@ -938,7 +940,9 @@ class Kerberos:
         return str(context.initiator_name), token
 
     def allowed(self, principal):
-        return not self.principals or principal in self.principals
+        """Write access: the user the board runs as (principal owner@ANY.REALM), plus explicit extras."""
+        name = (principal or '').rpartition('@')[0]
+        return name.lower() == self.owner.lower() or principal in self.principals
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1560,7 +1564,8 @@ def main():
     MAINTAINER_NICK = (re.search(r'<([^@>]+)@', setting('MAINTAINER')) or [None, None])[1]
     if setting('REVIEW_BOARD_KERBEROS').lower() in ('yes', 'true', '1', 'on'):
         Handler.kerberos = Kerberos(os.path.expanduser(setting('REVIEW_BOARD_KEYTAB')), setting('REVIEW_BOARD_PRINCIPALS').split())
-        print('kerberos: on' + (f', allowed: {setting("REVIEW_BOARD_PRINCIPALS")}' if setting('REVIEW_BOARD_PRINCIPALS') else ''), flush=True)
+        print(f'kerberos: on, write access: {Handler.kerberos.owner}@*'
+              + (f' + {setting("REVIEW_BOARD_PRINCIPALS")}' if setting('REVIEW_BOARD_PRINCIPALS') else ''), flush=True)
     servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
