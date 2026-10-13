@@ -694,6 +694,15 @@ def reconcile_live(directory, row):
             row['status'] = 'held'
             row['reason'] = (f'Foreign package: ACL leader {(acl.get("members") or ["?"])[0]}, recent releases by others '
                              f'(access only through a group). Mark maintainer_note in overrides to update.')
+    # Mentees' packages (UPDATE_ALSO_FOR) are never taken automatically: only after the user pressed
+    # «Обновить» on the board's «Подопечные» page (manual override mentee_requested).
+    if row.get('update_for'):
+        wait = 'Пакет подопечного'
+        if row['status'] == 'ready' and not row.get('mentee_requested'):
+            row['status'] = 'held'
+            row['reason'] = f'{wait} {row["update_for"]}: обновляется только по кнопке «Обновить» на странице «Подопечные»'
+        elif row['status'] == 'held' and row.get('mentee_requested') and (row.get('reason') or '').startswith(wait):
+            row['status'], row['reason'] = 'ready', f'Обновление запрошено на странице «Подопечные» ({row["update_for"]})'
 
 
 def own_package(row, acl, nickname, update_for=None):

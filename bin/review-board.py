@@ -1192,9 +1192,42 @@ class Board:
                               'review': self.mentee_review(task['taskid'])})
         cards.sort(key=lambda card: -card['task'])
         result = {'mentees': self.mentees(), 'me': MAINTAINER_NICK, 'tasks': cards, 'errors': errors,
+                  'updates': self.mentee_updates(),
                   'updated': datetime.now().strftime('%H:%M:%S')}
         self.mentee_cache = (time.time(), result)
         return result
+
+    def mentee_updates(self):
+        """Queue packages updated for other maintainers (update_for): newer upstream, waiting for «Обновить»."""
+        try:
+            rows = json.loads((self.directory / 'inventory.json').read_text())['packages']
+        except (OSError, ValueError, KeyError):
+            return []
+        return [{'name': row['name'], 'for': row['update_for'], 'current': row.get('current_version'),
+                 'target': row.get('target_version'), 'status': row.get('status'), 'reason': row.get('reason'),
+                 'task': row.get('existing_task') or (row.get('build') or {}).get('task'),
+                 'requested': bool(row.get('mentee_requested'))}
+                for row in rows if row.get('update_for') and row.get('target_version')
+                and row.get('status') not in ('done', 'up-to-date', 'ignored')]
+
+    def mentee_update(self, name, user):
+        """«Обновить»: release the package from the mentee hold (manual override) and re-render the queue."""
+        path = self.directory / 'manual-overrides.json'
+        with self.lock:
+            data = json.loads(path.read_text()) if path.exists() else {}
+            rows = data.get('packages', data) if isinstance(data, dict) else {}
+            if isinstance(rows, dict):
+                rows.setdefault(name, {})['mentee_requested'] = True
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+            tmp.replace(path)
+        subprocess.run([sys.executable, str(ROOT / 'scripts/package-update-queue.py'), str(self.directory)],
+                       capture_output=True, timeout=600)
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Обновить пакет подопечного (пользователь{' ' + user if user else ''}, "
+                         f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC)\n")
+        self.mentee_cache = None
+        return self.event('mentee-update', None, package=name, user=user)
 
     def mentee_card(self, task):
         return next((card for card in self.mentee_tasks()['tasks'] if card['task'] == task), None)
@@ -1469,6 +1502,11 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[a-z0-9_.-]+', nick) or action not in ('add', 'remove'):
                 return self.send(400, {'error': 'нужен ник и действие'})
             return self.send(200, {'mentees': self.board.set_mentee(nick, action)})
+        if self.path == '/api/mentee-update':
+            name = str(body.get('package', ''))
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужен пакет'})
+            return self.send(200, self.board.mentee_update(name, self.user))
         if self.path in ('/api/mentee-approve', '/api/mentee-review'):
             try:
                 task = int(body.get('task'))
@@ -2004,7 +2042,7 @@ def js_blocks(page, starts):
 
 MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Подопечные</title>') + r"""
 .mt .subs{margin:4px 0 8px;padding-left:18px;font-size:14px}.mt .ap{color:var(--ok)}.mt .dap{color:var(--bad)}.mt .me{font-weight:700}
-.mt .rv{font-size:13px;margin:-4px 0 10px;white-space:pre-wrap}.mt .rv.ok{color:var(--ok)}.mt .rv.bad{color:var(--bad)}
+.mt .rv{font-size:13px;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--bg);border-left:4px solid var(--line)}.mt .rv.ok{border-left-color:var(--ok)}.mt .rv.bad{border-left-color:var(--bad)}.mt .rv .rvs{white-space:pre-wrap;color:var(--ink);margin-top:4px}.mt .rv.ok{color:var(--ok)}.mt .rv.bad{color:var(--bad)}
 #mentees span.m{display:inline-block;margin:0 8px 6px 0;padding:2px 8px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
@@ -2014,6 +2052,9 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
 <div class="mute" id="errors"></div>
+<h2 id="updh">Обновления пакетов подопечных</h2><p class="mute">Пакеты UPDATE_ALSO_FOR с новой версией в апстриме. Автоматически не обновляются — только по кнопке «Обновить» (дальше обычная процедура: агент, сборка, тесты, задача на проверку).</p>
+<table class="mt"><thead><tr><th>Пакет</th><th>За кого</th><th>Версия</th><th>Состояние</th><th></th></tr></thead><tbody id="updates"></tbody></table>
+<h2>Задачи подопечных</h2>
 <div class="cards mt" id="tasks"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </main>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
@@ -2028,7 +2069,7 @@ function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}c
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
- const ok=/ГОТОВ|READY|OK/i.test(r.verdict||'');return `<details class="rv ${ok?'ok':'bad'}"><summary><b>Ревью (try ${esc(r.try)}): ${esc(r.verdict||'')}</b></summary>${esc(r.summary||'')}</details>`}
+ const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div></div>`}
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
@@ -2040,15 +2081,20 @@ function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.ta
  const cnt=n=>DATA.tasks.filter(t=>t.owner===n).length;
  $('#mentees').innerHTML=DATA.mentees.length?`<span class="m${MF?'':' on'}" onclick="setMF('')">все · ${DATA.tasks.length}</span>`+DATA.mentees.map(n=>`<span class="m${MF===n?' on':''}" onclick="setMF('${esc(n)}')" title="показать только задачи ${esc(n)}">${esc(n)} · ${cnt(n)} <a href="#" class="fix" title="удалить из подопечных" onclick="event.preventDefault();event.stopPropagation();mentee('${esc(n)}','remove')">×</a></span>`).join(''):'<span class="mute">подопечных нет — добавьте ник</span>';
  $('#errors').textContent=(DATA.errors||[]).join('; ');
- $('#tasks').innerHTML=shown.length?shown.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>'}
+ $('#tasks').innerHTML=shown.length?shown.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>';
+ const ups=(DATA.updates||[]).filter(u=>!MF||u.for===MF);$('#updh').textContent='Обновления пакетов подопечных · '+ups.length;
+ $('#updates').innerHTML=ups.length?ups.map(u=>`<tr><td><a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(u.name)}/" target="_blank"><b>${esc(u.name)}</b></a></td><td>${esc(u.for)}</td><td>${esc(u.current||'')} → ${esc(u.target||'')}</td><td><span class="badge">${esc(u.status)}</span>${u.task?' <a href="'+TASKURL+esc(u.task)+'/" target="_blank">#'+esc(u.task)+'</a>':''}<div class="mute">${esc(u.reason||'')}</div></td><td>${u.requested||u.status!=='held'?'':`<button class="sm fix" title="Обновить пакет ${esc(u.name)} до ${esc(u.target)} обычным путём: агент, сборка в hasher, docker-тест, задача girar и карточка на проверку" onclick="updatePkg('${esc(u.name)}',this)">Обновить</button>`}</td></tr>`).join(''):'<tr><td colspan="5" class="mute">нет пакетов с новыми версиями</td></tr>'}
 async function load(force){const r=await fetch('/api/mentees'+(force?'?force=1':''));DATA=await r.json();render()}
 async function mentee(nick,action){nick=(nick||'').trim();if(!nick)return;if(action==='remove'&&!await askConfirm('Удалить подопечного '+nick+'?'))return;
  const r=await fetch('/api/mentee',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick,action})});
  toast(r.ok?(action==='add'?'Добавлен ':'Удалён ')+nick:'Ошибка');$('#addname').value='';load(true)}
 async function approve(task,btn){const t=DATA.tasks.find(x=>x.task===task);
- const msg=await askPrompt(`gita approve ${task} (все подзадачи: ${t.packages.join(', ')})\nТекст одобрения (-m): что проверено в итоговом состоянии`,t.review&&t.review.approve_text||'');if(msg===null)return;if(!msg.trim()){toast('Нужен текст');return}
+ const msg=await askPrompt(`gita approve ${task} (все подзадачи: ${t.packages.join(', ')})\nТекст одобрения (-m):`,'approved');if(msg===null)return;if(!msg.trim()){toast('Нужен текст');return}
  btn.disabled=true;const r=await fetch('/api/mentee-approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:msg})});const j=await r.json();
  toast((r.ok?'Одобрено #'+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-600),12000);load(true)}
+async function updatePkg(name,btn){if(!await askConfirm('Обновить '+name+' обычным путём (агент → сборка → тесты → задача на проверку)?'))return;btn.disabled=true;
+ const r=await fetch('/api/mentee-update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name})});const j=await r.json();
+ toast(r.ok?'Передано агенту: '+name:'Ошибка: '+(j.error||r.status));load(true)}
 async function review(task,btn){if(!await askConfirm('Запустить ревьювера для задачи #'+task+'?'))return;btn.disabled=true;
  const r=await fetch('/api/mentee-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?'Ревьювер запрошен для #'+task:'Ошибка: '+(j.error||r.status));load(true)}
