@@ -1050,6 +1050,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
+body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button{opacity:.45;pointer-events:none}
 .decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
@@ -1094,7 +1095,7 @@ function ask(text,input,def,info){return new Promise(res=>{const d=document.getE
  d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
-document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
  const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
  if(b){e.preventDefault();b.click()}});
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
@@ -1159,7 +1160,7 @@ async function groupCommit(btn){const list=[...SEL].sort();
  if(r.ok)SEL.clear();load()}
 function questionHtml(d){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
-  <textarea id="dt-${esc(d.id)}" placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
+  <textarea id="dt-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
  $('#decisions').innerHTML=`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?reviewCard(d.card,questionHtml(d)):`<div class="card">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
@@ -1193,6 +1194,7 @@ async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML=''
 let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ document.querySelectorAll('.decision textarea,#rwtext,#addname').forEach(x=>x.disabled=!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
   :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
 checkAuth().then(()=>load());
@@ -1263,7 +1265,7 @@ function ask(text,input,def,info){return new Promise(res=>{const d=document.getE
  d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
-document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
  const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
  if(b){e.preventDefault();b.click()}});
 let DATA={rows:[],branches:[]};
@@ -1296,6 +1298,7 @@ async function watch(name,action){if(!name)return;const r=await fetch('/api/bran
 let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ document.querySelectorAll('.decision textarea,#rwtext,#addname').forEach(x=>x.disabled=!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
   :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
 checkAuth();$('#refresh').onclick=()=>load(true);load();setInterval(()=>load(),60000);
