@@ -2,7 +2,8 @@
 """Tracked packages for stable branches (p11, c10f2): versions, changelog, branch tasks, send.
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
-       branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run]
+       branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...]
+       branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
@@ -17,6 +18,12 @@ package (tag from the personal gitery repo; `copy NAME` when there is no tag and
 Sisyphus already has that version); `gita deps NEW add SISTASK` while the
 Sisyphus task is not in the repository yet (no need to wait for it);
 gita commit NEW -m REASON (branch tasks then wait for approval: EPERM).
+--copy SRC: `gita add NEW copy SRC` before the packages (a dependency the branch lacks).
+
+check: unmet build (BuildRequires of the src.rpm of the tag) and runtime (Requires of
+the binary packages from the Sisyphus build task) dependencies of the packages sent
+together, resolved with `apt-get install -s` in a docker container of the branch
+(alt-test:BRANCH); for each unmet dep the Sisyphus package/source that satisfies it.
 """
 
 import argparse
@@ -212,10 +219,384 @@ def tag_exists(name, evr):
     return bool(result.stdout.strip())
 
 
-def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False):
-    """One branch task with all NAMES (group order kept); returns (rc, new_task, log)."""
+# --- dependency pre-check for a branch task -------------------------------------------------
+# Build requirements come from the src.rpm of the exact tag (gear -t TAG --rpmbuild -- rpmbuild -bs),
+# runtime requirements from the binary packages of that version (girar task repo of the Sisyphus
+# build). Both are turned into small stand-in rpms (build: one package requiring all BuildRequires;
+# runtime: same name/EVR/provides as the real package, ABI-level requires dropped because a rebuild
+# in the branch regenerates them) and `apt-get install -s` resolves them in the branch repository
+# inside a docker container. Packages sent together satisfy each other.
+
+CHECK_DIR = Path.home() / 'tmp/claude/branch-check'
+IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10'],
+          'c10f2': ['alt-test:c10f2', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
+# rebuilt in the branch anyway: sonames/glibc symbols, python ABI, rpmlib features
+ABI_DEP = re.compile(r'\.so[\d.]*\(|\.so[\d.]*$|^rpmlib\(|^python3-ABI|GLIBC_|^ld-linux|^/lib64/ld-linux|^debug\d*\(')
+GIRAR = 'https://git.altlinux.org/tasks'
+CHECK_TTL = 600
+
+
+def http_get(url, limit=None):
+    request = urllib.request.Request(url, headers={'Range': f'bytes=0-{limit - 1}'} if limit else {})
+    with urllib.request.urlopen(request, timeout=120) as reply:
+        return reply.read()
+
+
+def rpm_links(url):
+    try:
+        page = http_get(url).decode(errors='replace')
+    except Exception:
+        return []
+    return sorted(set(re.findall(r'href="([^"/?]+\.rpm)"', page)))
+
+
+def rpm_header(url):
+    """Local file with (at least) the rpm header of URL, cached by file name."""
+    path = CHECK_DIR / 'headers' / url.rsplit('/', 1)[1]
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for limit in (2 << 20, 16 << 20, None):
+        path.write_bytes(http_get(url, limit))
+        if not rpm_query(path, '%{NAME}').returncode:
+            return path
+    raise RuntimeError(f'bad rpm {url}')
+
+
+def rpm_query(path, fmt=None, *options):
+    command = ['rpm', '-qp', '--nosignature', '--nodigest', *options]
+    if fmt:
+        command += ['--qf', fmt]
+    return subprocess.run(command + [str(path)], capture_output=True, text=True, timeout=60)
+
+
+def sisyphus_build_task(name, evr):
+    """girar task that built NAME-EVR in Sisyphus (RDB), or None."""
+    try:
+        data = json.loads(http_get('https://rdb.altlinux.org/api/site/source_package_versions?'
+                                   + urllib.parse.urlencode({'name': name})))
+        pkghash = next(v['pkghash'] for v in data['versions']
+                       if v['branch'] == 'sisyphus' and f"{v['version']}-{v['release']}" == evr)
+        info = json.loads(http_get(f'https://rdb.altlinux.org/api/site/package_info/{pkghash}?branch=sisyphus'))
+        return info.get('task')
+    except Exception:
+        return None
+
+
+def task_srpm(task, name, evr):
+    """URL of NAME-EVR.src.rpm among the subtasks of the girar TASK."""
+    try:
+        page = http_get(f'{GIRAR}/{task}/build/').decode(errors='replace')
+    except Exception:
+        return None
+    for sub in sorted(set(re.findall(r'href="(\d+)/"', page)), key=int):
+        url = f'{GIRAR}/{task}/build/{sub}/x86_64/srpm/'
+        if f'{name}-{evr}.src.rpm' in rpm_links(url):
+            return url + f'{name}-{evr}.src.rpm'
+    return None
+
+
+def task_binaries(task, name, evr):
+    """Header files of the binary packages of NAME-EVR in the repo of girar TASK (no debuginfo)."""
+    result = []
+    for arch in ('x86_64', 'noarch'):
+        url = f'{GIRAR}/{task}/build/repo/{arch}/RPMS.task/'
+        for link in rpm_links(url):
+            if re.search(r'-(debuginfo|checkinstall)-', link):
+                continue
+            path = rpm_header(url + link)
+            if rpm_query(path, '%{SOURCERPM}').stdout.strip() == f'{name}-{evr}.src.rpm':
+                result.append(path)
+    return result
+
+
+def gear_build_requires(directory, evr, log):
+    """BuildRequires of the src.rpm made from the gear tag EVR (macros like %py3_use expanded)."""
+    if not directory or not (Path(directory) / '.git').exists():
+        return None
+    if subprocess.run(['git', '-C', str(directory), 'rev-parse', '-q', '--verify', f'refs/tags/{evr}'],
+                      capture_output=True).returncode:
+        log.append(f'{Path(directory).name}: no tag {evr} in {directory}')
+        return None
+    out = CHECK_DIR / 'srpm' / f'{Path(directory).name}-{evr}'
+    out.mkdir(parents=True, exist_ok=True)
+    srpms = list(out.glob('*.src.rpm'))
+    if not srpms:
+        result = subprocess.run(['gear', '-t', evr, '--rpmbuild', '--', 'rpmbuild', '-bs', '--nodeps',
+                                 '--define', f'_srcrpmdir {out}'], cwd=directory, capture_output=True,
+                                text=True, timeout=600)
+        srpms = list(out.glob('*.src.rpm'))
+        if result.returncode or not srpms:
+            log.append(f'gear -t {evr} --rpmbuild failed: ' + (result.stdout + result.stderr).strip()[-500:])
+            return None
+    return rpm_query(srpms[0], None, '--requires').stdout.splitlines()
+
+
+def spec_line(dep):
+    return dep.replace('%', '%%').strip()
+
+
+def build_standin(out, name, requires, provides=(), epoch=None, version='1', release='bwcheck'):
+    """Noarch rpm NAME with the given requires/provides (payload-less stand-in for apt)."""
+    work = CHECK_DIR / 'rpmbuild'
+    work.mkdir(parents=True, exist_ok=True)
+    spec = work / f'{name}.spec'
+    lines = [f'Name: {name}', f'Version: {version}', f'Release: {release}', 'Summary: stand-in', 'License: none',
+             'Group: Other', 'BuildArch: noarch', 'AutoReqProv: no']
+    if epoch:
+        lines.append(f'Epoch: {epoch}')
+    lines += [f'Requires: {spec_line(r)}' for r in requires]
+    lines += [f'Provides: {spec_line(p)}' for p in provides]
+    spec.write_text('\n'.join(lines) + '\n%description\nstand-in\n%files\n')
+    result = subprocess.run(['rpmbuild', '-bb', '--define', f'_rpmdir {out}', '--define', '_build_name_fmt %%{NAME}.rpm',
+                             '--define', f'_topdir {work}', str(spec)], capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise RuntimeError(f'rpmbuild stand-in {name}: ' + result.stderr[-500:])
+
+
+def runtime_standin(out, header):
+    """Stand-in of a real binary package: same name/EVR/provides, requires without ABI-level ones."""
+    query = rpm_query(header, '%{NAME}\t%{EPOCH}\t%{VERSION}\t%{RELEASE}').stdout.split('\t')
+    name, epoch, version, release = query
+    provides = [p for p in rpm_query(header, None, '--provides').stdout.splitlines()
+                if not re.match(rf'{re.escape(name)}( |$)', p)]
+    provides += [f for f in rpm_query(header, None, '-l').stdout.splitlines()
+                 if re.match(r'/(usr/)?s?bin/[^/]+$', f)]
+    requires = [r for r in rpm_query(header, None, '--requires').stdout.splitlines()
+                if not ABI_DEP.search(r.split()[0]) and r.split()[0] != name]
+    build_standin(out, name, requires, provides, None if epoch == '(none)' else epoch, version, release)
+    return name
+
+
+class Container:
+    """docker container with the BRANCH repository from download.etersoft.ru (any ALT image will do:
+    apt works against an empty rpm database, so c10f2 can use alt:p10)."""
+
+    def __init__(self, branch):
+        images = subprocess.run(['docker', 'images', '--format', '{{.Repository}}:{{.Tag}}'],
+                                capture_output=True, text=True).stdout.split()
+        image = next((i for i in IMAGES.get(branch, [f'alt:{branch}']) if i in images), None)
+        if not image:
+            raise RuntimeError(f'no docker image for {branch} (scripts/build-test-images.sh {branch})')
+        self.id = subprocess.run(['docker', 'run', '-d', '--rm', image, 'sleep', '1800'],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        path = 'ALTLinux/Sisyphus' if branch == 'sisyphus' else f'ALTLinux/{branch}/branch'
+        sources = ''.join(f'rpm http://download.etersoft.ru/pub {path}/{arch} classic\n'
+                          for arch in ('x86_64', 'x86_64-i586', 'noarch'))
+        self.sh('cat > /etc/apt/sources.list', sources)
+        # empty rpm database: resolve from the repository alone (like hasher), whatever the image has installed
+        self.sh('mkdir -p /tmp/emptyroot && rpm --root /tmp/emptyroot --initdb')
+        update = self.apt('update')
+        if update.returncode:
+            self.close()
+            raise RuntimeError(f'apt-get update in {image}: ' + update.stdout[-500:])
+
+    def sh(self, script, stdin=None, binary=False):
+        return subprocess.run(['docker', 'exec', '-i', self.id, 'sh', '-c', script], input=stdin,
+                              capture_output=True, text=not binary, timeout=600)
+
+    def apt(self, *args, tool='apt-get'):
+        quoted = ' '.join("'" + a.replace("'", "'\\''") + "'" for a in args)
+        result = self.sh(f'LC_ALL=C {tool} -q -o Dir::Etc::SourceParts=/nonexistent -o RPM::RootDir=/tmp/emptyroot '
+                         f'{quoted} 2>&1')
+        result.stdout = result.stdout or ''
+        return result
+
+    def put(self, directory):
+        """Copy local DIRECTORY to /w in the container; returns rpm paths there."""
+        data = subprocess.run(['tar', 'c', '-C', str(directory), '.'], capture_output=True, check=True).stdout
+        self.sh('mkdir -p /w && tar x -C /w', data, binary=True)
+        return [f'/w/{p.name}' for p in sorted(Path(directory).glob('*.rpm'))]
+
+    def version(self, name):
+        """Version of NAME (package, else provider of the virtual name) in the repository."""
+        candidate = re.search(r'Candidate: (\S+)', self.apt('policy', name, tool='apt-cache').stdout)
+        if candidate and candidate[1] != '(none)':
+            return name, clean_evr(candidate[1])
+        show = self.apt('showpkg', name, tool='apt-cache').stdout
+        provides = show.split('Reverse Provides:', 1)
+        match = re.search(r'^(\S+) (\S+)', provides[1].strip(), re.M) if len(provides) > 1 else None
+        return (match[1], clean_evr(match[2])) if match else (None, None)
+
+    def close(self):
+        subprocess.run(['docker', 'kill', self.id], capture_output=True)
+
+
+def clean_evr(evr):
+    """1:1.5.0-alt1:sisyphus+427304.100.1.1@1785235550 -> 1:1.5.0-alt1."""
+    return re.sub(r':[^:]*$', '', evr.split('@')[0]) if evr.count(':') >= 2 or '@' in evr else evr
+
+
+UNMET = re.compile(r'^\s*(?:(\S+): )?\s*(Depends|PreDepends|Conflicts|Obsoletes): (\S+)(?: \(([<>=]+) ([^)]+)\))?(?: but (.+))?$')
+
+
+def unmet(output):
+    """[(package, kind, dep, op, version, reason)] from the apt-get 'unmet dependencies' block."""
+    result, package = [], None
+    block = output.split('have unmet dependencies:', 1)
+    for line in (block[1].splitlines() if len(block) > 1 else []):
+        if line.startswith('E:'):
+            break
+        match = UNMET.match(line)
+        if match:
+            package = match[1] or package
+            result.append((package, match[2], match[3], match[4], match[5], match[6]))
+    return result
+
+
+def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
+    """Unmet build/runtime dependencies of NAMES (sent together) in BRANCH.
+
+    {'packages': {name: {'evr', 'build': [...], 'runtime': [...], 'notes': [...]}}, 'ok': bool,
+     'copies': [Sisyphus source packages to copy] or None when some dep has no satisfying Sisyphus version}
+    Every unmet item: {'dep', 'need', 'have', 'reason', 'via', 'sisyphus': {'package', 'version', 'source', 'ok'}}
+    """
+    log = [] if log is None else log
+    data = data or {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
+    queue = queue_module()
+    report, todo = {}, []
+    for name in names:
+        row = data.get(name)
+        entry = report[name] = {'evr': row and row['ours'], 'build': [], 'runtime': [], 'notes': []}
+        if not row or not row['ours']:
+            entry['notes'].append('нет данных о версии')
+            continue
+        have = row['branches'].get(branch, {}).get('version')
+        if have and evr_cmp(queue, row['ours'], have) <= 0:
+            entry['notes'].append(f'в {branch} уже {have}')
+            continue
+        todo.append(row)
+    key = (branch, tuple((row['name'], row['ours']) for row in todo))
+    cached = CACHE.get(('check',) + key)
+    if cached and time.time() - cached[0] < CHECK_TTL:
+        for name, entry in cached[1]['packages'].items():
+            report[name] = entry
+        return {**cached[1], 'packages': report}
+    out = CHECK_DIR / 'ctx' / f'{branch}-{"-".join(r["name"] for r in todo)[:120]}'
+    if out.exists():
+        for old in out.glob('*.rpm'):
+            old.unlink()
+    out.mkdir(parents=True, exist_ok=True)
+    owner = {}  # stand-in package name -> (checked package, 'build'|'runtime')
+    for row in todo:
+        name, evr = row['name'], row['ours']
+        task = sisyphus_build_task(name, evr) if row['sisyphus'] == evr else None
+        task = task or row.get('sisyphus_task')
+        requires = gear_build_requires(row.get('dir'), evr, log)
+        if requires is None and task:
+            url = task_srpm(task, name, evr)
+            requires = url and rpm_query(rpm_header(url), None, '--requires').stdout.splitlines()
+        if requires is None:
+            report[name]['notes'].append(f'BuildRequires не получены (нет тега {evr} и src.rpm в задаче)')
+        else:
+            requires = [r for r in requires if not r.startswith('rpmlib(')]
+            build_standin(out, f'bwcheck-buildreqs-{name}', requires)
+            owner[f'bwcheck-buildreqs-{name}'] = (name, 'build')
+        headers = task_binaries(task, name, evr) if task else []
+        if not headers:
+            report[name]['notes'].append('бинарные пакеты версии не найдены (задача Sisyphus?) — runtime не проверен')
+        for header in headers:
+            owner[runtime_standin(out, header)] = (name, 'runtime')
+    pending = []
+    if owner:
+        container = Container(branch)
+        try:
+            paths = container.put(out)
+            result = container.apt('install', '-s', *paths)
+            log.append(result.stdout[-3000:])
+            if 'have unmet dependencies' not in result.stdout and result.returncode:
+                raise RuntimeError('apt-get install -s: ' + result.stdout[-800:])
+            for package, kind, dep, op, version, reason in unmet(result.stdout):
+                if package not in owner or ABI_DEP.search(dep):
+                    continue
+                name, where = owner[package]
+                item = {'dep': dep + (f' {op} {version}' if op else ''), 'name': dep, 'need': f'{op} {version}' if op else '',
+                        'kind': kind, 'reason': reason or '', 'have': None, 'via': [], 'sisyphus': None}
+                if any(i['dep'] == item['dep'] for i in report[name][where]):
+                    continue
+                item['have'] = container.version(dep)[1]
+                if reason and 'not going to be installed' in reason:  # installable, but its own deps are not
+                    deeper = container.apt('install', '-s', dep)
+                    item['via'] = [d + (f' ({o} {v})' if o else '') + (f': {r}' if r else '')
+                                   for _, _, d, o, v, r in unmet(deeper.stdout) if not ABI_DEP.search(d)]
+                report[name][where].append(item)
+                pending.append(item)
+        finally:
+            container.close()
+    copies = []
+    if pending:
+        sisyphus_providers(pending, out.with_name(out.name + '-sisyphus'), log)
+        for item in pending:
+            source = (item['sisyphus'] or {}).get('source')
+            if not (item['sisyphus'] or {}).get('ok') or not source:
+                copies = None
+                break
+            if source not in copies and source not in names:
+                copies.append(source)
+    result = {'branch': branch, 'packages': report, 'ok': not pending, 'copies': copies if pending else []}
+    CACHE[('check',) + key] = (time.time(), result)
+    return result
+
+
+def sisyphus_providers(items, out, log):
+    """Fill item['sisyphus'] = {'package', 'version', 'source', 'ok'}: who satisfies the dep in Sisyphus."""
+    if out.exists():
+        for old in out.glob('*.rpm'):
+            old.unlink()
+    out.mkdir(parents=True, exist_ok=True)
+    for number, item in enumerate(items):
+        build_standin(out, f'bwcheck-dep-{number}', [item['dep']])
+    container = Container('sisyphus')
+    try:
+        paths = container.put(out)
+        result = container.apt('install', '-s', *paths)
+        failed = {package for package, *_ in unmet(result.stdout)}
+        for number, item in enumerate(items):
+            package, version = container.version(item['name'])
+            source = None
+            if package:
+                try:
+                    source = json.loads(http_get('https://rdb.altlinux.org/api/site/find_source_package?' + urllib.parse.urlencode(
+                        {'branch': 'sisyphus', 'name': package})))['source_package']
+                except Exception:
+                    pass
+            item['sisyphus'] = {'package': package, 'version': version, 'source': source,
+                                'ok': bool(package) and f'bwcheck-dep-{number}' not in failed}
+    finally:
+        container.close()
+
+
+def format_check(result):
+    lines = []
+    for name, entry in result['packages'].items():
+        problems = entry['build'] + entry['runtime']
+        lines.append(f"{name} {entry['evr'] or ''}: " + ('no unmet dependencies' if not problems else
+                                                         f'{len(problems)} unmet dependencies'))
+        for where in ('build', 'runtime'):
+            for item in entry[where]:
+                have = item['have'] or 'nothing'
+                sis = item['sisyphus'] or {}
+                text = f"  {where}: {item['dep']} ({item['kind'].lower()}"
+                text += f", needs {item['need']}" if item['need'] else ''
+                text += f", {result['branch']} has {have})"
+                if sis:
+                    text += (f"; Sisyphus: {sis['package']} {sis['version']} from {sis['source']}"
+                             + ('' if sis['ok'] else ' (NOT enough)')) if sis['package'] else '; Sisyphus: nothing'
+                lines.append(text)
+                lines += [f'      via {v}' for v in item['via']]
+        lines += [f'  note: {n}' for n in entry['notes']]
+    if result['copies']:
+        lines.append('copy from Sisyphus: ' + ' '.join(result['copies']))
+    elif result['copies'] is None:
+        lines.append('some deps have no satisfying version in Sisyphus: copy is not enough')
+    return '\n'.join(lines)
+
+
+def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=()):
+    """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
+    branch lacks) go first as `copy` subtasks; returns (rc, new_task, log)."""
     data = {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
-    log, adds, deps = [], [], set()
+    log, adds, deps = [], [['copy', name] for name in extra_copies], set()
     for name in names:
         row = data.get(name)
         if not row or not row['ours']:
@@ -261,9 +642,11 @@ def main():
     parser.add_argument('-m', '--message', default='')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--copy', nargs='+', default=[], help='send: Sisyphus source packages to copy first')
     args = parser.parse_args()
     words = list(args.args)
     sending = words[:1] == ['send']
+    checking = words[:1] == ['check']
     directory = None
     if words and Path(words[-1]).is_dir():
         directory = Path(words.pop())
@@ -281,10 +664,17 @@ def main():
     if sending:
         if len(words) < 3 or not args.message:
             parser.error('send BRANCH PKG ... -m REASON')
-        rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run)
+        rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run,
+                            args.copy)
         print('\n\n'.join(log))
         print(f'task: {new}' if new else '')
         return rc
+    if checking:
+        if len(words) < 3:
+            parser.error('check BRANCH PKG ...')
+        result = check(directory, words[1], words[2:], gita_rows, committed)
+        print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else format_check(result))
+        return 0 if result['ok'] else 2
     data = rows(directory, gita_rows, committed)
     if args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False))
