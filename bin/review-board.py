@@ -158,6 +158,7 @@ SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
 MAINTAINER_NICK = None  # set from MAINTAINER in config.md
+UPDATE_ALSO_FOR = []  # UPDATE_ALSO_FOR in config.md: maintainers whose packages are updated too
 ROOT = Path(__file__).resolve().parent.parent
 FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
 
@@ -980,6 +981,113 @@ class Board:
                  + f' · {len(commits)}:\n')
         return [title + '\n'.join(listing)] + parts[::-1]  # diffs oldest first, like the release was made
 
+    BEEHIVE = Path('/srv/lav/Projects/git-distros/beeheave')  # local beehive mirror (update.sh: stats + error logs)
+    FTBFS_ARCHES = (('x86_64', 'error'), ('i586', 'error-i586'), ('aarch64', 'error-aarch64'))
+
+    def ftbfs_requests(self):
+        try:
+            return json.loads((self.directory / 'evidence/ftbfs-fix.json').read_text())
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def log_reason(path):
+        """The interesting tail of a beehive error log: error lines before 'hsh-rebuild ... failed'."""
+        try:
+            with open(path, 'rb') as stream:
+                stream.seek(0, 2)
+                stream.seek(max(0, stream.tell() - 65536))
+                lines = stream.read().decode(errors='replace').splitlines()
+        except OSError:
+            return ''
+        end = next((i for i in range(len(lines) - 1, -1, -1) if 'hsh-rebuild' in lines[i] and 'failed' in lines[i]), len(lines))
+        noise = re.compile(r'elapsed|pagefaults|maxresident|^\s*$')
+        picked = [line for line in lines[max(0, end - 400):end] if not noise.search(line)
+                  and re.search(r'(?i)\berror\b|fail|undefined reference|not found|no such file|unpackaged|'
+                                r'installed \(but|bad exit status|cannot|unmet|conflicts', line)]
+        return '\n'.join(picked[-15:] or [line for line in lines[max(0, end - 20):end] if not noise.search(line)][-15:])[-3000:]
+
+    def ftbfs_page(self):
+        """FTBFS of Sisyphus from the local beehive mirror, with error-log excerpts per arch."""
+        base = self.BEEHIVE
+        try:
+            joined = (base / 'ftbfs-joined').read_text(errors='replace').splitlines()
+        except OSError as error:
+            return {'error': f'нет {base}/ftbfs-joined: {error}', 'rows': []}
+        since = {}
+        try:
+            for line in (base / 'ftbfs-since').read_text().splitlines():
+                name, _, stamp = line.partition('\t')
+                since[name] = datetime.fromtimestamp(int(stamp)).strftime('%Y-%m-%d') if stamp.strip().isdigit() else ''
+        except OSError:
+            pass
+        mine = {MAINTAINER_NICK} | set(UPDATE_ALSO_FOR)
+        requests = self.ftbfs_requests()
+        rows_ls, _ = self.gita_ls()
+        rows = []
+        for line in joined:
+            fields = line.split('\t')
+            if len(fields) < 4:
+                continue
+            name, evr, weeks, acl = fields[0], fields[1], fields[2], fields[3].split(',')
+            logs = {}
+            for arch, sub in self.FTBFS_ARCHES:
+                path = base / sub / f'{name}-{evr}'
+                if path.exists():
+                    logs[arch] = {'file': f'{sub}/{name}-{evr}', 'size': path.stat().st_size}
+            reason = ''
+            for arch in ('x86_64', 'i586', 'aarch64'):
+                if arch in logs:
+                    path = base / logs[arch]['file']
+                    key = (str(path), path.stat().st_mtime)
+                    cache = self.__dict__.setdefault('reason_cache', {})
+                    if key not in cache:
+                        cache[key] = self.log_reason(path)
+                    reason = cache[key]
+                    break
+            first = acl[0] if acl else ''
+            who = next((nick for nick in acl if nick in mine), None)
+            tasks = [{'task': row['task'], 'state': row['state'], 'branch': row['branch']} for row in rows_ls
+                     if re.search(rf'(^|\s){re.escape(name)}(\.git)?=', row['subtasks'])]
+            rows.append({'name': name, 'evr': evr, 'weeks': int(weeks) if weeks.isdigit() else weeks, 'acl': acl, 'reason': reason,
+                         'since': since.get(name, ''), 'logs': logs, 'mine': who, 'first': first == who,
+                         'tasks': tasks, 'request': requests.get(name)})
+        rows.sort(key=lambda row: (-(row['weeks'] if isinstance(row['weeks'], int) else 0), row['name']))
+        stamp = (base / 'ftbfs-joined').stat().st_mtime
+        return {'rows': rows, 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR,
+                'updated': datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
+                'refreshing': getattr(self, 'ftbfs_refreshing', False)}
+
+    def ftbfs_log(self, rel):
+        path = (self.BEEHIVE / rel).resolve()
+        if not str(path).startswith(str(self.BEEHIVE.resolve()) + '/') or not path.is_file():
+            return None
+        return path
+
+    def ftbfs_refresh(self):
+        if getattr(self, 'ftbfs_refreshing', False):
+            return
+        self.ftbfs_refreshing = True
+        def run():
+            try:
+                subprocess.run(['sh', str(self.BEEHIVE / 'update.sh')], capture_output=True, timeout=3600)
+            finally:
+                self.ftbfs_refreshing = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def ftbfs_fix(self, name, evr, text, user):
+        """«Исправить»: send an FTBFS package to the normal update/fix path (event ftbfs-fix)."""
+        requests = self.ftbfs_requests()
+        requests[name] = {'evr': evr, 'status': 'requested', 'text': text, 'user': user,
+                          'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        path = self.directory / 'evidence/ftbfs-fix.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Исправить FTBFS {evr} (пользователь{' ' + user if user else ''}, "
+                         f"{requests[name]['at'][:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + '\n')
+        return self.event('ftbfs-fix', None, package=name, evr=evr, text=text, user=user)
+
     MENTEES = ROOT / 'manifests/mentees.json'
 
     def mentees(self):
@@ -1025,7 +1133,9 @@ class Board:
                                      'tag': sub.get('tag_name') or sub.get('srpm', ''), 'dir': sub.get('dir', ''),
                                      'approved': sub.get('approved_by', []), 'disapproved': sub.get('disapproved_by', [])})
                 names = [x['package'] for x in subtasks if x['package']]
+                updated = datetime.fromtimestamp(task['updated']).strftime('%Y-%m-%d %H:%M') if task.get('updated') else ''
                 cards.append({'task': task['taskid'], 'owner': task.get('owner'), 'repo': task.get('repo'),
+                              'updated': updated, 'build_time': (task.get('build_time') or '').replace('T', ' ')[:16],
                               'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
                               'message': task.get('message', '').replace('_', ' '), 'subtasks': subtasks,
                               'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
@@ -1228,6 +1338,15 @@ class Handler(BaseHTTPRequestHandler):
                                    'allowed': self.kerberos.allowed(principal)})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/ftbfs':
+            self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/ftbfs'):
+            self.send(200, self.board.ftbfs_page())
+        elif self.path.startswith('/ftbfs-log/'):
+            path = self.board.ftbfs_log(urllib.parse.unquote(self.path[len('/ftbfs-log/'):]))
+            if not path:
+                return self.send(404, {'error': 'нет лога'})
+            self.send(200, path.read_bytes(), 'text/plain; charset=utf-8')
         elif self.path == '/mentees':
             self.send(200, MENTEE_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/mentees'):
@@ -1283,6 +1402,14 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/ftbfs-refresh':
+            self.board.ftbfs_refresh()
+            return self.send(200, {'refreshing': True})
+        if self.path == '/api/ftbfs-fix':
+            name, evr, text = str(body.get('package', '')), str(body.get('evr', '')), str(body.get('text', '')).strip()
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужен пакет'})
+            return self.send(200, self.board.ftbfs_fix(name, evr, text, self.user))
         if self.path == '/api/mentee':
             nick, action = str(body.get('nick', '')).strip(), str(body.get('action', ''))
             if not re.fullmatch(r'[a-z0-9_.-]+', nick) or action not in ('add', 'remove'):
@@ -1490,7 +1617,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
-<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
@@ -1714,7 +1841,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
@@ -1827,7 +1954,7 @@ MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <header><h1>Задачи подопечных<span id="n"></span></h1></header>
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')">Добавить</button></div>
@@ -1848,7 +1975,7 @@ function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
  const ok=/ГОТОВ|READY|OK/i.test(r.verdict||'');return `<details class="rv ${ok?'ok':'bad'}"><summary><b>Ревью (try ${esc(r.try)}): ${esc(r.verdict||'')}</b></summary>${esc(r.summary||'')}</details>`}
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.includes(me));
- return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''}<span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
+ return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
   ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
@@ -1872,6 +1999,50 @@ async function review(task,btn){if(!await askConfirm('Запустить рев�
  toast(r.ok?'Ревьювер запрошен для #'+task:'Ошибка: '+(j.error||r.status));load(true)}
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,60000);
+</script></body></html>"""
+
+
+FTBFS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>FTBFS</title>') + r"""
+.fb td{vertical-align:top;font-size:14px}.fb pre{white-space:pre-wrap;font-size:12px;margin:4px 0;max-height:260px;overflow:auto;background:var(--bg);padding:6px;border-radius:6px}
+.fb details summary{cursor:pointer;color:var(--accent);font-size:13px}.fb .acl{font-size:12px;color:var(--mute)}.fb .me{font-weight:700;color:var(--ink)}
+.chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
+.chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#ff{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
+dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefresh{opacity:.45;pointer-events:none}
+</style></head><body><main>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)">Обновить с beehive</button></header>
+<p class="mute">Локальное зеркало beehive (/srv/lav/Projects/git-distros/beeheave: ftbfs-joined, ftbfs-since, логи error/ error-i586/ error-aarch64/; обновляет update.sh). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
+<div class="chips" id="chips"></div><input id="ff" type="search" placeholder="поиск: пакет, сопровождающий, причина…" autocomplete="off">
+<table class="fb" style="margin-top:10px"><thead><tr><th>Пакет</th><th>Недель</th><th>Сопровождающие</th><th>Причина / логи</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+</main>
+<dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+let DATA={rows:[]},MODE='mine',FF='';try{MODE=localStorage.getItem('rbFtbfsMode')||'mine';FF=localStorage.getItem('rbFtbfsFilter')||''}catch(e){}
+function setMode(m){MODE=m;try{localStorage.setItem('rbFtbfsMode',m)}catch(e){}render()}
+function inMode(r){return MODE==='all'||(MODE==='mine'?r.mine===DATA.me:MODE==='also'?r.mine&&r.mine!==DATA.me:true)}
+function row(r){const q=r.request;const st={requested:'исправление запрошено',sent:'отправлено',fixed:'исправлено',held:'отложено'};
+ return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
+ <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
+ <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
+ <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:'<span class="mute">нет лога</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="/ftbfs-log/${encodeURIComponent(l.file)}" target="_blank">${a}</a>`).join(' · ')||'—'}</div></td>
+ <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}${q.task?' #'+esc(q.task):''}</span>`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)">Исправить</button>`}</td></tr>`}
+function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
+ const cnt={mine:all.filter(r=>r.mine===DATA.me).length,also:all.filter(r=>r.mine&&r.mine!==DATA.me).length,all:all.length};
+ $('#chips').innerHTML=[['mine','Мои'],['also','За других'+(DATA.also&&DATA.also.length?' ('+DATA.also.join(', ')+')':'')],['all','Все']].map(([m,l])=>`<span class="${MODE===m?'on':''}" onclick="setMode('${m}')">${esc(l)} · ${cnt[m]}</span>`).join('');
+ const list=all.filter(inMode).filter(r=>!f||[r.name,r.evr,r.acl.join(' '),r.reason].join(' ').toLowerCase().includes(f));
+ $('#n').textContent=' · '+list.length;$('#upd').textContent=(DATA.refreshing?'обновляется с beehive… ':'')+(DATA.updated?'данные beehive: '+DATA.updated:'');
+ $('#rows').innerHTML=DATA.error?`<tr><td colspan="5" class="bad">${esc(DATA.error)}</td></tr>`:list.length?list.map(row).join(''):'<tr><td colspan="5" class="mute">ничего нет</td></tr>'}
+async function load(){const r=await fetch('/api/ftbfs');DATA=await r.json();render()}
+async function fix(name,evr,btn){const text=await askPrompt(`Исправить FTBFS ${name} ${evr}\nПакет уйдёт на обновление/исправление обычным путём (сначала новая версия, затем патч).\nКомментарий агенту (необязательно):`,'');if(text===null)return;
+ btn.disabled=true;const r=await fetch('/api/ftbfs-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,evr,text})});const j=await r.json();
+ toast(r.ok?'Передано агенту: '+name:'Ошибка: '+(j.error||r.status));load()}
+async function refreshData(btn){btn.disabled=true;await fetch('/api/ftbfs-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast('Обновление с beehive запущено (rsync логов может занять несколько минут)');setTimeout(()=>{btn.disabled=false;load()},5000)}
+$('#ff').value=FF;$('#ff').oninput=e=>{FF=e.target.value;try{localStorage.setItem('rbFtbfsFilter',FF)}catch(x){}render()};
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
 load();setInterval(load,60000);
 </script></body></html>"""
 
@@ -1902,6 +2073,8 @@ def main():
     Handler.fqdn = setting('REVIEW_BOARD_FQDN') or None
     global MAINTAINER_NICK
     MAINTAINER_NICK = (re.search(r'<([^@>]+)@', setting('MAINTAINER')) or [None, None])[1]
+    global UPDATE_ALSO_FOR
+    UPDATE_ALSO_FOR = setting('UPDATE_ALSO_FOR').split()
     if setting('REVIEW_BOARD_KERBEROS').lower() in ('yes', 'true', '1', 'on'):
         Handler.kerberos = Kerberos(os.path.expanduser(setting('REVIEW_BOARD_KEYTAB')), setting('REVIEW_BOARD_PRINCIPALS').split())
         print(f'kerberos: on, write access: {Handler.kerberos.owner}@*'
