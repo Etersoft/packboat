@@ -1013,8 +1013,9 @@ class Board:
 
     def cached_get(self, url, path, max_age):
         """Download url into the cache unless a fresh enough copy is there; returns the path or None."""
-        try:
-            if max_age is None or time.time() - path.stat().st_mtime < max_age:
+        try:  # eget keeps the server's mtime, so the age is checked against our own download time
+            fetched = path.with_name(path.name + '.fetched').stat().st_mtime if max_age else 0
+            if path.stat().st_size and (max_age is None or time.time() - fetched < max_age):
                 return path
         except OSError:
             pass
@@ -1023,6 +1024,7 @@ class Board:
         result = subprocess.run(['eget', '-q', '-O', str(tmp), url], capture_output=True, timeout=600)
         if result.returncode == 0 and tmp.exists() and tmp.stat().st_size:
             tmp.replace(path)
+            path.with_name(path.name + '.fetched').touch()
             return path
         tmp.unlink(missing_ok=True)
         return path if path.exists() else None
@@ -1066,10 +1068,11 @@ class Board:
         """Sisyphus FTBFS from beehive (cached locally), with error logs per arch."""
         base = self.FTBFS_CACHE
         if fetch:
+            marker = base / 'ftbfs-joined.fetched'
             if not (base / 'ftbfs-joined').exists():
                 self.ftbfs_fetch()
                 self.ftbfs_background()  # prefetch our logs
-            elif time.time() - (base / 'ftbfs-joined').stat().st_mtime > self.FTBFS_MAX_AGE:
+            elif not marker.exists() or time.time() - marker.stat().st_mtime > self.FTBFS_MAX_AGE:
                 self.ftbfs_background()
         try:
             joined = (base / 'ftbfs-joined').read_text(errors='replace').splitlines()
