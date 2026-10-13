@@ -36,6 +36,7 @@ service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
 import argparse
+import urllib.parse
 import base64
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -154,6 +155,8 @@ REFRESH = load_module('queue_refresh', 'queue-refresh.py')
 SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
+OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
+MAINTAINER_NICK = None  # set from MAINTAINER in config.md
 FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
 
 def card_packages(item):
@@ -227,6 +230,40 @@ class Board:
                     table[fields[0]] = {'evr': fields[1], 'weeks': int(fields[2]) if fields[2].isdigit() else fields[2]}
             self.ftbfs_cache = (mtime, table)
         return self.ftbfs_cache[1]
+
+    def my_bugs(self):
+        """Open ALT Bugzilla bugs on the maintainer's packages (RDB bugzilla_by_maintainer, by ACL),
+        cached 1 h in evidence/my-bugs.json and refreshed in the background."""
+        path = self.directory / 'evidence/my-bugs.json'
+        try:
+            record = json.loads(path.read_text())
+            stale = time.time() - path.stat().st_mtime > 3600
+        except (OSError, ValueError):
+            record, stale = {'bugs': []}, True
+        if stale and MAINTAINER_NICK and not getattr(self, 'my_bugs_pending', False):
+            self.my_bugs_pending = True
+            def fetch():
+                try:
+                    url = ('https://rdb.altlinux.org/api/bug/bugzilla_by_maintainer?'
+                           + urllib.parse.urlencode({'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}))
+                    text = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, text=True, timeout=180).stdout
+                    bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
+                                                      'last_changed', 'assignee', 'reporter')}
+                            for bug in json.loads(text).get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
+                    bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({'maintainer': MAINTAINER_NICK, 'bugs': bugs}, ensure_ascii=False))
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print(f'my bugs: {error}', flush=True)
+                finally:
+                    self.my_bugs_pending = False
+            threading.Thread(target=fetch, daemon=True).start()
+        try:
+            record['at'] = datetime.fromtimestamp(path.stat().st_mtime).strftime('%d.%m %H:%M')
+        except OSError:
+            pass
+        record['maintainer'] = MAINTAINER_NICK
+        return record
 
     def bugs(self, item):
         """Open ALT Bugzilla bugs of the card's packages (RDB, cached 12 h in evidence/bugs/NAME.json,
@@ -971,6 +1008,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, [a for a in agents if not a.get('done')])
         elif self.path.startswith('/api/work'):
             self.send(200, {'work': local_work(), 'at': datetime.now().strftime('%H:%M:%S')})
+        elif self.path.startswith('/api/my-bugs'):
+            self.send(200, self.board.my_bugs())
         elif self.path.startswith('/api/queue'):
             self.send(200, self.board.queue())
         elif self.path.startswith('/api/diff'):
@@ -1094,10 +1133,11 @@ PAGE = r'''<!doctype html>
 @media (prefers-color-scheme:dark){:root{--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1500px;margin:0 auto;padding:24px 16px 48px}
-.layout{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start}
+main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
+.layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}
+@media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}}
-#queue{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+#queue,#mybugs{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 #queue h3{font-size:13px;margin:12px 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;cursor:pointer}
 #queue h3:first-child{margin-top:0}
 .qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
@@ -1158,7 +1198,9 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
-@media (max-width:900px){#queue{position:static;max-height:none;overflow:visible}}
+@media (max-width:900px){#queue,#mybugs{position:static;max-height:none;overflow:visible}}
+#mybugs .bi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}#mybugs .bi .c{font-weight:600}#mybugs .bi .r{color:var(--mute);font-size:12px}#mybugs .bi.hot .c{color:var(--accent)}
+#mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 <nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
@@ -1171,7 +1213,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
 <h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
-</div></div>
+</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute">баги…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
@@ -1300,7 +1342,16 @@ checkAuth().then(()=>load());
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
-async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue()}
+let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
+async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
+function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[];
+ const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
+ const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
+ const pk=new Set(all.map(b=>b.component));
+ $('#btitle').textContent=`Мои баги · ${all.length} открытых · ${pk.size} пакетов`;
+ $('#bmeta').textContent=(BDATA.maintainer?'сопровождающий '+BDATA.maintainer+' (ACL)':'')+(BDATA.at?' · RDB '+BDATA.at:' · загрузка из RDB…');
+ $('#blist').innerHTML=(f&&!list.length?'<div class="mute">ничего не найдено</div>':'')+list.slice(0,f?500:200).map(b=>`<div class="bi${inwork.has(b.component)?' hot':''}" title="${inwork.has(b.component)?'пакет в очереди обновлений':''}"><span class="c">${hl(b.component||'',f)}</span> <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span><div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'')}
+async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue();renderMyBugs()}
 function qmatch(i,f){return !f||[i.name,i.reason,i.category,i.task,i.current,i.target,i.stage,...(i.tasks||[]).map(t=>t.task+' '+t.owner)].join(' ').toLowerCase().includes(f)}
 function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
 function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
@@ -1338,7 +1389,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
-$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};load();loadQueue();loadWork();setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
+$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
@@ -1463,6 +1514,8 @@ def main():
     hosts = args.host or (match[1].split() if match else ['127.0.0.1'])
     setting = lambda key: (re.search(rf'^{key}:[ \t]*(.*)$', config, re.M) or [None, ''])[1].strip()
     Handler.fqdn = setting('REVIEW_BOARD_FQDN') or None
+    global MAINTAINER_NICK
+    MAINTAINER_NICK = (re.search(r'<([^@>]+)@', setting('MAINTAINER')) or [None, None])[1]
     if setting('REVIEW_BOARD_KERBEROS').lower() in ('yes', 'true', '1', 'on'):
         Handler.kerberos = Kerberos(os.path.expanduser(setting('REVIEW_BOARD_KEYTAB')), setting('REVIEW_BOARD_PRINCIPALS').split())
         print('kerberos: on' + (f', allowed: {setting("REVIEW_BOARD_PRINCIPALS")}' if setting('REVIEW_BOARD_PRINCIPALS') else ''), flush=True)
