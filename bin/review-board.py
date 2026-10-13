@@ -552,7 +552,21 @@ class Board:
                 if not cached:
                     thread.join(timeout=240)
         cached = getattr(self, 'branch_cache', None)
-        return {'rows': cached[1] if cached else [], 'busy': getattr(self, 'branch_busy', False),
+        rows_ls, _ = self.gita_ls()
+        live = {row['task']: row for row in rows_ls}
+        sent = []
+        try:
+            for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
+                event = json.loads(line)
+                if event.get('kind') == 'branch-send' and event.get('task'):
+                    row = live.get(int(event['task']))
+                    state = row['state'] if row else (self.task_info(int(event['task'])).get('state') or '?')
+                    sent.append({'task': event['task'], 'branch': event.get('branch'), 'packages': event.get('packages', []),
+                                 'message': event.get('message'), 'at': event.get('at'), 'user': event.get('user'),
+                                 'state': state, 'try': row['try'] if row else ''})
+        except (OSError, ValueError):
+            pass
+        return {'rows': cached[1] if cached else [], 'sent': sent[::-1], 'busy': getattr(self, 'branch_busy', False),
                 'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
                 'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES}
 
@@ -1254,6 +1268,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
+<div id="sent"></div>
 <div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
 <table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
@@ -1281,7 +1296,11 @@ function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
  const can=miss.length&&!(i.tasks||[]).some(t=>!['DONE','FAILED'].includes(t.state));
  return `<div class="ver">${i.version?esc(i.version):'<span class="mute">нет в ветке</span>'}</div>${list}${tasks?'<div class="bt">'+tasks+'</div>':''}
   ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
-function render(){const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').textContent=B[1]||'';
+function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='';return}
+ const GIR='https://git.altlinux.org/tasks/';
+ $('#sent').innerHTML=`<h2 style="margin:8px 0">Отправлено в ветки · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th></tr></thead><tbody>`+
+  s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td></tr>`).join('')+'</tbody></table>'}
+function render(){renderSent();const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').textContent=B[1]||'';
  const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
  $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
  $('#rows').innerHTML=rows.length?rows.map(r=>`<tr class="${r.security?'sec':''}"><td><a href="${PKGURL}${esc(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a>${r.security?' <span class="badge secb">security</span>':''}
