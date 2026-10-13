@@ -488,7 +488,7 @@ class Board:
                                 capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
         self.event('commit', task, user=user, message=message, rc=result.returncode, output=output[-2000:])
-        self.gita_ls(force=True)
+        self.refresh_after_change()
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
     def group_commit(self, tasks, message, user=None):
@@ -542,7 +542,7 @@ class Board:
             rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
         output = '\n\n'.join(log)
         self.event('group-commit', new, tasks=tasks, repos=repos, message=message, user=user, rc=rc, output=output[-3000:])
-        self.gita_ls(force=True)
+        self.refresh_after_change()
         return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
 
     def answer_decision(self, ident, answer, text, user=None):
@@ -649,7 +649,7 @@ class Board:
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- В ветку {branch}{' (' + user + ')' if user else ''}: "
                              f"{'задача ' + str(new) if new else 'ошибка'} rc={rc}, причина: {message}\n")
-        self.gita_ls(force=True)
+        self.refresh_after_change()
         self.branch_cache = None
         return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
 
@@ -681,8 +681,13 @@ class Board:
                     result = subprocess.run(['gita', 'rm', str(task)], capture_output=True, text=True, timeout=300)
                     log.append(f'gita rm {task}: rc={result.returncode} ' + (result.stdout + result.stderr).strip()[-300:])
             self.event('group-cleanup', new, tasks=tasks, output='\n'.join(log)[-2000:])
-            self.gita_ls(force=True)
+            self.refresh_after_change()
         threading.Thread(target=work, daemon=True).start()
+
+    def refresh_after_change(self):
+        """girar answers `task ls` from a cache for a moment after rm/commit/run: wait, then reread."""
+        time.sleep(3)
+        self.gita_ls(force=True)
 
     def action(self, task, action, message, user=None):
         """run / commit / rm for any own task from gita ls (the second list)."""
@@ -696,7 +701,7 @@ class Board:
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
         self.event(action, task, user=user, message=message, rc=result.returncode, output=output[-2000:])
-        self.gita_ls(force=True)
+        self.refresh_after_change()
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
     def task_info(self, task):
