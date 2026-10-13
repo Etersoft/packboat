@@ -265,7 +265,19 @@ class Board:
             pass
         record['maintainer'] = MAINTAINER_NICK
         record['requested'] = self.bug_requests()
+        record['review'] = self.review_tasks_by_package()
         return record
+
+    def review_tasks_by_package(self):
+        """{package: task} for cards still on review (own Sisyphus test-only task in gita ls)."""
+        rows, _ = self.gita_ls()
+        live = {row['task'] for row in rows if row['branch'] == 'sisyphus' and '[test-only]' in row['subtasks']}
+        result = {}
+        for item in self.review():
+            if int(item['task']) in live:
+                for name in card_packages(item):
+                    result.setdefault(name, int(item['task']))
+        return result
 
     def bug_requests(self):
         try:
@@ -276,16 +288,19 @@ class Board:
     def bug_fix(self, name, ids, text, user):
         """"Решить": ask the agent to fix the bugs of a package (event bug-fix, history, evidence/bug-fix.json)."""
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        task = self.review_tasks_by_package().get(name)  # fix it in the build already on review, not a new one
         requests = self.bug_requests()
         for bug in ids:
-            requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested'}
+            requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested',
+                                  'task': task}
         path = self.directory / 'evidence/bug-fix.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Решить баги {', '.join('#' + str(b) for b in ids)} (пользователь{' ' + user if user else ''}, "
-                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
-        return self.event('bug-fix', None, package=name, bugs=ids, text=text, user=user)
+                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f" - в текущей сборке, задача {task}" if task else '')
+                         + (f": {' '.join(text.split())}" if text else '') + "\n")
+        return self.event('bug-fix', task, package=name, bugs=ids, text=text, user=user)
 
     def bugs(self, item):
         """Open ALT Bugzilla bugs of the card's packages (RDB, cached 12 h in evidence/bugs/NAME.json,
@@ -1380,7 +1395,8 @@ let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
 let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
-function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span> <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
+function revTask(n){const t=((BDATA||{}).review||{})[n];return t?` <a class="badge" href="${TASKURL}${t}/" target="_blank" title="пакет уже в «Задачах на проверку»: «Решить» доделает эту сборку">в #${t}</a>`:''}
+function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
@@ -1390,11 +1406,11 @@ function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDA
  let html=f&&!list.length?'<div class="mute">ничего не найдено</div>':'';
  if(BGROUP){const g=new Map();for(const b of list){if(!g.has(b.component))g.set(b.component,[]);g.get(b.component).push(b)}
   const groups=[...g.entries()].sort((a,b)=>(inwork.has(b[0])-inwork.has(a[0]))||(b[1].length-a[1].length)||a[0].localeCompare(b[0]));
-  html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
+  html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${revTask(n)}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
  else html+=list.slice(0,f?500:200).map(b=>bugRow(b,f,req,true).replace('class="bi"',`class="bi${inwork.has(b.component)?' hot':''}"`)).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'');
  $('#blist').innerHTML=html}
 function toggleBugGroup(){BGROUP=!BGROUP;try{localStorage.setItem('rbBugGroup',BGROUP?'1':'0')}catch(e){}renderMyBugs()}
-async function fixBugs(name,ids,btn){const text=await askPrompt(`Решить ${ids.length>1?'баги':'баг'} ${ids.map(i=>'#'+i).join(', ')} пакета ${name}\nКомментарий агенту (необязательно):`,'');if(text===null)return;
+async function fixBugs(name,ids,btn){const t=((BDATA||{}).review||{})[name];const text=await askPrompt(`Решить ${ids.length>1?'баги':'баг'} ${ids.map(i=>'#'+i).join(', ')} пакета ${name}`+(t?`\nПакет уже в задаче #${t} на проверке: исправление войдёт в эту сборку (переделка задачи), новая не создаётся.`:'')+`\nКомментарий агенту (необязательно):`,'');if(text===null)return;
  btn.disabled=true;const r=await fetch('/api/bug-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bugs:ids,text})});const j=await r.json();
  toast(r.ok?'Передано агенту: '+name+' '+ids.map(i=>'#'+i).join(', '):'Ошибка: '+(j.error||r.status));loadMyBugs()}
 async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue();renderMyBugs()}
