@@ -249,7 +249,7 @@ class Board:
                            + urllib.parse.urlencode({'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}))
                     text = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, text=True, timeout=180).stdout
                     bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
-                                                      'last_changed', 'assignee', 'reporter')}
+                                                      'last_changed', 'assignee', 'reporter', 'product')}
                             for bug in json.loads(text).get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
                     bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1396,7 +1396,7 @@ let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function revTask(n){const t=((BDATA||{}).review||{})[n];return t?` <a class="badge" href="${TASKURL}${t}/" target="_blank" title="пакет уже в «Задачах на проверку»: «Решить» доделает эту сборку">в #${t}</a>`:''}
-function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
+function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product&&b.product!=='Sisyphus'?' <span class="badge" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
