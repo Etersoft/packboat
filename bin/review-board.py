@@ -566,7 +566,16 @@ class Board:
                                  'state': state, 'try': row['try'] if row else ''})
         except (OSError, ValueError):
             pass
-        return {'rows': cached[1] if cached else [], 'sent': sent[::-1], 'busy': getattr(self, 'branch_busy', False),
+        seen = {int(x['task']) for x in sent}
+        for row in rows_ls:  # branch tasks created elsewhere (by hand, older rounds)
+            if row['branch'] != 'sisyphus' and row['task'] not in seen:
+                sent.append({'task': row['task'], 'branch': row['branch'],
+                             'packages': [a or b or c for a, b, c in re.findall(
+                                 r'(\S+?)(?:\.git)?=\S+|\((delete \S+)\)|(copy \S+)', row['subtasks'])],
+                             'message': None, 'at': None, 'user': None, 'state': row['state'], 'try': row['try'],
+                             'subtasks': row['subtasks']})
+        sent.sort(key=lambda x: -int(x['task']))
+        return {'rows': cached[1] if cached else [], 'sent': sent, 'allowed': {a: sorted(v) for a, v in ALLOWED.items()}, 'busy': getattr(self, 'branch_busy', False),
                 'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
                 'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES}
 
@@ -1143,7 +1152,7 @@ function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const 
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
- return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>Зависят от него:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
+ return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>${names.length>1?"Зависят от "+esc(n):"Зависят от него"}:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
  if(kind!=='rm'){message=await askPrompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
@@ -1298,8 +1307,14 @@ function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
   ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
 function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='';return}
  const GIR='https://git.altlinux.org/tasks/';
- $('#sent').innerHTML=`<h2 style="margin:8px 0">Отправлено в ветки · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th></tr></thead><tbody>`+
-  s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td></tr>`).join('')+'</tbody></table>'}
+ $('#sent').innerHTML=`<h2 style="margin:8px 0">Задачи в ветках · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th><th></th></tr></thead><tbody>`+
+  s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
+  <td class="acts">${[['gcommit','Commit',''],['rm','Remove',' danger']].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(x.state)+'"'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
+async function branchAct(kind,task,branch,btn){let message='';
+ if(kind==='rm'){if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return}
+ else{message=await askPrompt('gita commit '+task+' ('+branch+')\nПричина (-m, обязательна для '+branch+'):','');if(message===null)return;if(!message.trim()){toast('Для '+branch+' нужна причина');return}}
+ btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
+ toast((r.ok?(kind==='rm'?'gita rm ':'gita commit ')+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);load(true)}
 function render(){renderSent();const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').textContent=B[1]||'';
  const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
  $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
