@@ -981,8 +981,12 @@ class Board:
                  + f' · {len(commits)}:\n')
         return [title + '\n'.join(listing)] + parts[::-1]  # diffs oldest first, like the release was made
 
-    BEEHIVE = Path('/srv/lav/Projects/git-distros/beeheave')  # local beehive mirror (update.sh: stats + error logs)
-    FTBFS_ARCHES = (('x86_64', 'error'), ('i586', 'error-i586'), ('aarch64', 'error-aarch64'))
+    # FTBFS comes from beehive (git.altlinux.org); the cache only keeps what was fetched
+    BEEHIVE_STATS = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/'
+    BEEHIVE_LOGS = 'https://git.altlinux.org/beehive/logs/Sisyphus/{arch}/latest/error/'
+    FTBFS_ARCHES = ('x86_64', 'i586')
+    FTBFS_CACHE = Path.home() / '.cache/alt-packaging-agents/beehive'
+    FTBFS_MAX_AGE = 3600
 
     def ftbfs_requests(self):
         try:
@@ -1004,16 +1008,73 @@ class Board:
         noise = re.compile(r'elapsed|pagefaults|maxresident|^\s*$')
         picked = [line for line in lines[max(0, end - 400):end] if not noise.search(line)
                   and re.search(r'(?i)\berror\b|fail|undefined reference|not found|no such file|unpackaged|'
-                                r'installed \(but|bad exit status|cannot|unmet|conflicts', line)]
+                                r'installed \(but|bad exit status|cannot|unmet|conflicts|but it is not', line)]
         return '\n'.join(picked[-15:] or [line for line in lines[max(0, end - 20):end] if not noise.search(line)][-15:])[-3000:]
 
-    def ftbfs_page(self):
-        """FTBFS of Sisyphus from the local beehive mirror, with error-log excerpts per arch."""
-        base = self.BEEHIVE
+    def cached_get(self, url, path, max_age):
+        """Download url into the cache unless a fresh enough copy is there; returns the path or None."""
+        try:
+            if max_age is None or time.time() - path.stat().st_mtime < max_age:
+                return path
+        except OSError:
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.part')
+        result = subprocess.run(['eget', '-q', '-O', str(tmp), url], capture_output=True, timeout=600)
+        if result.returncode == 0 and tmp.exists() and tmp.stat().st_size:
+            tmp.replace(path)
+            return path
+        tmp.unlink(missing_ok=True)
+        return path if path.exists() else None
+
+    def ftbfs_fetch(self, force=False):
+        """Refresh stats and error-log listings from beehive (at most hourly unless forced)."""
+        age = 0 if force else self.FTBFS_MAX_AGE
+        for name in ('ftbfs-joined', 'ftbfs-since'):
+            self.cached_get(self.BEEHIVE_STATS + name, self.FTBFS_CACHE / name, age)
+        for arch in self.FTBFS_ARCHES:
+            self.cached_get(self.BEEHIVE_LOGS.format(arch=arch), self.FTBFS_CACHE / f'error-{arch}.html', age)
+
+    def ftbfs_background(self, force=False):
+        if getattr(self, 'ftbfs_refreshing', False):
+            return
+        self.ftbfs_refreshing = True
+        def run():
+            try:
+                self.ftbfs_fetch(force)
+                data = self.ftbfs_page(fetch=False)
+                for row in data.get('rows', []):  # prefetch logs of the packages that are ours
+                    if row['mine']:
+                        for arch in row['logs']:
+                            self.ftbfs_log_path(arch, row['logs'][arch]['file'])
+            finally:
+                self.ftbfs_refreshing = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def ftbfs_log_path(self, arch, name):
+        """A beehive error log (fetched once into the cache: NAME-EVR logs do not change)."""
+        if arch not in self.FTBFS_ARCHES or '/' in name or name.startswith('.'):
+            return None
+        return self.cached_get(self.BEEHIVE_LOGS.format(arch=arch) + urllib.parse.quote(name),
+                               self.FTBFS_CACHE / 'logs' / arch / name, None)
+
+    def ftbfs_reason(self, arch, name):
+        path = self.ftbfs_log_path(arch, name)
+        return self.log_reason(path) if path else ''
+
+    def ftbfs_page(self, fetch=True):
+        """Sisyphus FTBFS from beehive (cached locally), with error logs per arch."""
+        base = self.FTBFS_CACHE
+        if fetch:
+            if not (base / 'ftbfs-joined').exists():
+                self.ftbfs_fetch()
+                self.ftbfs_background()  # prefetch our logs
+            elif time.time() - (base / 'ftbfs-joined').stat().st_mtime > self.FTBFS_MAX_AGE:
+                self.ftbfs_background()
         try:
             joined = (base / 'ftbfs-joined').read_text(errors='replace').splitlines()
         except OSError as error:
-            return {'error': f'нет {base}/ftbfs-joined: {error}', 'rows': []}
+            return {'error': f'нет данных beehive: {error}', 'rows': []}
         since = {}
         try:
             for line in (base / 'ftbfs-since').read_text().splitlines():
@@ -1021,6 +1082,13 @@ class Board:
                 since[name] = datetime.fromtimestamp(int(stamp)).strftime('%Y-%m-%d') if stamp.strip().isdigit() else ''
         except OSError:
             pass
+        listed = {}
+        for arch in self.FTBFS_ARCHES:
+            try:
+                html = (base / f'error-{arch}.html').read_text(errors='replace')
+            except OSError:
+                html = ''
+            listed[arch] = {urllib.parse.unquote(href) for href in re.findall(r'href="([^"/?]+)"', html)}
         mine = {MAINTAINER_NICK} | set(UPDATE_ALSO_FOR)
         requests = self.ftbfs_requests()
         rows_ls, _ = self.gita_ls()
@@ -1030,50 +1098,29 @@ class Board:
             if len(fields) < 4:
                 continue
             name, evr, weeks, acl = fields[0], fields[1], fields[2], fields[3].split(',')
-            logs = {}
-            for arch, sub in self.FTBFS_ARCHES:
-                path = base / sub / f'{name}-{evr}'
-                if path.exists():
-                    logs[arch] = {'file': f'{sub}/{name}-{evr}', 'size': path.stat().st_size}
+            logs = {arch: {'file': f'{name}-{evr}', 'cached': (base / 'logs' / arch / f'{name}-{evr}').exists()}
+                    for arch in self.FTBFS_ARCHES if f'{name}-{evr}' in listed[arch]}
             reason = ''
-            for arch in ('x86_64', 'i586', 'aarch64'):
-                if arch in logs:
-                    path = base / logs[arch]['file']
+            for arch, log in logs.items():
+                if log['cached']:
+                    path = base / 'logs' / arch / log['file']
                     key = (str(path), path.stat().st_mtime)
                     cache = self.__dict__.setdefault('reason_cache', {})
                     if key not in cache:
                         cache[key] = self.log_reason(path)
                     reason = cache[key]
                     break
-            first = acl[0] if acl else ''
             who = next((nick for nick in acl if nick in mine), None)
             tasks = [{'task': row['task'], 'state': row['state'], 'branch': row['branch']} for row in rows_ls
                      if re.search(rf'(^|\s){re.escape(name)}(\.git)?=', row['subtasks'])]
-            rows.append({'name': name, 'evr': evr, 'weeks': int(weeks) if weeks.isdigit() else weeks, 'acl': acl, 'reason': reason,
-                         'since': since.get(name, ''), 'logs': logs, 'mine': who, 'first': first == who,
+            rows.append({'name': name, 'evr': evr, 'weeks': int(weeks) if weeks.isdigit() else weeks, 'acl': acl,
+                         'reason': reason, 'since': since.get(name, ''), 'logs': logs, 'mine': who,
                          'tasks': tasks, 'request': requests.get(name)})
         rows.sort(key=lambda row: (-(row['weeks'] if isinstance(row['weeks'], int) else 0), row['name']))
         stamp = (base / 'ftbfs-joined').stat().st_mtime
         return {'rows': rows, 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR,
                 'updated': datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
                 'refreshing': getattr(self, 'ftbfs_refreshing', False)}
-
-    def ftbfs_log(self, rel):
-        path = (self.BEEHIVE / rel).resolve()
-        if not str(path).startswith(str(self.BEEHIVE.resolve()) + '/') or not path.is_file():
-            return None
-        return path
-
-    def ftbfs_refresh(self):
-        if getattr(self, 'ftbfs_refreshing', False):
-            return
-        self.ftbfs_refreshing = True
-        def run():
-            try:
-                subprocess.run(['sh', str(self.BEEHIVE / 'update.sh')], capture_output=True, timeout=3600)
-            finally:
-                self.ftbfs_refreshing = False
-        threading.Thread(target=run, daemon=True).start()
 
     def ftbfs_fix(self, name, evr, text, user):
         """«Исправить»: send an FTBFS package to the normal update/fix path (event ftbfs-fix)."""
@@ -1340,10 +1387,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
-        elif self.path.startswith('/api/ftbfs'):
+        elif self.path == '/api/ftbfs' or self.path.startswith('/api/ftbfs?'):
             self.send(200, self.board.ftbfs_page())
-        elif self.path.startswith('/ftbfs-log/'):
-            path = self.board.ftbfs_log(urllib.parse.unquote(self.path[len('/ftbfs-log/'):]))
+        elif self.path.startswith('/ftbfs-log/') or self.path.startswith('/api/ftbfs-reason/'):
+            prefix = '/ftbfs-log/' if self.path.startswith('/ftbfs-log/') else '/api/ftbfs-reason/'
+            arch, _, name = urllib.parse.unquote(self.path[len(prefix):]).partition('/')
+            if prefix == '/api/ftbfs-reason/':
+                return self.send(200, {'reason': self.board.ftbfs_reason(arch, name)})
+            path = self.board.ftbfs_log_path(arch, name)
             if not path:
                 return self.send(404, {'error': 'нет лога'})
             self.send(200, path.read_bytes(), 'text/plain; charset=utf-8')
@@ -1403,7 +1454,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send(400, {'error': 'bad request'})
         if self.path == '/api/ftbfs-refresh':
-            self.board.ftbfs_refresh()
+            self.board.ftbfs_background(force=True)
             return self.send(200, {'refreshing': True})
         if self.path == '/api/ftbfs-fix':
             name, evr, text = str(body.get('package', '')), str(body.get('evr', '')), str(body.get('text', '')).strip()
@@ -1617,12 +1668,12 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
-<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
 <header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span></header>
-<div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()">Отметить все TESTED</button><button onclick="clearSel()">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)">Commit одной задачей</button></div>
+<div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
 <table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
@@ -1632,13 +1683,14 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
-<div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary">Отправить</button></div></form></dialog>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary" title="Отправить комментарий агенту (Ctrl+Enter)">Отправить</button></div></form></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
 <div id="toast"></div>
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};load()}
+const ACT_TIPS={run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in gita ls
 const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -1665,13 +1717,13 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#nreview').textContent=' · '+s.review.length;$('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
- $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+ $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
  const st={proposed:'предлагается PR','pr-requested':'PR готовится','pr':'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге'};
  return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR</a>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
-  ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
+  ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
@@ -1742,7 +1794,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
-  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
+  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
@@ -1770,22 +1822,22 @@ async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await 
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.status)return {requested:'ответ отправляется',posted:'ответ в баге'}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
-function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)">Ответить и закрыть</button>`}</details>`}
+function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его">Ответить и закрыть</button>`}</details>`}
 async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
  toast(x.ok?'Передано: ответ в #'+bug:'Ошибка: '+(j.error||x.status));loadMyBugs()}
 function revTask(n){const t=((BDATA||{}).review||{})[n];return t?` <a class="badge" href="${TASKURL}${t}/" target="_blank" title="пакет уже в «Задачах на проверку»: «Решить» доделает эту сборку">в #${t}</a>`:''}
-function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+esc(bugState(r))+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
+function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+esc(bugState(r))+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)" title="Решить баг: план (bug-fix-plan.py) → обновление или патч в отдельной задаче; если пакет уже на проверке — в той же сборке">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
  const pk=new Set(all.map(b=>b.component));
- $('#btitle').innerHTML=`Мои баги · ${all.length} · ${pk.size} пакетов <button class="sm" style="float:right" onclick="toggleBugGroup()">${BGROUP?'плоский список':'по пакетам'}</button>`;
+ $('#btitle').innerHTML=`Мои баги · ${all.length} · ${pk.size} пакетов <button class="sm" style="float:right" onclick="toggleBugGroup()" title="Переключить вид: плоский список багов или группировка по пакетам («Решить» на группу)">${BGROUP?'плоский список':'по пакетам'}</button>`;
  $('#bmeta').textContent=(BDATA.maintainer?'сопровождающий '+BDATA.maintainer+' (ACL)':'')+(BDATA.at?' · RDB '+BDATA.at:' · загрузка из RDB…');
  let html=f&&!list.length?'<div class="mute">ничего не найдено</div>':'';
  if(BGROUP){const g=new Map();for(const b of list){if(!g.has(b.component))g.set(b.component,[]);g.get(b.component).push(b)}
   const groups=[...g.entries()].sort((a,b)=>(inwork.has(b[0])-inwork.has(a[0]))||(b[1].length-a[1].length)||a[0].localeCompare(b[0]));
-  html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${revTask(n)}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
+  html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${revTask(n)}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)" title="Решить все ещё не взятые баги этого пакета одним агентом и одной задачей">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
  else html+=list.slice(0,f?500:200).map(b=>bugRow(b,f,req,true).replace('class="bi"',`class="bi${inwork.has(b.component)?' hot':''}"`)).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'');
  $('#blist').innerHTML=html}
 function toggleBugGroup(){BGROUP=!BGROUP;try{localStorage.setItem('rbBugGroup',BGROUP?'1':'0')}catch(e){}renderMyBugs()}
@@ -1796,11 +1848,11 @@ async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json(
 function qmatch(i,f){return !f||[i.name,i.for?'за '+i.for:'',i.reason,i.category,i.task,i.current,i.target,i.stage,...(i.tasks||[]).map(t=>t.task+' '+t.owner)].join(' ').toLowerCase().includes(f)}
 function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
 function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
- const rf=q.refresh||{};$('#qrefresh').innerHTML=(rf.running?'<span class="spin"></span>обновляется… ':'')+'манифест: '+esc((rf.last_success||'—').replace('T',' ').slice(0,16))+(rf.error?' · <span class="bad" title="'+esc(rf.error)+'">ошибка</span>':'')+' <button class="sm" onclick="refreshManifest(this)">Обновить манифест</button>';
+ const rf=q.refresh||{};$('#qrefresh').innerHTML=(rf.running?'<span class="spin"></span>обновляется… ':'')+'манифест: '+esc((rf.last_success||'—').replace('T',' ').slice(0,16))+(rf.error?' · <span class="bad" title="'+esc(rf.error)+'">ошибка</span>':'')+' <button class="sm" onclick="refreshManifest(this)" title="Пересобрать манифест очереди сейчас (RDB: watch, версии, ACL, задачи; может занять десятки минут)">Обновить манифест</button>';
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
- $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['pending','held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
@@ -1822,13 +1874,13 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
  const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div></td><td><span class="st BUILDING">агент</span></td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
- const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')">Отложить</button></td></tr>`}).join('');
+ const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   <div class="comment">${esc(t.comment||'')}</div>
   ${dockerHtml(t)}
   ${bugsHtml(t)}
-  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')">Переделать</button>`:''}</div></div>`).join('');
+  <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
 $('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
@@ -1841,12 +1893,12 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
 <div id="sent"></div>
-<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
+<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для веток p11/c10f2">Отслеживать</button></div>
 <table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
@@ -1866,7 +1918,7 @@ const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>as
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
  const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
  if(b){e.preventDefault();b.click()}});
-let DATA={rows:[],branches:[]};
+const ACT_TIPS={run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};let DATA={rows:[],branches:[]};
 try{$('#fb').checked=localStorage.getItem('bwBehind')!=='0';$('#fs').checked=localStorage.getItem('bwSec')==='1'}catch(e){}
 $('#fb').onchange=$('#fs').onchange=()=>{try{localStorage.setItem('bwBehind',$('#fb').checked?'1':'0');localStorage.setItem('bwSec',$('#fs').checked?'1':'0')}catch(e){};render()};
 function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
@@ -1875,12 +1927,12 @@ function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
  const grp=r.group?r.group.order.filter(n=>DATA.rows.some(x=>x.name===n)):[r.name];
  const can=miss.length&&!(i.tasks||[]).some(t=>!['DONE','FAILED'].includes(t.state));
  return `<div class="ver">${i.version?esc(i.version):'<span class="mute">нет в ветке</span>'}</div>${list}${tasks?'<div class="bt">'+tasks+'</div>':''}
-  ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
+  ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)" title="Отправить в ветку: проверка зависимостей, затем gita new + build по тегам + gita commit с причиной">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
 function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='';return}
  const GIR='https://git.altlinux.org/tasks/';
  $('#sent').innerHTML=`<h2 style="margin:8px 0">Задачи в ветках · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th><th></th></tr></thead><tbody>`+
   s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
-  <td class="acts">${[['gcommit','Commit',''],['rm','Remove',' danger']].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(x.state)+'"'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
+  <td class="acts">${[['gcommit','Commit',''],['rm','Remove',' danger']].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(x.state)}" ${ok?'':'disabled'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
 async function branchAct(kind,task,branch,btn){let message='';
  if(kind==='rm'){if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return}
  else{message=await askPrompt('gita commit '+task+' ('+branch+')\nПричина (-m, обязательна для '+branch+'):','');if(message===null)return;if(!message.trim()){toast('Для '+branch+' нужна причина');return}}
@@ -1954,14 +2006,14 @@ MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>Задачи подопечных<span id="n"></span></h1></header>
 <div id="mentees" style="margin:0 0 12px"></div>
-<div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')">Добавить</button></div>
+<div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
 <div class="mute" id="errors"></div>
 <div class="cards mt" id="tasks"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </main>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -1979,7 +2031,7 @@ function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
   ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
-  <button onclick="showDiff(${t.task})">Diff коммита</button><button class="fix" onclick="review(${t.task},this)">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)">Approve</button>`}</div></div>`}
+  <button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button><button class="fix" onclick="review(${t.task},this)" title="Запустить ревьювера (агент review): вердикт, найденные проблемы и предложенный текст одобрения появятся на карточке">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)" title="gita approve на все подзадачи, ещё не одобренные вами; спросит текст -m (что проверено)">Approve</button>`}</div></div>`}
 function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.tasks.filter(t=>t.owner===MF):DATA.tasks;
  $('#n').textContent=' · '+shown.length+(MF?' из '+DATA.tasks.length:'');$('#upd').textContent=DATA.updated?'обновлено '+DATA.updated:'';
  const cnt=n=>DATA.tasks.filter(t=>t.owner===n).length;
@@ -2010,9 +2062,9 @@ FTBFS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#ff{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefresh{opacity:.45;pointer-events:none}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
-<header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)">Обновить с beehive</button></header>
-<p class="mute">Локальное зеркало beehive (/srv/lav/Projects/git-distros/beeheave: ftbfs-joined, ftbfs-since, логи error/ error-i586/ error-aarch64/; обновляет update.sh). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+<header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)" title="Перечитать ftbfs-joined, ftbfs-since и списки логов с beehive сейчас (иначе раз в час); логи своих пакетов скачиваются заранее">Обновить с beehive</button></header>
+<p class="mute">Данные beehive (git.altlinux.org/beehive: stats/Sisyphus-x86_64 ftbfs-joined, ftbfs-since; логи logs/Sisyphus/{x86_64,i586}/latest/error) с локальным кешем ~/.cache/alt-packaging-agents/beehive: статистика обновляется раз в час, логи скачиваются по запросу (свои пакеты — заранее). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
 <div class="chips" id="chips"></div><input id="ff" type="search" placeholder="поиск: пакет, сопровождающий, причина…" autocomplete="off">
 <table class="fb" style="margin-top:10px"><thead><tr><th>Пакет</th><th>Недель</th><th>Сопровождающие</th><th>Причина / логи</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
 </main>
@@ -2027,8 +2079,8 @@ function row(r){const q=r.request;const st={requested:'исправление з
  return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
- <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:'<span class="mute">нет лога</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="/ftbfs-log/${encodeURIComponent(l.file)}" target="_blank">${a}</a>`).join(' · ')||'—'}</div></td>
- <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}${q.task?' #'+esc(q.task):''}</span>`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)">Исправить</button>`}</td></tr>`}
+ <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="/ftbfs-log/${a}/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} (с beehive, кешируется)">${a}</a>`).join(' · ')||'—'}</div></td>
+ <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}${q.task?' #'+esc(q.task):''}</span>`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Отправить FTBFS-пакет на исправление обычным путём: сначала новая версия, затем патч; своя задача girar">Исправить</button>`}</td></tr>`}
 function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  const cnt={mine:all.filter(r=>r.mine===DATA.me).length,also:all.filter(r=>r.mine&&r.mine!==DATA.me).length,all:all.length};
  $('#chips').innerHTML=[['mine','Мои'],['also','За других'+(DATA.also&&DATA.also.length?' ('+DATA.also.join(', ')+')':'')],['all','Все']].map(([m,l])=>`<span class="${MODE===m?'on':''}" onclick="setMode('${m}')">${esc(l)} · ${cnt[m]}</span>`).join('');
@@ -2036,10 +2088,12 @@ function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  $('#n').textContent=' · '+list.length;$('#upd').textContent=(DATA.refreshing?'обновляется с beehive… ':'')+(DATA.updated?'данные beehive: '+DATA.updated:'');
  $('#rows').innerHTML=DATA.error?`<tr><td colspan="5" class="bad">${esc(DATA.error)}</td></tr>`:list.length?list.map(row).join(''):'<tr><td colspan="5" class="mute">ничего нет</td></tr>'}
 async function load(){const r=await fetch('/api/ftbfs');DATA=await r.json();render()}
+async function loadReason(d,arch,file){if(!d.open||d.dataset.done)return;d.dataset.done=1;const pre=d.querySelector('pre');pre.textContent='загрузка лога с beehive…';
+ try{const r=await fetch('/api/ftbfs-reason/'+arch+'/'+encodeURIComponent(file));const j=await r.json();pre.textContent=j.reason||'строк с ошибками не найдено — откройте полный лог';pre.classList.remove('mute')}catch(e){pre.textContent='ошибка: '+e}}
 async function fix(name,evr,btn){const text=await askPrompt(`Исправить FTBFS ${name} ${evr}\nПакет уйдёт на обновление/исправление обычным путём (сначала новая версия, затем патч).\nКомментарий агенту (необязательно):`,'');if(text===null)return;
  btn.disabled=true;const r=await fetch('/api/ftbfs-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,evr,text})});const j=await r.json();
  toast(r.ok?'Передано агенту: '+name:'Ошибка: '+(j.error||r.status));load()}
-async function refreshData(btn){btn.disabled=true;await fetch('/api/ftbfs-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast('Обновление с beehive запущено (rsync логов может занять несколько минут)');setTimeout(()=>{btn.disabled=false;load()},5000)}
+async function refreshData(btn){btn.disabled=true;await fetch('/api/ftbfs-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast('Обновление с beehive запущено');setTimeout(()=>{btn.disabled=false;load()},5000)}
 $('#ff').value=FF;$('#ff').oninput=e=>{FF=e.target.value;try{localStorage.setItem('rbFtbfsFilter',FF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
