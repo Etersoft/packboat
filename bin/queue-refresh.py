@@ -21,6 +21,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+
 ROOT = Path(__file__).resolve().parent.parent
 REFRESH_HOUR = 7
 RETRY_SECONDS = 3600

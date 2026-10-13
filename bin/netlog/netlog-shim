@@ -1,0 +1,28 @@
+#!/bin/bash
+# Logging shim for external tools (eget, ssh): runs the real binary found after scripts/bin in PATH
+# and appends {at, who, tool, target, ms, rc} to ~/.cache/alt-packaging-agents/netlog.jsonl.
+tool=$(basename "$0")
+self=$(cd "$(dirname "$0")" && pwd)
+real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+	[ "$(cd "$d" 2>/dev/null && pwd)" = "$self" ] && continue
+	[ -x "$d/$tool" ] && { real="$d/$tool"; break; }
+done
+[ -n "$real" ] || { echo "netlog-shim: no real $tool in PATH" >&2; exit 127; }
+case "$tool" in
+	eget) target=$(printf '%s\n' "$@" | grep -m1 -E '^(https?|ftp|rsync)://') ;;
+	ssh) target=$(printf '%s ' "$@" | sed -E 's/(^| )-[a-zA-Z]( |$)/ /g' | cut -c1-200) ;;
+	*) target="$*" ;;
+esac
+start=$(date +%s%N)
+"$real" "$@"
+rc=$?
+ms=$(( ($(date +%s%N) - start) / 1000000 ))
+log=${NETLOG_FILE:-$HOME/.cache/alt-packaging-agents/netlog.jsonl}
+mkdir -p "$(dirname "$log")"
+who=${NETLOG_WHO:-$(tr '\0' ' ' < /proc/$PPID/cmdline 2>/dev/null | cut -c1-80)}
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r\t'; }
+printf '{"at": "%s", "who": "%s", "tool": "%s", "target": "%s", "ms": %d, "rc": %d}\n' \
+	"$(date +%Y-%m-%dT%H:%M:%S)" "$(esc "$who")" "$tool" "$(esc "$target")" "$ms" "$rc" >> "$log"
+exit $rc

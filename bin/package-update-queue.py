@@ -21,6 +21,10 @@ import threading
 import time
 from urllib.parse import urlencode, quote
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+
 ROOT = Path(__file__).resolve().parent.parent
 PRESERVED = ('build', 'review', 'execution', 'manual_override')
 GENERATED_STATUSES = {'needs-upstream-verification', 'ready', 'up-to-date', 'pending', 'current-version-unavailable', 'held', 'needs-disambiguation', 'needs-approval', 'acl-unavailable'}

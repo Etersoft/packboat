@@ -39,6 +39,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+
 ROOT = Path(__file__).resolve().parent.parent
 BRANCHES = ['p11', 'c10f2']
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)

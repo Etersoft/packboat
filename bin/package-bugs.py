@@ -8,6 +8,10 @@
 
 The bug list comes from RDB (bug/bugzilla_by_package, open, all products: Sisyphus and branches), the text
 from the Bugzilla REST API. With --queue (or --write UPDATE_QUEUE) the result is
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 saved to UPDATE_QUEUE/evidence/bugs/PACKAGE.md, and a pointer is appended once to
 history/PACKAGE.md of this repository (one history per package) so update/review agents see it.
 """

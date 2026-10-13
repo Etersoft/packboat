@@ -25,6 +25,10 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+
 API = 'https://rdb.altlinux.org/api/dependencies/what_depends_src'
 MAX_AGE_HOURS = 12
 

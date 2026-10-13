@@ -52,6 +52,10 @@ import threading
 import urllib.request
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+
 LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
 CACHE_SECONDS = 20
 GIRAR = 'https://git.altlinux.org/tasks/'
