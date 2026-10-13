@@ -71,12 +71,47 @@ def acl_access(members, groups, nickname):
     return any(contains(member, set()) for member in members)
 
 
-def refresh_inputs(directory, nickname, specs, selected=None):
+def config_value(name, default=None):
+    match = re.search(rf'^{name}:[ \t]*(.*)$', (ROOT / 'config.md').read_text(), re.M)
+    return match[1].strip() if match else default
+
+
+def maintainer_nickname():
+    match = re.search(r'<([^@<>]+)@', config_value('MAINTAINER', ''))
+    return match[1] if match else 'lav'
+
+
+def update_also_for(nickname=None):
+    """Maintainers whose packages lav updates as his own (config.md UPDATE_ALSO_FOR)."""
+    return [nick for nick in (config_value('UPDATE_ALSO_FOR', '') or '').split() if nick != nickname]
+
+
+def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
     """Fetch one complete RDB snapshot before replacing any queue input."""
+    also_for = update_also_for(nickname) if also_for is None else also_for
     watch_data = api_get('site/watch_by_maintainer', maintainer_nickname=nickname, by_acl='by_nick_or_group')
     watch_rows = watch_data['packages']
     if watch_data['length'] != len(watch_rows):
         raise ValueError('incomplete watcher response')
+    # Packages of UPDATE_ALSO_FOR maintainers join the same queue; lav's own listing wins.
+    update_for_path = directory / 'evidence/rdb-update-for.json'
+    update_for = dict(read_json(update_for_path, {}).get('packages', {}))
+    watched = {row['pkg_name'] for row in watch_rows}
+    for name in watched:
+        update_for.pop(name, None)
+    by_maintainer = {nickname: len(watch_rows)}
+    for nick in also_for:
+        data = api_get('site/watch_by_maintainer', maintainer_nickname=nick, by_acl='by_nick')
+        if data['length'] != len(data['packages']):
+            raise ValueError(f'incomplete watcher response for {nick}')
+        by_maintainer[nick] = len(data['packages'])
+        rows = [row for row in data['packages'] if row.get('pkg_name') not in watched]
+        for name in {row.get('pkg_name') for row in rows}:
+            update_for[name] = nick
+        watched |= {row.get('pkg_name') for row in rows}
+        watch_rows = watch_rows + rows
+    watch_data = {**watch_data, 'length': len(watch_rows), 'packages': watch_rows,
+                  'by_maintainer': by_maintainer}
     lines = []
     for row in watch_rows:
         fields = [row[k] for k in ('pkg_name', 'old_version', 'new_version', 'url')]
@@ -110,9 +145,16 @@ def refresh_inputs(directory, nickname, specs, selected=None):
             raise ValueError('ACL response has wrong branch')
         acl_responses.append(data)
         for row in data['packages']:
+            nick = update_for.get(row['name'])
+            if nick and row['members'] and row['members'][0] in also_for:
+                nick = update_for[row['name']] = row['members'][0]  # several watchers: the ACL leader
+            own_access = acl_access(row['members'], groups, nickname)
             acl[row['name']] = {'members': row['members'], 'maintainer': nickname,
-                                'allowed': acl_access(row['members'], groups, nickname),
+                                'allowed': own_access or bool(nick and acl_access(row['members'], groups, nick)),
                                 'checked_at': now()}
+            if nick:
+                # Updated for NICK as own; without lav's own ACL girar asks NICK to approve.
+                acl[row['name']].update(update_for=nick, maintainer_access=own_access)
     states = ['NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING', 'TESTED', 'EPERM', 'POSTPONED', 'FAILED']
     def fetch(name):
         current = api_get('site/source_package_versions', name=name)
@@ -139,6 +181,7 @@ def refresh_inputs(directory, nickname, specs, selected=None):
     write_json(directory / 'evidence/rdb-watch.json', watch_data)
     write_json(directory / 'evidence/rdb-acl-groups.json', groups_data)
     write_json(directory / 'evidence/rdb-acl.json', {'responses': acl_responses, 'packages': acl})
+    write_json(update_for_path, {'maintainer': nickname, 'also_for': also_for, 'packages': dict(sorted(update_for.items()))})
     temporary = directory / 'watch.tsv.tmp'
     temporary.write_text(''.join(line + '\n' for line in sorted(set(lines))))
     temporary.replace(directory / 'watch.tsv')
@@ -607,6 +650,8 @@ def reconcile_live(directory, row):
     row['current_sisyphus'], row['current_version'] = current, version
     acl = read_json(directory / 'evidence/rdb-acl.json', {}).get('packages', {}).get(name)
     row['acl'] = acl or {'allowed': None, 'members': [], 'maintainer': snapshot['maintainer']}
+    # Maintainer (UPDATE_ALSO_FOR) this package is updated for as own; None for lav's own packages.
+    row['update_for'] = read_json(directory / 'evidence/rdb-update-for.json', {}).get('packages', {}).get(name)
     tasks = matching_tasks(read_json(directory / 'evidence/tasks' / f'{name}.json', {}),
                            name, row.get('target_version'), version)
     row['rdb_tasks'] = tasks
@@ -645,17 +690,19 @@ def reconcile_live(directory, row):
             row['status'] = 'acl-unavailable' if not acl else 'needs-approval'
             row['reason'] = ('No ACL record in RDB' if not acl else
                              f'Maintainer {snapshot["maintainer"]} is not in package ACL or its groups')
-        elif not row.get('maintainer_note') and not own_package(row, acl, snapshot['maintainer']):
+        elif not row.get('maintainer_note') and not own_package(row, acl, snapshot['maintainer'], row.get('update_for')):
             row['status'] = 'held'
             row['reason'] = (f'Foreign package: ACL leader {(acl.get("members") or ["?"])[0]}, recent releases by others '
                              f'(access only through a group). Mark maintainer_note in overrides to update.')
 
 
-def own_package(row, acl, nickname):
+def own_package(row, acl, nickname, update_for=None):
     """lav maintains a package when he is first in its ACL, or when the ACL starts with a group
-    and one of the last three %changelog entries is his (group-maintained packages he releases)."""
+    and one of the last three %changelog entries is his (group-maintained packages he releases).
+    A package updated for an UPDATE_ALSO_FOR maintainer counts the same way for that nickname."""
+    nicknames = {nickname, update_for} - {None}
     members = acl.get('members') or []
-    if members and members[0] == nickname:
+    if members and members[0] in nicknames:
         return True
     if not members:
         return True  # members unknown: keep the ACL decision
@@ -666,7 +713,7 @@ def own_package(row, acl, nickname):
     except OSError:
         return True  # no spec to judge by: keep the ACL decision
     entries = re.findall(r'^\* .*?<([^>@]+)@', text.split('%changelog', 1)[-1], re.M)[:3]
-    return nickname in entries
+    return bool(nicknames & set(entries))
 
 
 def main():
@@ -676,16 +723,21 @@ def main():
     parser.add_argument('--fetch-only', action='store_true')
     parser.add_argument('--refresh', action='store_true', help='refresh already cached current versions')
     args = parser.parse_args()
-    watch = read_watch(args.directory / 'watch.tsv')
-    if args.fetch_current or args.fetch_only:
-        success = fetch_current(args.directory, watch, args.refresh)
-        if args.fetch_only:
-            raise SystemExit(0 if success else 1)
-    config = (ROOT / 'config.md').read_text()
-    match = re.search(r'^SPECS_DIR:\s*(.+)$', config, re.M)
-    if not match:
+    specs = config_value('SPECS_DIR')
+    if not specs:
         parser.error('SPECS_DIR missing from config.md')
-    render(args.directory, watch, Path(match[1]).expanduser())
+    specs = Path(specs).expanduser()
+    if args.fetch_current and args.refresh and not args.fetch_only:
+        # Full refresh: watcher (lav + UPDATE_ALSO_FOR), ACL, versions and tasks from RDB.
+        refresh_inputs(args.directory, maintainer_nickname(), specs)
+        watch = read_watch(args.directory / 'watch.tsv')
+    else:
+        watch = read_watch(args.directory / 'watch.tsv')
+        if args.fetch_current or args.fetch_only:
+            success = fetch_current(args.directory, watch, args.refresh)
+            if args.fetch_only:
+                raise SystemExit(0 if success else 1)
+    render(args.directory, watch, specs)
 
 
 if __name__ == '__main__':
