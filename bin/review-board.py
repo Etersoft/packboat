@@ -354,7 +354,7 @@ class Board:
             except (OSError, ValueError):
                 record, stale = None, True
             if record is not None:
-                result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee')}
+                result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee', 'product')}
                                 for bug in record.get('bugs', [])]
             if stale and name not in self.bugs_pending:
                 self.bugs_pending.add(name)
@@ -1409,7 +1409,7 @@ async function upstreamAct(task,index,action,btn){if(!await askConfirm(action===
 function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
- const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product&&x.product!=='Sisyphus'?' <span class="badge">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];

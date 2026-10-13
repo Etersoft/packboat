@@ -6,7 +6,7 @@
   package-bugs.py --queue UPDATE_QUEUE [--status ready,in-progress,built,tested]
                                              all manifest packages in these statuses
 
-The bug list comes from RDB (bug/bugzilla_by_package, sisyphus, open), the text
+The bug list comes from RDB (bug/bugzilla_by_package, open, all products: Sisyphus and branches), the text
 from the Bugzilla REST API. With --queue (or --write UPDATE_QUEUE) the result is
 saved to UPDATE_QUEUE/evidence/bugs/PACKAGE.md, and a pointer is appended once to
 history/PACKAGE.md of this repository (one history per package) so update/review agents see it.
@@ -34,7 +34,7 @@ def fetch(url):
 
 def open_bugs(name):
     data = fetch(RDB + 'bug/bugzilla_by_package?' + urlencode(
-        {'package_name': name, 'package_type': 'source', 'branch': 'sisyphus', 'status': 'open'}))
+        {'package_name': name, 'package_type': 'source', 'status': 'open'}))  # all products: Sisyphus and branches
     return (data or {}).get('bugs') or []
 
 
@@ -46,9 +46,10 @@ def comments(bug_id):
 def markdown(name, bugs):
     lines = [f'# Open bugs: {name}', '']
     if not bugs:
-        return '\n'.join(lines + ['No open bugs in Sisyphus.', ''])
+        return '\n'.join(lines + ['No open bugs.', ''])
     for bug in bugs:
-        lines += [f'## #{bug["id"]} [{bug["status"]}] {bug["summary"]}',
+        product = '' if bug.get('product') in (None, 'Sisyphus') else f' ({bug["product"]})'
+        lines += [f'## #{bug["id"]} [{bug["status"]}]{product} {bug["summary"]}',
                   f'{BUGZILLA}{bug["id"]} · assignee {bug["assignee"]} · reporter {bug["reporter"]}'
                   f' · changed {bug["last_changed"][:10]}', '']
         for comment in comments(bug['id']):
