@@ -704,7 +704,7 @@ def reconcile_live(directory, row):
         wait = 'Пакет подопечного'
         if row['status'] == 'ready' and not row.get('mentee_requested'):
             row['status'] = 'held'
-            row['reason'] = f'{wait} {row["update_for"]}: обновляется только по кнопке «Обновить» на странице «Подопечные»'
+            row['reason'] = f'{wait} {row["update_for"]}: ждёт «Обновить»'
         elif row['status'] == 'held' and row.get('mentee_requested') and (row.get('reason') or '').startswith(wait):
             row['status'], row['reason'] = 'ready', f'Обновление запрошено на странице «Подопечные» ({row["update_for"]})'
 

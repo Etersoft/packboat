@@ -914,6 +914,8 @@ class Board:
         items = []
         ftbfs = self.ftbfs()
         for row in rows:
+            if row.get('update_for') and not row.get('mentee_requested') and row.get('status') in ('held', 'ready'):
+                continue  # mentees' packages wait on the «Подопечные» page until «Обновить»
             stage = None
             if row.get('status') == 'in-progress':
                 try:
@@ -2056,10 +2058,9 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
 <div class="mute" id="errors"></div>
-<h2 id="updh">Обновления пакетов подопечных</h2><p class="mute">Пакеты UPDATE_ALSO_FOR с новой версией в апстриме. Автоматически не обновляются — только по кнопке «Обновить» (дальше обычная процедура: агент, сборка, тесты, задача на проверку).</p>
-<table class="mt"><thead><tr><th>Пакет</th><th>За кого</th><th>Версия</th><th>Состояние</th><th></th></tr></thead><tbody id="updates"></tbody></table>
-<h2>Задачи подопечных</h2>
 <div class="cards mt" id="tasks"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
+<details id="updbox" style="margin-top:16px"><summary id="updh" style="cursor:pointer;font-weight:600" title="Пакеты UPDATE_ALSO_FOR с новой версией в апстриме: автоматически не обновляются, только по кнопке «Обновить» (дальше обычная процедура: агент, сборка, тесты, задача на проверку)">Обновления пакетов подопечных</summary>
+<table class="mt" style="margin-top:8px"><thead><tr><th>Пакет</th><th>За кого</th><th>Версия</th><th>Состояние</th><th></th></tr></thead><tbody id="updates"></tbody></table></details>
 </main>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
@@ -2087,7 +2088,7 @@ function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.ta
  $('#errors').textContent=(DATA.errors||[]).join('; ');
  $('#tasks').innerHTML=shown.length?shown.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>';
  const ups=(DATA.updates||[]).filter(u=>!MF||u.for===MF);$('#updh').textContent='Обновления пакетов подопечных · '+ups.length;
- $('#updates').innerHTML=ups.length?ups.map(u=>`<tr><td><a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(u.name)}/" target="_blank"><b>${esc(u.name)}</b></a></td><td>${esc(u.for)}</td><td>${esc(u.current||'')} → ${esc(u.target||'')}</td><td><span class="badge">${esc(u.status)}</span>${u.task?' <a href="'+TASKURL+esc(u.task)+'/" target="_blank">#'+esc(u.task)+'</a>':''}<div class="mute">${esc(u.reason||'')}</div></td><td>${u.requested||u.status!=='held'?'':`<button class="sm fix" title="Обновить пакет ${esc(u.name)} до ${esc(u.target)} обычным путём: агент, сборка в hasher, docker-тест, задача girar и карточка на проверку" onclick="updatePkg('${esc(u.name)}',this)">Обновить</button>`}</td></tr>`).join(''):'<tr><td colspan="5" class="mute">нет пакетов с новыми версиями</td></tr>'}
+ $('#updates').innerHTML=ups.length?ups.map(u=>`<tr><td><a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(u.name)}/" target="_blank"><b>${esc(u.name)}</b></a></td><td>${esc(u.for)}</td><td>${esc(u.current||'')} → ${esc(u.target||'')}</td><td><span class="badge">${esc(u.status)}</span>${u.task?' <a href="'+TASKURL+esc(u.task)+'/" target="_blank">#'+esc(u.task)+'</a>':''}${u.requested?'<div class="mute">обновление запрошено</div>':''}</td><td>${u.requested||u.status!=='held'?'':`<button class="sm fix" title="Обновить пакет ${esc(u.name)} до ${esc(u.target)} обычным путём: агент, сборка в hasher, docker-тест, задача girar и карточка на проверку" onclick="updatePkg('${esc(u.name)}',this)">Обновить</button>`}</td></tr>`).join(''):'<tr><td colspan="5" class="mute">нет пакетов с новыми версиями</td></tr>'}
 async function load(force){const r=await fetch('/api/mentees'+(force?'?force=1':''));DATA=await r.json();render()}
 async function mentee(nick,action){nick=(nick||'').trim();if(!nick)return;if(action==='remove'&&!await askConfirm('Удалить подопечного '+nick+'?'))return;
  const r=await fetch('/api/mentee',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick,action})});
