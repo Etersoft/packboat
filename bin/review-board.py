@@ -154,6 +154,8 @@ REFRESH = load_module('queue_refresh', 'queue-refresh.py')
 SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
+FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
+
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
@@ -194,6 +196,38 @@ class Board:
         finally:
             self.rdeps_pending.discard(name)
 
+    def ftbfs(self):
+        """Sisyphus FTBFS list of beehive: {name: {'evr', 'weeks'}}, cached 6 h in evidence/ftbfs-joined."""
+        path = self.directory / 'evidence/ftbfs-joined'
+        try:
+            stale = time.time() - path.stat().st_mtime > 6 * 3600
+        except OSError:
+            stale = True
+        if stale and not getattr(self, 'ftbfs_pending', False):
+            self.ftbfs_pending = True
+            def fetch():
+                try:
+                    text = subprocess.run(['eget', '-O-', FTBFS_URL], capture_output=True, text=True,
+                                          timeout=120).stdout
+                    if text.strip():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(text)
+                finally:
+                    self.ftbfs_pending = False
+            threading.Thread(target=fetch, daemon=True).start()
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return {}
+        if getattr(self, 'ftbfs_cache', (None,))[0] != mtime:
+            table = {}
+            for line in path.read_text(errors='replace').splitlines():
+                fields = line.split()
+                if len(fields) >= 3:
+                    table[fields[0]] = {'evr': fields[1], 'weeks': int(fields[2]) if fields[2].isdigit() else fields[2]}
+            self.ftbfs_cache = (mtime, table)
+        return self.ftbfs_cache[1]
+
     def bugs(self, item):
         """Open ALT Bugzilla bugs of the card's packages (RDB, cached 12 h in evidence/bugs/NAME.json,
         refreshed in the background) and the ids the new changelog entry closes."""
@@ -228,7 +262,9 @@ class Board:
                     closes |= {int(n) for n in re.findall(r'closes:?\s*#?(\d+)', entry, re.I)}
                     if not since:
                         break  # no old version known: only the newest entry
-        return {'packages': result, 'closes': sorted(closes)}
+        ftbfs = self.ftbfs()
+        return {'packages': result, 'closes': sorted(closes),
+                'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
 
     def fetch_bugs(self, name):
         try:
@@ -751,6 +787,7 @@ class Board:
             return {'groups': [], 'error': 'нет inventory.json'}
         execution = self.directory / 'evidence/execution'
         items = []
+        ftbfs = self.ftbfs()
         for row in rows:
             stage = None
             if row.get('status') == 'in-progress':
@@ -764,7 +801,8 @@ class Board:
                           'task': row.get('existing_task') or build.get('task'), 'stage': stage,
                           'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
                           'reason': row.get('reason') or row.get('current_error') if row.get('status') in ('held', 'blocked', 'needs-disambiguation', 'current-version-unavailable') else None,
-                          'history': (HISTORY / f"{row['name']}.md").is_file(), 'newer': row.get('newer_upstream')})
+                          'history': (HISTORY / f"{row['name']}.md").is_file(), 'newer': row.get('newer_upstream'),
+                          'ftbfs': ftbfs.get(row['name'])})
             items[-1]['tasks'] = self.open_tasks(row['name'], row.get('current_version'), row.get('target_version'))
             if items[-1]['task']:
                 try:
@@ -1097,6 +1135,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .stale{opacity:.45;text-decoration:line-through}
 .topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0 12px;margin-bottom:16px;border-bottom:1px solid var(--line);font-size:14px}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
+.ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
 #qf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
@@ -1165,12 +1204,14 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
-function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return '';
+function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
+ return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
+function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
- if(!all.length)return `<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
+ if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
  const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
- return all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`}
+ return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
  if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
  const run=m=>{const x=(r.runs||[]).find(x=>x.mode===m);if(!x)return `${m} —`;
@@ -1262,7 +1303,7 @@ function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
- $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
