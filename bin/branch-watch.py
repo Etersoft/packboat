@@ -448,6 +448,15 @@ def unmet(output):
     return result
 
 
+def plain_row(name, branch):
+    """Row for a package not tracked on the branches page: the Sisyphus version is what goes to the branch."""
+    versions = rdb_versions(name)
+    if not versions.get('sisyphus'):
+        return None
+    return {'name': name, 'ours': versions['sisyphus'], 'sisyphus': versions['sisyphus'], 'sisyphus_task': None,
+            'dir': '', 'group': None, 'branches': {branch: {'version': versions.get(branch)}}}
+
+
 def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
     """Unmet build/runtime dependencies of NAMES (sent together) in BRANCH.
 
@@ -460,7 +469,7 @@ def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=N
     queue = queue_module()
     report, todo = {}, []
     for name in names:
-        row = data.get(name)
+        row = data.get(name) or plain_row(name, branch)
         entry = report[name] = {'evr': row and row['ours'], 'build': [], 'runtime': [], 'notes': []}
         if not row or not row['ours']:
             entry['notes'].append('нет данных о версии')
@@ -602,7 +611,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     data = {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
     log, adds, deps = [], [['copy', name] for name in extra_copies], set()
     for name in names:
-        row = data.get(name)
+        row = data.get(name) or plain_row(name, branch)
         if not row or not row['ours']:
             return 1, None, [f'{name}: нет данных о версии']
         evr = row['ours']
