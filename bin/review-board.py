@@ -1127,9 +1127,27 @@ class Board:
                          'tasks': tasks, 'request': requests.get(name)})
         rows.sort(key=lambda row: (-(row['weeks'] if isinstance(row['weeks'], int) else 0), row['name']))
         stamp = (base / 'ftbfs-joined').stat().st_mtime
-        return {'rows': rows, 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR,
+        return {'rows': rows, 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR, 'asks': self.ftbfs_asks()[::-1][:30],
                 'updated': datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
                 'refreshing': getattr(self, 'ftbfs_refreshing', False)}
+
+    def ftbfs_asks(self):
+        try:
+            return json.loads((self.directory / 'evidence/ftbfs-asks.json').read_text())
+        except (OSError, ValueError):
+            return []
+
+    def ftbfs_ask(self, text, packages, user):
+        """A question to the agent about FTBFS (analysis, common causes): stored, answered by the main session."""
+        asks = self.ftbfs_asks()
+        ask = {'id': max([a['id'] for a in asks] or [0]) + 1, 'text': text, 'packages': packages[:400],
+               'user': user, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'status': 'requested',
+               'answer': None}
+        asks.append(ask)
+        path = self.directory / 'evidence/ftbfs-asks.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asks, indent=2, ensure_ascii=False) + '\n')
+        return self.event('ftbfs-ask', None, ask=ask['id'], text=text, packages=len(packages), user=user)
 
     def ftbfs_fix(self, name, evr, text, user):
         """«Исправить»: send an FTBFS package to the normal update/fix path (event ftbfs-fix)."""
@@ -1498,6 +1516,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/ftbfs-refresh':
             self.board.ftbfs_background(force=True)
             return self.send(200, {'refreshing': True})
+        if self.path == '/api/ftbfs-ask':
+            text = str(body.get('text', '')).strip()
+            packages = [str(p) for p in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(p))]
+            if not text:
+                return self.send(400, {'error': 'пустой вопрос'})
+            return self.send(200, self.board.ftbfs_ask(text, packages, self.user))
         if self.path == '/api/ftbfs-fix':
             name, evr, text = str(body.get('package', '')), str(body.get('evr', '')), str(body.get('text', '')).strip()
             if not re.fullmatch(r'[\w.+-]+', name):
@@ -2114,11 +2138,16 @@ FTBFS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 .fb details summary{cursor:pointer;color:var(--accent);font-size:13px}.fb .acl{font-size:12px;color:var(--mute)}.fb .me{font-weight:700;color:var(--ink)}
 .chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#ff{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
-dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefresh{opacity:.45;pointer-events:none}
+dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefresh,body.noauth #asksend,body.noauth #askq{opacity:.45;pointer-events:none}
+.askbox{margin:0 0 14px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.askbox textarea{width:100%;min-height:60px;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.askbox .actions{display:flex;gap:10px;align-items:center;margin-top:6px}.aq{border-top:1px solid var(--line);padding:8px 0;font-size:14px}.aq .q{font-weight:600}.aq .a{white-space:pre-wrap;margin-top:4px}.aq .m{color:var(--mute);font-size:12px}
 </style></head><body><main>
 <nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)" title="Перечитать ftbfs-joined, ftbfs-since и списки логов с beehive сейчас (иначе раз в час); логи своих пакетов скачиваются заранее">Обновить с beehive</button></header>
 <p class="mute">Данные beehive (git.altlinux.org/beehive: stats/Sisyphus-x86_64 ftbfs-joined, ftbfs-since; логи logs/Sisyphus/{x86_64,i586}/latest/error) с локальным кешем ~/.cache/alt-packaging-agents/beehive: статистика обновляется раз в час, логи скачиваются по запросу (свои пакеты — заранее). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
+<div class="askbox"><textarea id="askq" placeholder="Вопрос агенту про FTBFS: например «сгруппируй мои падения по причинам», «какие падают из-за gcc 15 / C23 и чем лечить разом», «что общего у perl-пакетов»… (Ctrl+Enter — отправить)"></textarea>
+<div class="actions"><label title="Передать агенту только пакеты, видимые сейчас с учётом переключателя и поиска"><input type="checkbox" id="askshown" checked> только показанные пакеты</label><span class="spacer"></span><button class="primary fix" id="asksend" title="Отправить вопрос агенту: он разберёт логи beehive (кеш) указанных пакетов и ответит здесь; ответ появится в списке ниже" onclick="sendAsk(this)">Спросить агента</button></div>
+<div id="asks"></div></div>
 <div class="chips" id="chips"></div><input id="ff" type="search" placeholder="поиск: пакет, сопровождающий, причина…" autocomplete="off">
 <table class="fb" style="margin-top:10px"><thead><tr><th>Пакет</th><th>Недель</th><th>Сопровождающие</th><th>Причина / логи</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
 </main>
@@ -2141,13 +2170,19 @@ function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  const list=all.filter(inMode).filter(r=>!f||[r.name,r.evr,r.acl.join(' '),r.reason].join(' ').toLowerCase().includes(f));
  $('#n').textContent=' · '+list.length;$('#upd').textContent=(DATA.refreshing?'обновляется с beehive… ':'')+(DATA.updated?'данные beehive: '+DATA.updated:'');
  $('#rows').innerHTML=DATA.error?`<tr><td colspan="5" class="bad">${esc(DATA.error)}</td></tr>`:list.length?list.map(row).join(''):'<tr><td colspan="5" class="mute">ничего нет</td></tr>'}
-async function load(){const r=await fetch('/api/ftbfs');DATA=await r.json();render()}
+async function load(){const r=await fetch('/api/ftbfs');DATA=await r.json();render();renderAsks()}
+function renderAsks(){const a=DATA.asks||[];$('#asks').innerHTML=a.map(x=>`<div class="aq"><div class="q">${esc(x.text)}</div><div class="m">#${x.id} · ${esc((x.at||'').slice(0,16).replace('T',' '))} · пакетов: ${(x.packages||[]).length} · ${x.status==='done'?'ответ готов':x.status==='requested'?'<span class="spin"></span>агент разбирает…':esc(x.status)}</div>${x.answer?`<div class="a">${esc(x.answer)}</div>`:''}</div>`).join('')}
+async function sendAsk(btn){const text=$('#askq').value.trim();if(!text){toast('Введите вопрос');return}
+ const f=FF.trim().toLowerCase();const pk=$('#askshown').checked?(DATA.rows||[]).filter(inMode).filter(r=>!f||[r.name,r.evr,r.acl.join(' '),r.reason].join(' ').toLowerCase().includes(f)).map(r=>r.name):[];
+ btn.disabled=true;const r=await fetch('/api/ftbfs-ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,packages:pk})});const j=await r.json();btn.disabled=false;
+ if(r.ok){$('#askq').value='';toast('Вопрос передан агенту');load()}else toast('Ошибка: '+(j.error||r.status))}
 async function loadReason(d,arch,file){if(!d.open||d.dataset.done)return;d.dataset.done=1;const pre=d.querySelector('pre');pre.textContent='загрузка лога с beehive…';
  try{const r=await fetch('/api/ftbfs-reason/'+arch+'/'+encodeURIComponent(file));const j=await r.json();pre.textContent=j.reason||'строк с ошибками не найдено — откройте полный лог';pre.classList.remove('mute')}catch(e){pre.textContent='ошибка: '+e}}
 async function fix(name,evr,btn){const text=await askPrompt(`Исправить FTBFS ${name} ${evr}\nПакет уйдёт на обновление/исправление обычным путём (сначала новая версия, затем патч).\nКомментарий агенту (необязательно):`,'');if(text===null)return;
  btn.disabled=true;const r=await fetch('/api/ftbfs-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,evr,text})});const j=await r.json();
  toast(r.ok?'Передано агенту: '+name:'Ошибка: '+(j.error||r.status));load()}
 async function refreshData(btn){btn.disabled=true;await fetch('/api/ftbfs-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast('Обновление с beehive запущено');setTimeout(()=>{btn.disabled=false;load()},5000)}
+$('#askq').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!document.body.classList.contains('noauth')){e.preventDefault();$('#asksend').click()}});
 $('#ff').value=FF;$('#ff').oninput=e=>{FF=e.target.value;try{localStorage.setItem('rbFtbfsFilter',FF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
