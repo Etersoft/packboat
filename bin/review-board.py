@@ -54,6 +54,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+from jsonstore import locked  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
@@ -292,14 +293,8 @@ class Board:
             return {}
 
     def update_review_board(self, change):
-        path = self.directory / 'review-board.json'
-        with self.lock:
-            board = json.loads(path.read_text())
-            result = change(board)
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
-            tmp.replace(path)
-        return result
+        with locked(self.directory / 'review-board.json', {'tasks': []}) as board:
+            return change(board)
 
     def upstream_request(self, task, index, action, user):
         """«Отправить PR» / «Ссылку в баг» on a card's upstream fix: mark it and write an event for the agent."""
@@ -320,12 +315,10 @@ class Board:
 
     def bug_reply(self, name, bug, text, close, user):
         """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate."""
-        requests = self.bug_requests()
-        entry = requests.setdefault(str(bug), {'package': name})
-        entry.update(reply={'text': text, 'close': close, 'status': 'requested', 'user': user,
-                            'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
-        path = self.directory / 'evidence/bug-fix.json'
-        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
+            entry = requests.setdefault(str(bug), {'package': name})
+            entry.update(reply={'text': text, 'close': close, 'status': 'requested', 'user': user,
+                                'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Ответ в баг #{bug}{' и закрыть' if close else ''} (пользователь{' ' + user if user else ''}): "
                          f"{' '.join(text.split())}\n")
@@ -335,13 +328,10 @@ class Board:
         """"Решить": ask the agent to fix the bugs of a package (event bug-fix, history, evidence/bug-fix.json)."""
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         task = self.review_tasks_by_package().get(name)  # fix it in the build already on review, not a new one
-        requests = self.bug_requests()
-        for bug in ids:
-            requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested',
-                                  'task': task}
-        path = self.directory / 'evidence/bug-fix.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
+            for bug in ids:
+                requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested',
+                                      'task': task}
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Решить баги {', '.join('#' + str(b) for b in ids)} (пользователь{' ' + user if user else ''}, "
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f" - в текущей сборке, задача {task}" if task else '')
@@ -545,37 +535,25 @@ class Board:
 
     def ignore(self, name, text):
         """User: never check this package again (status ignored survives refreshes, no job takes it)."""
-        with self.lock:
-            path = self.directory / 'manual-overrides.json'
-            overrides = json.loads(path.read_text())
+        with locked(self.directory / 'manual-overrides.json', {}) as overrides:
             row = overrides.setdefault(name, {})
             for key in ('execution', 'build', 'review', 'existing_task'):
                 row.pop(key, None)
             row.update(status='ignored', user_hold=True,
                        reason='User: do not check' + (f': {text}' if text else ''))
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
-            tmp.replace(path)
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def hold(self, name, text):
         """User hold from the board: the queue manifest keeps it across refreshes, pending card goes away."""
-        with self.lock:
-            path = self.directory / 'manual-overrides.json'
-            overrides = json.loads(path.read_text())
+        with locked(self.directory / 'manual-overrides.json', {}) as overrides:
             row = overrides.setdefault(name, {})
             for key in ('status', 'execution', 'build', 'review', 'existing_task'):
                 row.pop(key, None)
             row.update(status='held', user_hold=True, reason=f'User hold from the review board: {text}')
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
-            tmp.replace(path)
-            board_path = self.directory / 'review-board.json'
-            board = json.loads(board_path.read_text())
+        with locked(self.directory / 'review-board.json', {'tasks': []}) as board:
             board['pending'] = [x for x in board.get('pending', [])
                                 if ((x.get('history') or [''])[0] or x['packages'][0].split()[0]) != name]
-            board_path.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -668,18 +646,18 @@ class Board:
     def answer_decision(self, ident, answer, text, user=None):
         """User's answer to a "decision required" question: stored in review-board.json, logged as an event."""
         path = self.directory / 'review-board.json'
-        with self.lock:
-            board = json.loads(path.read_text())
+        with locked(path, {'tasks': []}) as board:
             item = next((d for d in board.get('decisions', []) if d.get('id') == ident), None)
             if not item:
-                return 404, {'error': f'вопроса {ident} нет'}
-            if item.get('answer'):
-                return 409, {'error': 'на вопрос уже ответили'}
-            stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
-            item.update(answer=answer, answer_text=text, answered_by=user, answered_at=stamp)
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
-            tmp.replace(path)
+                result = 404, {'error': f'вопроса {ident} нет'}
+            elif item.get('answer'):
+                result = 409, {'error': 'на вопрос уже ответили'}
+            else:
+                result = None
+                stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+                item.update(answer=answer, answer_text=text, answered_by=user, answered_at=stamp)
+        if result:
+            return result
         for name in item.get('packages', []):
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Решение пользователя{' ' + user if user else ''} ({stamp[:16].replace('T', ' ')} UTC) "
@@ -1139,24 +1117,18 @@ class Board:
 
     def ftbfs_ask(self, text, packages, user):
         """A question to the agent about FTBFS (analysis, common causes): stored, answered by the main session."""
-        asks = self.ftbfs_asks()
-        ask = {'id': max([a['id'] for a in asks] or [0]) + 1, 'text': text, 'packages': packages[:400],
-               'user': user, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'status': 'requested',
-               'answer': None}
-        asks.append(ask)
-        path = self.directory / 'evidence/ftbfs-asks.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asks, indent=2, ensure_ascii=False) + '\n')
+        with locked(self.directory / 'evidence/ftbfs-asks.json', []) as asks:
+            ask = {'id': max([a['id'] for a in asks] or [0]) + 1, 'text': text, 'packages': packages[:400],
+                   'user': user, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                   'status': 'requested', 'answer': None}
+            asks.append(ask)
         return self.event('ftbfs-ask', None, ask=ask['id'], text=text, packages=len(packages), user=user)
 
     def ftbfs_fix(self, name, evr, text, user):
         """«Исправить»: send an FTBFS package to the normal update/fix path (event ftbfs-fix)."""
-        requests = self.ftbfs_requests()
-        requests[name] = {'evr': evr, 'status': 'requested', 'text': text, 'user': user,
-                          'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
-        path = self.directory / 'evidence/ftbfs-fix.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with locked(self.directory / 'evidence/ftbfs-fix.json', {}) as requests:
+            requests[name] = {'evr': evr, 'status': 'requested', 'text': text, 'user': user,
+                              'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Исправить FTBFS {evr} (пользователь{' ' + user if user else ''}, "
                          f"{requests[name]['at'][:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + '\n')
@@ -1236,15 +1208,10 @@ class Board:
 
     def mentee_update(self, name, user):
         """«Обновить»: release the package from the mentee hold (manual override) and re-render the queue."""
-        path = self.directory / 'manual-overrides.json'
-        with self.lock:
-            data = json.loads(path.read_text()) if path.exists() else {}
+        with locked(self.directory / 'manual-overrides.json', {}) as data:
             rows = data.get('packages', data) if isinstance(data, dict) else {}
             if isinstance(rows, dict):
                 rows.setdefault(name, {})['mentee_requested'] = True
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
-            tmp.replace(path)
         subprocess.run([sys.executable, str(ROOT / 'scripts/package-update-queue.py'), str(self.directory)],
                        capture_output=True, timeout=600)
         with open(HISTORY / f'{name}.md', 'a') as stream:
@@ -1280,11 +1247,10 @@ class Board:
         card = self.mentee_card(task)
         if not card:
             return 404, {'error': 'задачи нет среди задач подопечных'}
-        path = self.directory / 'evidence/mentee-reviews' / f'{task}.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'status': 'requested', 'try': card['try'], 'user': user,
-                                    'at': datetime.now(timezone.utc).isoformat(timespec='seconds')},
-                                   indent=2, ensure_ascii=False) + '\n')
+        with locked(self.directory / 'evidence/mentee-reviews' / f'{task}.json', {}) as review:
+            review.clear()
+            review.update({'status': 'requested', 'try': card['try'], 'user': user,
+                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         self.mentee_cache = None
         return 200, self.event('mentee-review', task, owner=card['owner'], packages=card['packages'],
                                try_=card['try'], user=user)

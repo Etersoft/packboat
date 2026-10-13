@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""Records of the review board, written by script instead of ad-hoc JSON edits by agents.
+
+Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
+  board-record.py bug ID... --status S [--task N] [--note TEXT] [--draft TEXT] [--package NAME]
+      evidence/bug-fix.json: result of «Решить» (status: sent, fixed, fixed-in-task, not-reproduced,
+      not-a-bug, needs-user, open, held); --draft is the Russian reply shown in «Мои баги»
+  board-record.py ftbfs NAME --status S [--task N] [--note TEXT] [--evr EVR]
+      evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed)
+  board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
+      review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
+      status proposed | pr-requested | pr | link-requested | linked
+  board-record.py mentee-review TASK --try N --verdict V --summary TEXT
+      evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
+  board-record.py ftbfs-answer ID TEXT
+      evidence/ftbfs-asks.json: the answer to question ID from the FTBFS page (status done)
+  board-record.py show bug|ftbfs ID|NAME
+Writes are atomic and serialised with a lock file, so agents running in parallel don't lose
+each other's records. Use "-" as TEXT to read it from stdin.
+"""
+
+import argparse
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+from jsonstore import locked  # noqa: E402
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def text(value):
+    return sys.stdin.read().strip() if value == '-' else value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--queue', type=Path, help='UPDATE_QUEUE directory')
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('bug')
+    p.add_argument('ids', nargs='+', type=int)
+    p.add_argument('--status', required=True)
+    p.add_argument('--task', type=int)
+    p.add_argument('--note')
+    p.add_argument('--draft')
+    p.add_argument('--package')
+    p = sub.add_parser('ftbfs')
+    p.add_argument('name')
+    p.add_argument('--status', required=True)
+    p.add_argument('--task', type=int)
+    p.add_argument('--note')
+    p.add_argument('--evr')
+    p = sub.add_parser('upstream')
+    p.add_argument('task', type=int)
+    p.add_argument('--title', required=True)
+    p.add_argument('--project', default='')
+    p.add_argument('--bugs', default='')
+    p.add_argument('--status', default='proposed')
+    p.add_argument('--pr')
+    p.add_argument('--note')
+    p = sub.add_parser('mentee-review')
+    p.add_argument('task', type=int)
+    p.add_argument('--try', dest='try_', type=int, required=True)
+    p.add_argument('--verdict', required=True)
+    p.add_argument('--summary', required=True)
+    p = sub.add_parser('ftbfs-answer')
+    p.add_argument('id', type=int)
+    p.add_argument('text')
+    p = sub.add_parser('show')
+    p.add_argument('kind', choices=('bug', 'ftbfs'))
+    p.add_argument('key')
+    args = parser.parse_args()
+    directory = args.queue or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    evidence = directory / 'evidence'
+
+    if args.command == 'bug':
+        with locked(evidence / 'bug-fix.json', {}) as data:
+            for bug in args.ids:
+                entry = data.setdefault(str(bug), {})
+                entry.update(status=args.status, updated=now())
+                for key in ('task', 'package'):
+                    if getattr(args, key):
+                        entry[key] = getattr(args, key)
+                if args.note:
+                    entry['note'] = text(args.note)
+                if args.draft:
+                    entry['draft'] = text(args.draft)
+    elif args.command == 'ftbfs':
+        with locked(evidence / 'ftbfs-fix.json', {}) as data:
+            entry = data.setdefault(args.name, {})
+            entry.update(status=args.status, updated=now())
+            if args.task:
+                entry['task'] = args.task
+            if args.evr:
+                entry['evr'] = args.evr
+            if args.note:
+                entry['note'] = text(args.note)
+    elif args.command == 'upstream':
+        with locked(directory / 'review-board.json', {'tasks': []}) as board:
+            card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)
+            if card is None:
+                sys.exit(f'no card for task {args.task}')
+            fixes = card.setdefault('upstream', [])
+            fix = next((f for f in fixes if f['title'] == args.title), None)
+            if fix is None:
+                fix = {'title': args.title}
+                fixes.append(fix)
+            fix.update(project=args.project or fix.get('project', ''), status=args.status,
+                       bugs=[int(b) for b in args.bugs.split(',') if b.strip().isdigit()] or fix.get('bugs', []))
+            if args.pr:
+                fix['pr'] = args.pr
+            if args.note:
+                fix['note'] = text(args.note)
+    elif args.command == 'mentee-review':
+        with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
+            data.clear()
+            data.update({'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
+                         'summary': text(args.summary)})
+    elif args.command == 'ftbfs-answer':
+        with locked(evidence / 'ftbfs-asks.json', []) as asks:
+            ask = next((a for a in asks if a['id'] == args.id), None)
+            if ask is None:
+                sys.exit(f'no question {args.id}')
+            ask.update(status='done', answer=text(args.text), answered=now())
+    elif args.command == 'show':
+        name = 'bug-fix.json' if args.kind == 'bug' else 'ftbfs-fix.json'
+        try:
+            data = json.loads((evidence / name).read_text())
+        except (OSError, ValueError):
+            data = {}
+        print(json.dumps(data.get(args.key), indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

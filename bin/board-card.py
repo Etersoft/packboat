@@ -22,6 +22,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jsonstore import locked  # noqa: E402
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('task', type=int)
@@ -37,7 +41,12 @@ def main():
     args = parser.parse_args()
     directory = Path(args.directory) if args.directory else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
     path = directory / 'review-board.json'
-    board = json.loads(path.read_text())
+    with locked(path, {'tasks': []}) as board:
+        update_card(board, args)
+    return 0
+
+
+def update_card(board, args):
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     tasks = board.setdefault('tasks', [])
@@ -55,10 +64,7 @@ def main():
     tasks[:] = [t for t in tasks if int(t['task']) != args.task] + ([] if args.hide else [card])
     if args.hide:
         board['hidden'] = sorted(set(board.get('hidden', [])) | {args.task})
-    tmp = path.with_suffix('.card.tmp')
-    tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
-    tmp.replace(path)
-    return 0
+
 
 
 if __name__ == '__main__':

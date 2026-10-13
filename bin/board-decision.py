@@ -31,7 +31,15 @@ def board_path(directory):
     return Path(directory) / 'review-board.json'
 
 
+_LOCK = None
+
+
 def load(path):
+    """Read the board holding its lock (jsonstore protocol) until the process exits."""
+    global _LOCK
+    import fcntl
+    _LOCK = open(path.with_name(path.name + '.lock'), 'w')
+    fcntl.flock(_LOCK, fcntl.LOCK_EX)
     return json.loads(path.read_text())
 
 
