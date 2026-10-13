@@ -158,6 +158,7 @@ SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
 MAINTAINER_NICK = None  # set from MAINTAINER in config.md
+ROOT = Path(__file__).resolve().parent.parent
 FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
 
 def card_packages(item):
@@ -961,25 +962,144 @@ class Board:
         # first parent only: an upstream merge is one line, not its thousands of commits
         commits = git('log', '--first-parent', '--format=%H %h %an%x09%s', f'{base}..{head}' if base else '-1',
                       *([] if base else [head])).splitlines()
+        rules = subprocess.run(['git', '-C', directory, 'show', f'{head}:.gear/rules'], capture_output=True,
+                               text=True).stdout
+        paths = self.PACKAGING_PATHS + re.findall(r'^spec:\s*(\S+)', rules, re.M)  # spec in a subdir (upstream git)
         listing, parts = [], []
         for line in commits:
             full, short, rest = line.split(' ', 2)
             author, _, subject = rest.partition('\t')
             merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
-            packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *self.PACKAGING_PATHS)
+            packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *paths)
             listing.append(f"{short} {subject} ({author})" + ('' if packaging else
                            '  [слияние upstream, diff не показан]' if merge else '  [исходники, diff не показан]'))
             if packaging:
-                show = git('show', '--first-parent', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--',
-                           *self.PACKAGING_PATHS)
+                show = git('show', '--first-parent', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', *paths)
                 parts.append(f'### {name}: {short} {subject}\n{show}')
         title = (f'### {name} {label}\nКоммиты релиза' + (f' после {previous or base[:9]}' if base else '')
                  + f' · {len(commits)}:\n')
         return [title + '\n'.join(listing)] + parts[::-1]  # diffs oldest first, like the release was made
 
+    MENTEES = ROOT / 'manifests/mentees.json'
+
+    def mentees(self):
+        try:
+            return json.loads(self.MENTEES.read_text()).get('mentees', [])
+        except (OSError, ValueError):
+            return []
+
+    def set_mentee(self, nick, action):
+        names = self.mentees()
+        names = sorted(set(names) | {nick}) if action == 'add' else [n for n in names if n != nick]
+        self.MENTEES.write_text(json.dumps({'mentees': names}, indent=2, ensure_ascii=False) + '\n')
+        self.mentee_cache = None
+        return names
+
+    def mentee_review(self, task):
+        try:
+            return json.loads((self.directory / 'evidence/mentee-reviews' / f'{task}.json').read_text())
+        except (OSError, ValueError):
+            return None
+
+    def mentee_tasks(self, force=False):
+        """Tasks of the mentees (girar task ls --user=NICK --json), cached 60 s, as cards."""
+        cache = getattr(self, 'mentee_cache', None)
+        if not force and cache and time.time() - cache[0] < CACHE_SECONDS:
+            return cache[1]
+        cards, errors = [], []
+        for nick in self.mentees():
+            out = subprocess.run(['ssh', '-n', 'gyle', 'task', 'ls', f'--user={nick}', '--json'],
+                                 capture_output=True, text=True, timeout=120)
+            try:
+                tasks = json.loads(out.stdout or '[]')
+            except ValueError:
+                errors.append(f'{nick}: {(out.stderr or out.stdout).strip()[-200:]}')
+                continue
+            for task in tasks:
+                if task.get('state') == 'DONE':
+                    continue
+                subtasks = []
+                for number, sub in sorted((task.get('subtasks') or {}).items(), key=lambda kv: int(kv[0])):
+                    name = sub.get('pkgname') or Path(sub.get('dir', '')).name.removesuffix('.git') or sub.get('package', '')
+                    subtasks.append({'id': int(number), 'package': name, 'type': sub.get('type'),
+                                     'tag': sub.get('tag_name') or sub.get('srpm', ''), 'dir': sub.get('dir', ''),
+                                     'approved': sub.get('approved_by', []), 'disapproved': sub.get('disapproved_by', [])})
+                names = [x['package'] for x in subtasks if x['package']]
+                cards.append({'task': task['taskid'], 'owner': task.get('owner'), 'repo': task.get('repo'),
+                              'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
+                              'message': task.get('message', '').replace('_', ' '), 'subtasks': subtasks,
+                              'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
+                              'review': self.mentee_review(task['taskid'])})
+        cards.sort(key=lambda card: -card['task'])
+        result = {'mentees': self.mentees(), 'me': MAINTAINER_NICK, 'tasks': cards, 'errors': errors,
+                  'updated': datetime.now().strftime('%H:%M:%S')}
+        self.mentee_cache = (time.time(), result)
+        return result
+
+    def mentee_card(self, task):
+        return next((card for card in self.mentee_tasks()['tasks'] if card['task'] == task), None)
+
+    def mentee_approve(self, task, message, user):
+        """gita approve every subtask of a mentee task that is not yet approved by me."""
+        card = self.mentee_card(task)
+        if not card:
+            return 404, {'error': 'задачи нет среди задач подопечных'}
+        log, rc = [], 0
+        for sub in card['subtasks']:
+            if MAINTAINER_NICK in sub['approved']:
+                continue
+            result = subprocess.run(['gita', 'approve', str(task), str(sub['id']), '-m', message],
+                                    capture_output=True, text=True, timeout=300)
+            rc = rc or result.returncode
+            log.append(f"approve {task} {sub['id']} ({sub['package']}): rc={result.returncode} "
+                       + (result.stdout + result.stderr).strip()[-300:])
+        output = '\n'.join(log) or 'всё уже одобрено'
+        self.event('mentee-approve', task, owner=card['owner'], message=message, user=user, rc=rc, output=output[-2000:])
+        time.sleep(3)
+        self.mentee_cache = None
+        return (200 if rc == 0 else 500), {'rc': rc, 'output': output}
+
+    def mentee_review_request(self, task, user):
+        card = self.mentee_card(task)
+        if not card:
+            return 404, {'error': 'задачи нет среди задач подопечных'}
+        path = self.directory / 'evidence/mentee-reviews' / f'{task}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'status': 'requested', 'try': card['try'], 'user': user,
+                                    'at': datetime.now(timezone.utc).isoformat(timespec='seconds')},
+                                   indent=2, ensure_ascii=False) + '\n')
+        self.mentee_cache = None
+        return 200, self.event('mentee-review', task, owner=card['owner'], packages=card['packages'],
+                               try_=card['try'], user=user)
+
+    def mentee_diff(self, card):
+        """Release diff of a mentee task: the task's gear repo per subtask, Sisyphus gear for the base."""
+        parts = []
+        for sub in card['subtasks']:
+            if sub['type'] != 'repo' or not sub['tag']:
+                parts.append(f"### {sub['package']} {sub['tag'] or sub['type']}\nподзадача {sub['id']}: {sub['type']}, diff не строится")
+                continue
+            work = Path.home() / 'tmp/claude/mentee-git' / f"{card['task']}-{sub['id']}"
+            git = lambda *args: subprocess.run(['git', '-C', str(work), *args], capture_output=True, text=True, timeout=600)
+            if not work.exists():
+                work.mkdir(parents=True)
+                git('init', '-q')
+            git('fetch', '-q', '--tags', f"https://git.altlinux.org/tasks/{card['task']}/gears/{sub['id']}/git",
+                f"+refs/tags/{sub['tag']}:refs/tags/{sub['tag']}")
+            gear = re.match(r'/gears/(.)/(.+?)(\.git)?$', sub['dir'])
+            if gear:  # Sisyphus history and its release tags: the base
+                git('fetch', '-q', '--tags', f'https://git.altlinux.org/gears/{gear[1]}/{gear[2]}.git',
+                    '+refs/heads/sisyphus:refs/remotes/gear/sisyphus')
+            parts.extend(self.release_diff(str(work), sub['package'], sub['tag'], sub['tag']))
+        return 200, '\n'.join(parts)
+
     def diff(self, task):
         """git show of the tagged (spec) commit of each package in the task."""
         item = next((item for item in self.review() if int(item['task']) == task), None)
+        if not item:
+            card = self.mentee_card(task)
+            if card:
+                return self.mentee_diff(card)
         if not item or not item.get('dirs'):
             return 404, 'нет каталогов пакетов (dirs в review-board.json)'
         rows, _ = self.gita_ls()
@@ -1108,6 +1228,10 @@ class Handler(BaseHTTPRequestHandler):
                                    'allowed': self.kerberos.allowed(principal)})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/mentees':
+            self.send(200, MENTEE_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/mentees'):
+            self.send(200, self.board.mentee_tasks(force='force=1' in self.path))
         elif self.path == '/branches':
             self.send(200, BRANCH_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/branches'):
@@ -1159,6 +1283,24 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/mentee':
+            nick, action = str(body.get('nick', '')).strip(), str(body.get('action', ''))
+            if not re.fullmatch(r'[a-z0-9_.-]+', nick) or action not in ('add', 'remove'):
+                return self.send(400, {'error': 'нужен ник и действие'})
+            return self.send(200, {'mentees': self.board.set_mentee(nick, action)})
+        if self.path in ('/api/mentee-approve', '/api/mentee-review'):
+            try:
+                task = int(body.get('task'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'bad request'})
+            if self.path == '/api/mentee-approve':
+                message = str(body.get('message', '')).strip()
+                if not message:
+                    return self.send(400, {'error': 'нужен текст одобрения (-m)'})
+                code, result = self.board.mentee_approve(task, message, self.user)
+            else:
+                code, result = self.board.mentee_review_request(task, self.user)
+            return self.send(code, result)
         if self.path == '/api/upstream-pr':
             # card upstream fix: action "pr" (prepare and send the PR) or "link" (post the PR link to the bugs)
             try:
@@ -1348,7 +1490,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
-<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
@@ -1572,7 +1714,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
@@ -1659,6 +1801,74 @@ async function checkAuth(){const a=document.getElementById('auth');let j={};try{
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
   :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};load();setInterval(()=>load(),60000);
+</script></body></html>"""
+
+
+def js_blocks(page, starts):
+    """Top-level JS statements of a page script (a line at column 0 plus its indented continuation lines)."""
+    script = page[page.index('<script>') + 8:page.rindex('</script>')].split('\n')
+    out = []
+    for i, line in enumerate(script):
+        if any(line.startswith(start) for start in starts):
+            block = [line]
+            for more in script[i + 1:]:
+                if more.startswith(' ') or not more.strip():
+                    block.append(more)
+                else:
+                    break
+            out.append('\n'.join(block).rstrip())
+    return '\n'.join(out)
+
+
+MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Подопечные</title>') + r"""
+.mt .subs{margin:4px 0 8px;padding-left:18px;font-size:14px}.mt .ap{color:var(--ok)}.mt .dap{color:var(--bad)}.mt .me{font-weight:700}
+.mt .rv{font-size:13px;margin:-4px 0 10px;white-space:pre-wrap}.mt .rv.ok{color:var(--ok)}.mt .rv.bad{color:var(--bad)}
+#mentees span.m{display:inline-block;margin:0 8px 6px 0;padding:2px 8px;border:1px solid var(--line);border-radius:12px}
+dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
+</style></head><body><main>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
+<header><h1>Задачи подопечных<span id="n"></span></h1></header>
+<div id="mentees" style="margin:0 0 12px"></div>
+<div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')">Добавить</button></div>
+<div class="mute" id="errors"></div>
+<div class="cards mt" id="tasks"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
+</main>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()">Закрыть</button></div></dialog>
+<dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + """
+const GIRAR='https://git.altlinux.org/tasks/';
+""" + js_blocks(PAGE, ('function ftbfsHtml', 'function bugsHtml', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
+let DATA={tasks:[],mentees:[]};
+function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
+ return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
+function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
+ const ok=/ГОТОВ|READY|OK/i.test(r.verdict||'');return `<details class="rv ${ok?'ok':'bad'}"><summary><b>Ревью (try ${esc(r.try)}): ${esc(r.verdict||'')}</b></summary>${esc(r.summary||'')}</details>`}
+function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.includes(me));
+ return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''}<span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
+  ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
+  ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
+  <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
+  <button onclick="showDiff(${t.task})">Diff коммита</button><button class="fix" onclick="review(${t.task},this)">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)">Approve</button>`}</div></div>`}
+function render(){$('#n').textContent=' · '+DATA.tasks.length;$('#upd').textContent=DATA.updated?'обновлено '+DATA.updated:'';
+ $('#mentees').innerHTML=DATA.mentees.length?DATA.mentees.map(n=>`<span class="m">${esc(n)} <a href="#" class="fix" title="удалить" onclick="event.preventDefault();mentee('${esc(n)}','remove')">×</a></span>`).join(''):'<span class="mute">подопечных нет — добавьте ник</span>';
+ $('#errors').textContent=(DATA.errors||[]).join('; ');
+ $('#tasks').innerHTML=DATA.tasks.length?DATA.tasks.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>'}
+async function load(force){const r=await fetch('/api/mentees'+(force?'?force=1':''));DATA=await r.json();render()}
+async function mentee(nick,action){nick=(nick||'').trim();if(!nick)return;if(action==='remove'&&!await askConfirm('Удалить подопечного '+nick+'?'))return;
+ const r=await fetch('/api/mentee',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick,action})});
+ toast(r.ok?(action==='add'?'Добавлен ':'Удалён ')+nick:'Ошибка');$('#addname').value='';load(true)}
+async function approve(task,btn){const t=DATA.tasks.find(x=>x.task===task);
+ const msg=await askPrompt(`gita approve ${task} (все подзадачи: ${t.packages.join(', ')})\nТекст одобрения (-m): что проверено в итоговом состоянии`,t.review&&t.review.approve_text||'');if(msg===null)return;if(!msg.trim()){toast('Нужен текст');return}
+ btn.disabled=true;const r=await fetch('/api/mentee-approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:msg})});const j=await r.json();
+ toast((r.ok?'Одобрено #'+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-600),12000);load(true)}
+async function review(task,btn){if(!await askConfirm('Запустить ревьювера для задачи #'+task+'?'))return;btn.disabled=true;
+ const r=await fetch('/api/mentee-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
+ toast(r.ok?'Ревьювер запрошен для #'+task:'Ошибка: '+(j.error||r.status));load(true)}
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,60000);
 </script></body></html>"""
 
 
