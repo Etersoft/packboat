@@ -1823,7 +1823,8 @@ def js_blocks(page, starts):
 MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Подопечные</title>') + r"""
 .mt .subs{margin:4px 0 8px;padding-left:18px;font-size:14px}.mt .ap{color:var(--ok)}.mt .dap{color:var(--bad)}.mt .me{font-weight:700}
 .mt .rv{font-size:13px;margin:-4px 0 10px;white-space:pre-wrap}.mt .rv.ok{color:var(--ok)}.mt .rv.bad{color:var(--bad)}
-#mentees span.m{display:inline-block;margin:0 8px 6px 0;padding:2px 8px;border:1px solid var(--line);border-radius:12px}
+#mentees span.m{display:inline-block;margin:0 8px 6px 0;padding:2px 8px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
+#mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
 <nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
@@ -1840,7 +1841,8 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + """
 const GIRAR='https://git.altlinux.org/tasks/';
 """ + js_blocks(PAGE, ('function ftbfsHtml', 'function bugsHtml', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
-let DATA={tasks:[],mentees:[]};
+let DATA={tasks:[],mentees:[]},MF='';try{MF=localStorage.getItem('rbMenteeFilter')||''}catch(e){}
+function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}catch(e){}render()}
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
@@ -1851,10 +1853,12 @@ function taskCard(t){const me=DATA.me;const mine=t.subtasks.every(x=>x.approved.
   ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
   <button onclick="showDiff(${t.task})">Diff коммита</button><button class="fix" onclick="review(${t.task},this)">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)">Approve</button>`}</div></div>`}
-function render(){$('#n').textContent=' · '+DATA.tasks.length;$('#upd').textContent=DATA.updated?'обновлено '+DATA.updated:'';
- $('#mentees').innerHTML=DATA.mentees.length?DATA.mentees.map(n=>`<span class="m">${esc(n)} <a href="#" class="fix" title="удалить" onclick="event.preventDefault();mentee('${esc(n)}','remove')">×</a></span>`).join(''):'<span class="mute">подопечных нет — добавьте ник</span>';
+function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.tasks.filter(t=>t.owner===MF):DATA.tasks;
+ $('#n').textContent=' · '+shown.length+(MF?' из '+DATA.tasks.length:'');$('#upd').textContent=DATA.updated?'обновлено '+DATA.updated:'';
+ const cnt=n=>DATA.tasks.filter(t=>t.owner===n).length;
+ $('#mentees').innerHTML=DATA.mentees.length?`<span class="m${MF?'':' on'}" onclick="setMF('')">все · ${DATA.tasks.length}</span>`+DATA.mentees.map(n=>`<span class="m${MF===n?' on':''}" onclick="setMF('${esc(n)}')" title="показать только задачи ${esc(n)}">${esc(n)} · ${cnt(n)} <a href="#" class="fix" title="удалить из подопечных" onclick="event.preventDefault();event.stopPropagation();mentee('${esc(n)}','remove')">×</a></span>`).join(''):'<span class="mute">подопечных нет — добавьте ник</span>';
  $('#errors').textContent=(DATA.errors||[]).join('; ');
- $('#tasks').innerHTML=DATA.tasks.length?DATA.tasks.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>'}
+ $('#tasks').innerHTML=shown.length?shown.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>'}
 async function load(force){const r=await fetch('/api/mentees'+(force?'?force=1':''));DATA=await r.json();render()}
 async function mentee(nick,action){nick=(nick||'').trim();if(!nick)return;if(action==='remove'&&!await askConfirm('Удалить подопечного '+nick+'?'))return;
  const r=await fetch('/api/mentee',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick,action})});
