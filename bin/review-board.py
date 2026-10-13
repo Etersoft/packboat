@@ -585,14 +585,30 @@ class Board:
         return {int(card['task']) for card in self.review()
                 if int(card['task']) not in live or '[test-only]' not in live[int(card['task'])]['subtasks']}
 
-    def branch_send(self, branch, names, message, user=None):
+    def branch_check(self, branch, names):
+        """Unmet build/runtime deps of NAMES in BRANCH (branch-watch.py check; cached there for 10 min)."""
+        if branch not in BRANCH.BRANCHES or not names:
+            return 400, {'error': 'нужны ветка и пакеты'}
+        cached = getattr(self, 'branch_cache', None)
+        data = {row['name']: row for row in cached[1]} if cached else None
+        if data and any(name not in data for name in names):
+            data = None
+        rows = self.gita_ls()[0] if not data else []
+        try:
+            result = BRANCH.check(self.directory, branch, names, rows, self.committed_tasks(rows) if rows else set(), data)
+        except Exception as error:
+            return 500, {'error': f'{type(error).__name__}: {error}'}
+        return 200, {**result, 'text': BRANCH.format_check(result)}
+
+    def branch_send(self, branch, names, message, user=None, copies=()):
         if branch not in BRANCH.BRANCHES or not names or not message:
             return 400, {'error': 'нужны ветка, пакеты и причина (-m)'}
         rows, _ = self.gita_ls(force=True)
-        rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows))
+        rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows),
+                                   extra_copies=copies)
         output = '\n\n'.join(log)
-        self.event('branch-send', new, branch=branch, packages=names, message=message, user=user, rc=rc,
-                   output=output[-3000:])
+        self.event('branch-send', new, branch=branch, packages=list(copies) + names, message=message, user=user,
+                   rc=rc, output=output[-3000:], copies=list(copies))
         for name in names:
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- В ветку {branch}{' (' + user + ')' if user else ''}: "
@@ -971,9 +987,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {'started': True})
         if self.path == '/api/branch-send':
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
+            copies = [str(n) for n in body.get('copies', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             code, result = self.board.branch_send(str(body.get('branch', '')), names,
-                                                  str(body.get('message', '')).strip(), self.user)
+                                                  str(body.get('message', '')).strip(), self.user, copies)
             return self.send(code, result)
+        if self.path == '/api/branch-check':
+            names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
+            return self.send(*self.board.branch_check(str(body.get('branch', '')), names))
         if self.path == '/api/branch-watch':
             name = str(body.get('package', ''))
             if not re.fullmatch(r'[\w.+-]+', name) or body.get('action') not in ('add', 'exclude'):
@@ -1272,6 +1292,8 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .bw td{vertical-align:top;font-size:14px}.bw .ver{white-space:nowrap}.bw tr.sec td:first-child{border-left:4px solid var(--bad)}
 .bw .secb{background:var(--l3);color:var(--l3i)}.bw li.sec{color:var(--bad)}.bw ul{margin:4px 0 0;padding-left:18px}.bw details summary{cursor:pointer}
 .bw .ok{color:var(--ok)}.bw .behind{color:var(--warn)}.bw .grp{font-size:12px}.bw .bt{margin-top:4px}
+dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
+.chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
 <nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
@@ -1280,16 +1302,19 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 <div id="sent"></div>
 <div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')">Отслеживать</button></div>
 <table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
-</main><dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
+</main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const TASKURL='https://packages.altlinux.org/ru/tasks/', PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';
 function toast(t,ms=8000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 // in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
-function ask(text,input,def,info){return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a');d.querySelector('.q').textContent=text;
- a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
- d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
+// opts.html: markup instead of text; opts.buttons: [[value,label,class]] -> resolves {value,text} or null (cancel)
+function ask(text,input,def,info,opts){opts=opts||{};return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a'),q=d.querySelector('.q');
+ if(opts.html)q.innerHTML=opts.html;else q.textContent=text;a.style.display=input?'':'none';a.value=def||'';
+ const btns=(opts.buttons||[['cancel','Отмена',''],['ok','OK','primary']]).filter(b=>!(info&&b[0]==='cancel'));
+ d.querySelector('.actions').innerHTML='<span class="spacer"></span>'+btns.map(([v,l,c])=>`<button value="${esc(v)}" class="${esc(c||'')}">${esc(l)}</button>`).join('');d.returnValue='';
+ d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
@@ -1326,9 +1351,27 @@ function render(){renderSent();const B=DATA.branches;$('#b0').textContent=B[0]||
   :'<tr><td colspan="5" class="mute">Нет пакетов по фильтру.</td></tr>'}
 async function load(force){const r=await fetch('/api/branches'+(force?'?force=1':''));DATA=await r.json();
  $('#upd').textContent=(DATA.busy?'обновляется… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');render()}
-async function send(branch,names,btn){const reason=await askPrompt('gita new '+branch+'; gita add build '+names.join(' ')+'; gita commit -m …\nПричина (обязательна для '+branch+'):','');
- if(reason===null)return;if(!reason.trim()){toast('Нужна причина');return}
- btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,message:reason})});const j=await r.json();
+function depItem(where,i,branch){const s=i.sisyphus||{};
+ return `<li><b>${esc(i.dep)}</b> <span class="mute">(${where==='build'?'сборка':'установка'})</span> — ${i.need?'нужно '+esc(i.need)+', ':''}в ${esc(branch)} ${i.have?esc(i.have):'нет'}`+
+  (s.package?`; Sisyphus: ${esc(s.package)} ${esc(s.version)} из <b>${esc(s.source||'?')}</b>${s.ok?'':' <span class="chk-bad">(не подходит)</span>'}`:'; в Sisyphus тоже нет')+
+  (i.via&&i.via.length?`<div class="mute">${i.via.map(esc).join('<br>')}</div>`:'')+'</li>'}
+// dependency pre-check (POST /api/branch-check) before the send dialog; unmet deps -> send anyway or add `copy` subtasks
+async function send(branch,names,btn){const label=btn.innerHTML;btn.disabled=true;btn.innerHTML='<span class="spin"></span>проверка зависимостей…';
+ let chk=null,err='';try{const r=await fetch('/api/branch-check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names})});const j=await r.json();if(r.ok)chk=j;else err=j.error||('HTTP '+r.status)}catch(e){err=String(e)}
+ btn.disabled=false;btn.innerHTML=label;
+ let html=`<div class="mute">gita new ${esc(branch)}; gita add build ${esc(names.join(' '))}; gita commit -m …</div>`,buttons;
+ const notes=chk?Object.entries(chk.packages).flatMap(([n,p])=>(p.notes||[]).map(x=>esc(n)+': '+esc(x))):[];
+ if(!chk){html+=`<p class="chk-warn"><b>Проверка зависимостей не удалась:</b> ${esc(err)}</p>`;buttons=[['cancel','Отмена',''],['send','Отправить без проверки','danger']]}
+ else if(chk.ok){html+=`<p class="chk-ok"><b>зависимости в ${esc(branch.toUpperCase())}: всё есть</b></p>`;buttons=[['cancel','Отмена',''],['send','Отправить','primary']]}
+ else{html+=`<p class="chk-bad"><b>В ${esc(branch)} не хватает зависимостей — задача упадёт при сборке/установке:</b></p>`+
+  Object.entries(chk.packages).filter(([n,p])=>p.build.length||p.runtime.length).map(([n,p])=>`<div class="chk-bad"><b>${esc(n)} ${esc(p.evr||'')}</b><ul>${p.build.map(i=>depItem('build',i,branch)).join('')}${p.runtime.map(i=>depItem('runtime',i,branch)).join('')}</ul></div>`).join('')+
+  (chk.copies&&chk.copies.length?`<p>Можно добавить в ту же задачу перед пакетами: <b>${chk.copies.map(c=>'copy '+esc(c)).join(', ')}</b> (текущие версии Sisyphus подходят).</p>`:'<p class="chk-bad">Не для всех зависимостей в Sisyphus есть подходящая версия — copy не поможет.</p>');
+  buttons=[['cancel','Отмена',''],['send','Отправить всё равно','danger']].concat(chk.copies&&chk.copies.length?[['copy','Добавить недостающие (copy из Sisyphus)','primary']]:[])}
+ if(notes.length)html+=`<div class="mute">${notes.join('<br>')}</div>`;
+ html+=`<p>Причина (обязательна для ${esc(branch)}):</p>`;
+ const ans=await ask('',true,'',false,{html,buttons});if(!ans)return;const reason=ans.text;if(!reason.trim()){toast('Нужна причина');return}
+ const copies=ans.value==='copy'?chk.copies:[];
+ btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,copies,message:reason})});const j=await r.json();
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
