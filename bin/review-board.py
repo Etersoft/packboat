@@ -263,7 +263,28 @@ class Board:
         except OSError:
             pass
         record['maintainer'] = MAINTAINER_NICK
+        record['requested'] = self.bug_requests()
         return record
+
+    def bug_requests(self):
+        try:
+            return json.loads((self.directory / 'evidence/bug-fix.json').read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def bug_fix(self, name, ids, text, user):
+        """"Решить": ask the agent to fix the bugs of a package (event bug-fix, history, evidence/bug-fix.json)."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        requests = self.bug_requests()
+        for bug in ids:
+            requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested'}
+        path = self.directory / 'evidence/bug-fix.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Решить баги {', '.join('#' + str(b) for b in ids)} (пользователь{' ' + user if user else ''}, "
+                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
+        return self.event('bug-fix', None, package=name, bugs=ids, text=text, user=user)
 
     def bugs(self, item):
         """Open ALT Bugzilla bugs of the card's packages (RDB, cached 12 h in evidence/bugs/NAME.json,
@@ -1045,6 +1066,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/bug-fix':
+            name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
+            try:
+                ids = sorted({int(bug) for bug in body.get('bugs', [])})
+            except (TypeError, ValueError):
+                ids = []
+            if not re.fullmatch(r'[\w.+-]+', name) or not ids:
+                return self.send(400, {'error': 'нужны пакет и номера багов'})
+            return self.send(200, self.board.bug_fix(name, ids, text, self.user))
         if self.path == '/api/package-ignore':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             if not re.fullmatch(r'[\w.+-]+', name):
@@ -1187,7 +1217,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
 body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
-body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button{opacity:.45;pointer-events:none}
+body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button,body.noauth #mybugs button.fix{opacity:.45;pointer-events:none}
 .decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
@@ -1200,6 +1230,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue,#mybugs{position:static;max-height:none;overflow:visible}}
 #mybugs .bi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}#mybugs .bi .c{font-weight:600}#mybugs .bi .r{color:var(--mute);font-size:12px}#mybugs .bi.hot .c{color:var(--accent)}
+#mybugs details.bg{border-bottom:1px solid var(--line);padding:4px 0}#mybugs details.bg summary{cursor:pointer;font-size:13px}#mybugs details.bg .bi{margin-left:14px}#mybugs details.bg.hot summary .c{color:var(--accent)}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 <nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
@@ -1344,13 +1375,24 @@ let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
 let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
-function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[];
+let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
+function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span> <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
+function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
  const pk=new Set(all.map(b=>b.component));
- $('#btitle').textContent=`Мои баги · ${all.length} открытых · ${pk.size} пакетов`;
+ $('#btitle').innerHTML=`Мои баги · ${all.length} · ${pk.size} пакетов <button class="sm" style="float:right" onclick="toggleBugGroup()">${BGROUP?'плоский список':'по пакетам'}</button>`;
  $('#bmeta').textContent=(BDATA.maintainer?'сопровождающий '+BDATA.maintainer+' (ACL)':'')+(BDATA.at?' · RDB '+BDATA.at:' · загрузка из RDB…');
- $('#blist').innerHTML=(f&&!list.length?'<div class="mute">ничего не найдено</div>':'')+list.slice(0,f?500:200).map(b=>`<div class="bi${inwork.has(b.component)?' hot':''}" title="${inwork.has(b.component)?'пакет в очереди обновлений':''}"><span class="c">${hl(b.component||'',f)}</span> <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span><div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'')}
+ let html=f&&!list.length?'<div class="mute">ничего не найдено</div>':'';
+ if(BGROUP){const g=new Map();for(const b of list){if(!g.has(b.component))g.set(b.component,[]);g.get(b.component).push(b)}
+  const groups=[...g.entries()].sort((a,b)=>(inwork.has(b[0])-inwork.has(a[0]))||(b[1].length-a[1].length)||a[0].localeCompare(b[0]));
+  html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
+ else html+=list.slice(0,f?500:200).map(b=>bugRow(b,f,req,true).replace('class="bi"',`class="bi${inwork.has(b.component)?' hot':''}"`)).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'');
+ $('#blist').innerHTML=html}
+function toggleBugGroup(){BGROUP=!BGROUP;try{localStorage.setItem('rbBugGroup',BGROUP?'1':'0')}catch(e){}renderMyBugs()}
+async function fixBugs(name,ids,btn){const text=await askPrompt(`Решить ${ids.length>1?'баги':'баг'} ${ids.map(i=>'#'+i).join(', ')} пакета ${name}\nКомментарий агенту (необязательно):`,'');if(text===null)return;
+ btn.disabled=true;const r=await fetch('/api/bug-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bugs:ids,text})});const j=await r.json();
+ toast(r.ok?'Передано агенту: '+name+' '+ids.map(i=>'#'+i).join(', '):'Ошибка: '+(j.error||r.status));loadMyBugs()}
 async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue();renderMyBugs()}
 function qmatch(i,f){return !f||[i.name,i.reason,i.category,i.task,i.current,i.target,i.stage,...(i.tasks||[]).map(t=>t.task+' '+t.owner)].join(' ').toLowerCase().includes(f)}
 function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
