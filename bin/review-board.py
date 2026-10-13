@@ -285,6 +285,46 @@ class Board:
         except (OSError, ValueError):
             return {}
 
+    def update_review_board(self, change):
+        path = self.directory / 'review-board.json'
+        with self.lock:
+            board = json.loads(path.read_text())
+            result = change(board)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
+            tmp.replace(path)
+        return result
+
+    def upstream_request(self, task, index, action, user):
+        """«Отправить PR» / «Ссылку в баг» on a card's upstream fix: mark it and write an event for the agent."""
+        def change(board):
+            card = next((t for t in board.get('tasks', []) if int(t['task']) == task), None)
+            fixes = (card or {}).get('upstream') or []
+            if not 0 <= index < len(fixes):
+                return None
+            fix = fixes[index]
+            fix['status'] = 'pr-requested' if action == 'pr' else 'link-requested'
+            return dict(fix)
+        fix = self.update_review_board(change)
+        if fix is None:
+            return 404, {'error': 'нет такого исправления'}
+        return 200, self.event('upstream-pr' if action == 'pr' else 'upstream-pr-link', task, index=index,
+                               project=fix.get('project'), title=fix.get('title'), pr=fix.get('pr'),
+                               bugs=fix.get('bugs'), user=user)
+
+    def bug_reply(self, name, bug, text, close, user):
+        """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate."""
+        requests = self.bug_requests()
+        entry = requests.setdefault(str(bug), {'package': name})
+        entry.update(reply={'text': text, 'close': close, 'status': 'requested', 'user': user,
+                            'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+        path = self.directory / 'evidence/bug-fix.json'
+        path.write_text(json.dumps(requests, indent=2, ensure_ascii=False) + '\n')
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Ответ в баг #{bug}{' и закрыть' if close else ''} (пользователь{' ' + user if user else ''}): "
+                         f"{' '.join(text.split())}\n")
+        return self.event('bug-reply', None, package=name, bug=bug, text=text, close=close, user=user)
+
     def bug_fix(self, name, ids, text, user):
         """"Решить": ask the agent to fix the bugs of a package (event bug-fix, history, evidence/bug-fix.json)."""
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -901,6 +941,42 @@ class Board:
                 'refresh': {'last_success': state.get('last_success'), 'error': state.get('error'),
                             'running': getattr(self, 'refreshing', False) or state.get('running', False)}}
 
+    # top level only: bundled/vendored trees carry their own *.patch files
+    PACKAGING_PATHS = ['.gear', ':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', 'patches']
+
+    def release_diff(self, directory, name, label, tag):
+        """Parts for one package: the list of the release's commits (since the Sisyphus base), then the diff
+        of every commit that changes packaging (spec, .gear, patches); source imports are only listed."""
+        git = lambda *args: subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True,
+                                           timeout=120).stdout.strip()
+        head = git('rev-parse', tag + '^{commit}')
+        if not head:
+            return [f'### {name} {label}\nнет коммита {tag}']
+        # base: the previous release tag (NAME-less EVR tag before this one), else the gear/sisyphus fork point
+        previous = git('describe', '--tags', '--abbrev=0', '--match', '*-alt*', head + '^')
+        base = git('rev-parse', previous + '^{commit}') if previous else ''
+        if not base:
+            base = git('merge-base', head, 'refs/remotes/gear/sisyphus')
+            base = '' if base == head else base
+        # first parent only: an upstream merge is one line, not its thousands of commits
+        commits = git('log', '--first-parent', '--format=%H %h %an%x09%s', f'{base}..{head}' if base else '-1',
+                      *([] if base else [head])).splitlines()
+        listing, parts = [], []
+        for line in commits:
+            full, short, rest = line.split(' ', 2)
+            author, _, subject = rest.partition('\t')
+            merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
+            packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *self.PACKAGING_PATHS)
+            listing.append(f"{short} {subject} ({author})" + ('' if packaging else
+                           '  [слияние upstream, diff не показан]' if merge else '  [исходники, diff не показан]'))
+            if packaging:
+                show = git('show', '--first-parent', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--',
+                           *self.PACKAGING_PATHS)
+                parts.append(f'### {name}: {short} {subject}\n{show}')
+        title = (f'### {name} {label}\nКоммиты релиза' + (f' после {previous or base[:9]}' if base else '')
+                 + f' · {len(commits)}:\n')
+        return [title + '\n'.join(listing)] + parts[::-1]  # diffs oldest first, like the release was made
+
     def diff(self, task):
         """git show of the tagged (spec) commit of each package in the task."""
         item = next((item for item in self.review() if int(item['task']) == task), None)
@@ -925,9 +1001,7 @@ class Board:
                 label, tag = (f'{tag} (src.rpm, без тега)', found) if found else (tag, tag)
             else:
                 label = tag
-            result = subprocess.run(['git', '-C', directory, 'show', '--stat', '--patch', '--format=%h %an %ad%n%n%B',
-                                     tag + '^{commit}'], capture_output=True, text=True, timeout=60)
-            parts.append(f'### {name} {label}\n' + (result.stdout or result.stderr))
+            parts.extend(self.release_diff(directory, name, label, tag))
         return 200, '\n'.join(parts)
 
 
@@ -1085,6 +1159,26 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:
             return self.send(400, {'error': 'bad request'})
+        if self.path == '/api/upstream-pr':
+            # card upstream fix: action "pr" (prepare and send the PR) or "link" (post the PR link to the bugs)
+            try:
+                task, index = int(body.get('task')), int(body.get('index'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'bad request'})
+            action = str(body.get('action', 'pr'))
+            if action not in ('pr', 'link'):
+                return self.send(400, {'error': 'bad action'})
+            code, result = self.board.upstream_request(task, index, action, self.user)
+            return self.send(code, result)
+        if self.path == '/api/bug-reply':
+            name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
+            try:
+                bug = int(body.get('bug'))
+            except (TypeError, ValueError):
+                bug = 0
+            if not re.fullmatch(r'[\w.+-]+', name) or not bug or not text:
+                return self.send(400, {'error': 'нужны пакет, баг и текст'})
+            return self.send(200, self.board.bug_reply(name, bug, text, bool(body.get('close')), self.user))
         if self.path == '/api/bug-fix':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             try:
@@ -1230,6 +1324,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0 12px;margin-bottom:16px;border-bottom:1px solid var(--line);font-size:14px}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
+.upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
 #qf,#bf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
@@ -1250,6 +1345,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 @media (max-width:900px){#queue,#mybugs{position:static;max-height:none;overflow:visible}}
 #mybugs .bi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}#mybugs .bi .c{font-weight:600}#mybugs .bi .r{color:var(--mute);font-size:12px}#mybugs .bi.hot .c{color:var(--accent)}
 #mybugs details.bg{border-bottom:1px solid var(--line);padding:4px 0}#mybugs details.bg summary{cursor:pointer;font-size:13px}#mybugs details.bg .bi{margin-left:14px}#mybugs details.bg.hot summary .c{color:var(--accent)}
+#mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 <nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh">Обновить</button></nav>
@@ -1303,6 +1399,13 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" ${ok?'':'disabled title="недоступно в состоянии '+esc(t.state)+'"'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
+function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
+ const st={proposed:'предлагается PR','pr-requested':'PR готовится','pr':'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге'};
+ return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR</a>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
+  ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
+async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
+ btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
+ toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
 function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
@@ -1367,6 +1470,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${rdepsHtml(t)}
   ${dockerHtml(t)}
   ${bugsHtml(t)}
+  ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})">Diff коммита</button>`:''}<button onclick="rework(${t.task})">Переделать</button>
@@ -1395,8 +1499,14 @@ let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
 let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
+function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.status)return {requested:'ответ отправляется',posted:'ответ в баге'}[rp.status]||rp.status;
+ return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
+function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)">Ответить и закрыть</button>`}</details>`}
+async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
+ btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
+ toast(x.ok?'Передано: ответ в #'+bug:'Ошибка: '+(j.error||x.status));loadMyBugs()}
 function revTask(n){const t=((BDATA||{}).review||{})[n];return t?` <a class="badge" href="${TASKURL}${t}/" target="_blank" title="пакет уже в «Задачах на проверку»: «Решить» доделает эту сборку">в #${t}</a>`:''}
-function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product&&b.product!=='Sisyphus'?' <span class="badge" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:''))+'">решается</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div><div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
+function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product&&b.product!=='Sisyphus'?' <span class="badge" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+esc(bugState(r))+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;

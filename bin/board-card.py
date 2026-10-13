@@ -3,7 +3,8 @@
 
 Usage:
   board-card.py TASK --package "NAME OLD -> NEW" [--package ...] --dir PKGDIR [--dir ...]
-                --level new|version|spec|rework --comment TEXT [--history NAME ...] [UPDATE_QUEUE]
+                --level new|version|spec|rework --comment TEXT [--history NAME ...]
+                [--upstream 'TITLE|PROJECT|BUG,...' ...] [UPDATE_QUEUE]
 
 Every task sent to girar for review needs a card: without it the task is only
 in "Остальные задачи", the queue does not learn about it (queue-sync-tasks.py
@@ -27,6 +28,8 @@ def main():
     parser.add_argument('--package', action='append', required=True)
     parser.add_argument('--dir', action='append', default=[])
     parser.add_argument('--level', required=True, choices=('new', 'version', 'spec', 'rework'))
+    parser.add_argument('--upstream', action='append',
+                        help='"TITLE|PROJECT|BUG,..." fix made in the package that should go upstream as a PR')
     parser.add_argument('--comment', required=True)
     parser.add_argument('--history', action='append')
     parser.add_argument('--hide', action='store_true', help='user hold: remove the card, never show the task')
@@ -39,8 +42,16 @@ def main():
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     tasks = board.setdefault('tasks', [])
     old = next((t for t in tasks if int(t['task']) == args.task), None)
-    if old and old.get('rework'):
-        card['rework'] = old['rework']
+    for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
+        if old and old.get(key):
+            card[key] = old[key]
+    for fix in args.upstream or []:  # "TITLE|PROJECT|BUG,BUG" - a fix worth an upstream PR
+        title, _, rest = fix.partition('|')
+        project, _, bugs = rest.partition('|')
+        entries = card.setdefault('upstream', [])
+        if not any(entry['title'] == title for entry in entries):
+            entries.append({'title': title, 'project': project, 'status': 'proposed',
+                            'bugs': [int(b) for b in bugs.split(',') if b.strip().isdigit()]})
     tasks[:] = [t for t in tasks if int(t['task']) != args.task] + ([] if args.hide else [card])
     if args.hide:
         board['hidden'] = sorted(set(board.get('hidden', [])) | {args.task})
