@@ -56,7 +56,12 @@ def markdown(name, bugs):
         lines += [f'## #{bug["id"]} [{bug["status"]}]{product} {bug["summary"]}',
                   f'{BUGZILLA}{bug["id"]} · assignee {bug["assignee"]} · reporter {bug["reporter"]}'
                   f' · changed {bug["last_changed"][:10]}', '']
-        for comment in comments(bug['id']):
+        try:
+            found = comments(bug['id'])
+        except Exception as error:  # no lavtomate client or login: the list stays, the texts are missing
+            lines += [f'(текст бага недоступен: {error})', '']
+            continue
+        for comment in found:
             lines += [f'--- #{comment["count"]} {comment["creator"]} {comment["creation_time"][:10]}',
                       comment['text'].rstrip(), '']
     lines += ['Decide for each bug: fixed by this update (verify, then `(closes: #N)` in changelog),',
