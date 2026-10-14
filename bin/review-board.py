@@ -309,11 +309,18 @@ class Board:
             if not 0 <= index < len(fixes):
                 return None
             fix = fixes[index]
+            # a second press (double click, another tab, a stale page) must not start a second PR or comment
+            if action == 'pr' and (fix.get('pr') or fix.get('status') not in (None, 'proposed')):
+                return {'busy': f"PR уже {'отправлен: ' + fix['pr'] if fix.get('pr') else 'готовится'}"}
+            if action != 'pr' and fix.get('status') in ('link-requested', 'linked'):
+                return {'busy': 'ссылка в баг уже отправляется или отправлена'}
             fix['status'] = 'pr-requested' if action == 'pr' else 'link-requested'
             return dict(fix)
         fix = self.update_review_board(change)
         if fix is None:
             return 404, {'error': 'нет такого исправления'}
+        if 'busy' in fix:
+            return 409, {'error': fix['busy']}
         return 200, self.event('upstream-pr' if action == 'pr' else 'upstream-pr-link', task, index=index,
                                project=fix.get('project'), title=fix.get('title'), pr=fix.get('pr'),
                                bugs=fix.get('bugs'), user=user)
