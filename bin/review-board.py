@@ -67,7 +67,9 @@ HISTORY = Path(__file__).resolve().parent.parent / 'history'
 # Task states in which each action of the second list makes sense.
 ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'commit': {'TESTED', 'EPERM'},
-           'rm': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'}}
+           'rm': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
+           # running or queued: the page shows cancel instead of remove for these
+           'cancel': {'AWAITING', 'PENDING', 'BUILDING', 'FAILING', 'POSTPONED'}}
 
 
 PACKAGE_ROOT = '/srv/lav/Projects/git-alt/'
@@ -786,14 +788,14 @@ class Board:
         self.gita_ls(force=True)
 
     def action(self, task, action, message, user=None):
-        """run / commit / rm for any own task from gita ls (the second list)."""
+        """run / commit / rm / cancel for any own task from gita ls (the second list)."""
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
         if not live:
             return 400, {'error': f'задачи {task} нет в gita ls'}
         if live['state'] not in ALLOWED[action]:
             return 409, {'error': f'{action} недоступен в состоянии {live["state"]}'}
-        command = ['gita', action, str(task)] + (['-m', message] if message and action != 'rm' else [])
+        command = ['gita', action, str(task)] + (['-m', message] if message and action in ('run', 'commit') else [])
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         output = (result.stdout + result.stderr).strip()
         self.event(action, task, user=user, message=message, rc=result.returncode, output=output[-2000:])
@@ -1607,8 +1609,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/commit':
             code, result = self.board.commit(task, self.user, str(body.get('message', '')).strip())
             self.send(code, result)
-        elif self.path in ('/api/run', '/api/gcommit', '/api/rm'):
-            action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm'}[self.path]
+        elif self.path in ('/api/run', '/api/gcommit', '/api/rm', '/api/cancel'):
+            action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm', '/api/cancel': 'cancel'}[self.path]
             code, result = self.board.action(task, action, str(body.get('message', '')).strip(), self.user)
             self.send(code, result)
         elif self.path == '/api/rework':
@@ -1725,7 +1727,9 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};load()}
-const ACT_TIPS={run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
+// the stop button: cancel for a running or queued task, remove otherwise
+const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
+const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in gita ls
 const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -1757,7 +1761,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
- $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],['rm','remove',' danger']].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
+ $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
@@ -1783,8 +1787,9 @@ function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.l
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
  return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>${names.length>1?"Зависят от "+esc(n):"Зависят от него"}:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
-async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm'}[kind];let message='';
- if(kind!=='rm'){message=await askPrompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
+async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm',cancel:'gita cancel'}[kind];let message='';
+ if(kind==='cancel'){if(!await askConfirm('gita cancel '+task+'? Сборка задачи будет остановлена.'))return}
+ else if(kind!=='rm'){message=await askPrompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
  else if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return;
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
@@ -1963,7 +1968,9 @@ const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>as
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
  const d=e.target.closest&&e.target.closest('dialog');const b=d?d.querySelector('button.primary'):e.target.closest&&e.target.closest('.decision')?.querySelector('.dsend');
  if(b){e.preventDefault();b.click()}});
-const ACT_TIPS={run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};let DATA={rows:[],branches:[]};
+// the stop button: cancel for a running or queued task, remove otherwise
+const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
+const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: перезапустить сборку задачи (для веток спросит причину)',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};let DATA={rows:[],branches:[]};
 try{$('#fb').checked=localStorage.getItem('bwBehind')!=='0';$('#fs').checked=localStorage.getItem('bwSec')==='1'}catch(e){}
 $('#fb').onchange=$('#fs').onchange=()=>{try{localStorage.setItem('bwBehind',$('#fb').checked?'1':'0');localStorage.setItem('bwSec',$('#fs').checked?'1':'0')}catch(e){};render()};
 function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
@@ -1977,12 +1984,13 @@ function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='
  const GIR='https://git.altlinux.org/tasks/';
  $('#sent').innerHTML=`<h2 style="margin:8px 0">Задачи в ветках · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th><th></th></tr></thead><tbody>`+
   s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
-  <td class="acts">${[['gcommit','Commit',''],['rm','Remove',' danger']].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(x.state)}" ${ok?'':'disabled'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
+  <td class="acts">${[['gcommit','Commit',''],stopBtn(DATA.allowed||{},x.state,'Remove')].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(x.state)}" ${ok?'':'disabled'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
 async function branchAct(kind,task,branch,btn){let message='';
  if(kind==='rm'){if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return}
+ else if(kind==='cancel'){if(!await askConfirm('gita cancel '+task+'? Сборка задачи будет остановлена.'))return}
  else{message=await askPrompt('gita commit '+task+' ('+branch+')\nПричина (-m, обязательна для '+branch+'):','');if(message===null)return;if(!message.trim()){toast('Для '+branch+' нужна причина');return}}
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
- toast((r.ok?(kind==='rm'?'gita rm ':'gita commit ')+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);load(true)}
+ toast((r.ok?'gita '+({rm:'rm',cancel:'cancel'}[kind]||'commit')+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);load(true)}
 function render(){renderSent();const B=DATA.branches;$('#bwhead').innerHTML='<th>Пакет</th><th>Наша</th><th>Sisyphus</th>'+B.map(b=>'<th>'+esc(b)+'</th>').join('');
  const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
  $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
