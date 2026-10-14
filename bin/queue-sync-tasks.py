@@ -38,19 +38,20 @@ def queue_module():
     return module
 
 
-def sisyphus_version(name):
-    """Sisyphus version of NAME in RDB (None: unknown, 404 or RDB unavailable)."""
-    return _sisyphus(rdb_many('get', [name], args=_versions_args).get(name))
+def sisyphus_version(name, release=False):
+    """Sisyphus version (VERSION-RELEASE with release) of NAME in RDB (None: unknown, 404 or RDB unavailable)."""
+    return _sisyphus(rdb_many('get', [name], args=_versions_args).get(name), release)
 
 
 def _versions_args(name):
     return ('/site/source_package_versions', {'name': name}), {}
 
 
-def _sisyphus(data):
+def _sisyphus(data, release=False):
     if not data or isinstance(data, BaseException):
         return None
-    return next((v['version'] for v in data.get('versions', []) if v.get('branch') == 'sisyphus'), None)
+    return next((f"{v['version']}-{v['release']}" if release else v['version']
+                 for v in data.get('versions', []) if v.get('branch') == 'sisyphus'), None)
 
 
 def task_state(task):
@@ -62,15 +63,16 @@ def task_state(task):
 
 
 def cards(board):
-    """(package, version, task) for every package line "NAME OLD -> NEW" of a card."""
+    """(package, version, task, evr) for every package line "NAME OLD -> NEW" of a card;
+    evr is NEW as written (with -altN when the card gives the release)."""
     latest = {}  # a package on several cards (resent, alt2): the newest task wins
     for card in board.get('tasks', []):
         for line in card.get('packages', []):
             m = re.match(r'(\S+) .*?->\s*(\S+)', line) or re.match(r'(\S+) (\S+) \(new package\)', line)
             if m and int(card['task']) > latest.get(m[1], (None, 0))[1]:
-                latest[m[1]] = (re.sub(r'-alt[\d.]+$', '', m[2]), int(card['task']))
-    for name, (version, task) in latest.items():
-        yield name, version, task
+                latest[m[1]] = (re.sub(r'-alt[\d.]+$', '', m[2]), int(card['task']), m[2])
+    for name, (version, task, evr) in latest.items():
+        yield name, version, task, evr
 
 
 def sync(directory, dry_run=False):
@@ -79,12 +81,15 @@ def sync(directory, dry_run=False):
     overrides = json.loads(overrides_path.read_text())
     inventory = {p['name']: p for p in json.loads((directory / 'inventory.json').read_text())['packages']}
     changed = []
-    for name, version, task in cards(board):
+    for name, version, task, evr in cards(board):
         if name not in inventory:
             continue
         row = overrides.setdefault(name, {})
         state = task_state(task)
-        status = 'done' if state == 'DONE' or sisyphus_version(name) == version else 'tested'
+        # a release-only build (bug fix, NMU: 6.0.2-alt1 -> 6.0.2-alt2) is in Sisyphus only with its release
+        in_sisyphus = (sisyphus_version(name, release=True) == evr if '-alt' in evr
+                       else sisyphus_version(name) == version)
+        status = 'done' if state == 'DONE' or in_sisyphus else 'tested'
         if row.get('status') == status and str(row.get('existing_task')) == str(task):
             continue
         row.update(status=status, existing_task=str(task), target_version=version,
@@ -94,7 +99,7 @@ def sync(directory, dry_run=False):
         changed.append(f'{name} {version} -> {status} #{task}')
     # packages published some other way (earlier rounds, by hand): Sisyphus already has the target
     queue = queue_module()
-    carded = {name for name, _, _ in cards(board)}
+    carded = {name for name, *_ in cards(board)}
     candidates = [p for p in inventory.values() if p.get('status') not in FINAL and p.get('target_version')
                   and p['name'] not in carded]
     answers = rdb_many('get', [p['name'] for p in candidates], args=_versions_args)
