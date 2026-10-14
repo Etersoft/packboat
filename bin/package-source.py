@@ -21,9 +21,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 
-ME = 'lav'
+ME = settings.gitery_user()
 
 
 def exists(kind, name):

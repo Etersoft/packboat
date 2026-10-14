@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 from lavtomate_api import bug_comments  # noqa: E402
 
@@ -55,7 +56,12 @@ def markdown(name, bugs):
         lines += [f'## #{bug["id"]} [{bug["status"]}]{product} {bug["summary"]}',
                   f'{BUGZILLA}{bug["id"]} · assignee {bug["assignee"]} · reporter {bug["reporter"]}'
                   f' · changed {bug["last_changed"][:10]}', '']
-        for comment in comments(bug['id']):
+        try:
+            found = comments(bug['id'])
+        except Exception as error:  # no lavtomate client or login: the list stays, the texts are missing
+            lines += [f'(текст бага недоступен: {error})', '']
+            continue
+        for comment in found:
             lines += [f'--- #{comment["count"]} {comment["creator"]} {comment["creation_time"][:10]}',
                       comment['text'].rstrip(), '']
     lines += ['Decide for each bug: fixed by this update (verify, then `(closes: #N)` in changelog),',
@@ -79,7 +85,7 @@ def save(queue, name, text, bugs):
     path = queue / 'evidence/bugs' / f'{name}.md'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    history = Path(__file__).resolve().parent.parent / 'history' / f'{name}.md'
+    history = settings.history_dir() / f'{name}.md'
     marker = str(path)
     if bugs and (not history.exists() or marker not in history.read_text()):
         history.parent.mkdir(parents=True, exist_ok=True)

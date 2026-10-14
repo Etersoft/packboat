@@ -7,7 +7,8 @@ reconcile() fills the gaps that agents leave:
     only PR of ours there for the only open fix of that repository) gets the PR URL and status "pr";
   - every fix with a PR gets "pr_state": open | merged | closed (closed without merge);
   - the PR URL is written once to history/PKG.md of the card's packages.
-Our PRs come from the public GitHub search API (author GITHUB_USER, cached CACHE_TTL seconds);
+Our PRs come from the public GitHub search API (author GITHUB_USER of config.local.md, cached CACHE_TTL
+seconds; without GITHUB_USER nothing is looked up);
 non-GitHub projects (gitlab.xfce.org/...) are left as they are.
 
   upstream_prs.py [UPDATE_QUEUE] [--dry-run]
@@ -22,18 +23,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import settings  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
-GITHUB_USER = 'vitlav'
+GITHUB_USER = settings.github_user()  # empty: no PR lookups
 CACHE = Path.home() / '.cache/alt-packaging-agents/upstream-prs.json'
 CACHE_TTL = 3600
 RECENT_DAYS = 30
-HISTORY = ROOT / 'history'
+HISTORY = settings.history_dir()
 
 
 def our_prs(force=False):
-    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first."""
+    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first ([] without GITHUB_USER)."""
+    if not GITHUB_USER:
+        return []
     try:
         cached = json.loads(CACHE.read_text())
         if not force and time.time() - cached['at'] < CACHE_TTL:
@@ -106,6 +110,7 @@ def note_history(names, line):
                 continue  # this PR URL is already there
         except OSError:
             pass
+        path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'a') as stream:
             stream.write(line + '\n')
 
@@ -161,7 +166,7 @@ def _reconcile(board, prs, by_url, changes, dry_run):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('-')]
-    directory = Path(args[0]) if args else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = Path(args[0]) if args else settings.require_queue()
     netlog.enable()
     for line in reconcile(directory, '--dry-run' in sys.argv, force=True):
         print(line)

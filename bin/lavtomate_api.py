@@ -19,7 +19,13 @@ import socket
 import sys
 from pathlib import Path
 
-from lavtomate_client import Bugzilla, Client, LoginRequired  # noqa: F401  (re-exported)
+try:
+    from lavtomate_client import Bugzilla, Client, LoginRequired  # noqa: F401  (re-exported)
+except ImportError:  # optional: without the client bug texts are unavailable, the rest works
+    Bugzilla = Client = None
+
+    class LoginRequired(RuntimeError):
+        pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
@@ -31,6 +37,8 @@ _bugzilla = None
 
 def bugzilla():
     global _bugzilla
+    if Bugzilla is None:
+        raise LoginRequired('python3-module-lavtomate-client is not installed: bug texts are unavailable')
     if _bugzilla is None:
         _bugzilla = Bugzilla(Client(ttl='30d', description=DESCRIPTION))
     return _bugzilla

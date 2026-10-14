@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
+import settings  # noqa: E402
 
 
 def source_warnings(task):
@@ -63,7 +64,7 @@ def main():
     parser.add_argument('--hide', action='store_true', help='user hold: remove the card, never show the task')
     parser.add_argument('directory', nargs='?')
     args = parser.parse_args()
-    directory = Path(args.directory) if args.directory else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = Path(args.directory) if args.directory else settings.require_queue()
     path = directory / 'review-board.json'
     try:
         args.source_warnings = [] if args.hide else source_warnings(args.task)

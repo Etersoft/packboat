@@ -28,6 +28,7 @@ from altrepo_sync import rdb_many, taskoteka  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
+import settings  # noqa: E402
 FINAL = {'done', 'up-to-date', 'ignored'}
 
 
@@ -76,9 +77,10 @@ def cards(board):
 
 
 def sync(directory, dry_run=False):
-    board = json.loads((directory / 'review-board.json').read_text())
-    overrides_path = directory / 'manual-overrides.json'
-    overrides = json.loads(overrides_path.read_text())
+    # a new queue has neither cards nor overrides yet
+    board_path, overrides_path = directory / 'review-board.json', directory / 'manual-overrides.json'
+    board = json.loads(board_path.read_text()) if board_path.exists() else {'tasks': []}
+    overrides = json.loads(overrides_path.read_text()) if overrides_path.exists() else {}
     inventory = {p['name']: p for p in json.loads((directory / 'inventory.json').read_text())['packages']}
     changed = []
     for name, version, task, evr in cards(board):
@@ -134,7 +136,7 @@ def main():
     parser.add_argument('directory', nargs='?', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
-    directory = args.directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = args.directory or settings.require_queue()
     for line in sync(directory, args.dry_run):
         print(line)
     return 0

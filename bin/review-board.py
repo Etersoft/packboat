@@ -32,7 +32,7 @@ Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/d
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
 Second list: own girar tasks (taskoteka via girar_tasks.py, as `gita ls`) not on the review list,
 with run / commit / remove buttons.
-Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes in config.md:
+Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes (config.local.md):
 service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW_BOARD_PRINCIPALS
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
@@ -59,12 +59,13 @@ from jsonstore import locked  # noqa: E402
 from girar_tasks import full_tasks, task_rows  # noqa: E402
 from altrepo_sync import rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
+import settings  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 CACHE_SECONDS = 20
 GIRAR = 'https://git.altlinux.org/tasks/'
-# Build histories live per package, not per update queue.
-HISTORY = Path(__file__).resolve().parent.parent / 'history'
+# Build histories live per package, not per update queue: STATE_DIR/history.
+HISTORY = settings.history_dir()
 DONE_SHOWN, DONE_DAYS = 30, 3  # the queue lists done packages of the last days only, at most this many
 # Task states in which each action of the second list makes sense.
 ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
@@ -74,7 +75,8 @@ ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'cancel': {'AWAITING', 'PENDING', 'BUILDING', 'FAILING', 'POSTPONED'}}
 
 
-PACKAGE_ROOT = '/srv/lav/Projects/git-alt/'
+# package checkouts PACKAGE_ROOT/CATEGORY/NAME: the running builds are attributed to NAME
+PACKAGE_ROOT = f"{settings.path('PACKAGE_ROOT')}/" if settings.path('PACKAGE_ROOT') else None
 # build tools -> stage shown on the page; the most specific running stage wins
 STAGES = [('rpmgs', 'загрузка исходников'), ('rpmrb', 'обновление версии'), ('gear', 'подготовка srpm'),
           ('rpmbb', 'тестовая сборка'), ('rpmbsh', 'сборка'), ('hsh-rebuild', 'сборка в hasher'),
@@ -110,7 +112,7 @@ def local_work():
         package, cur = None, pid
         while cur in procs and not package:
             cwd = procs[cur]['cwd']
-            if cwd.startswith(PACKAGE_ROOT):
+            if PACKAGE_ROOT and cwd.startswith(PACKAGE_ROOT):
                 package = Path(cwd).relative_to(PACKAGE_ROOT).parts[1:2]
                 package = package[0] if package else None
             cur = procs[cur]['ppid']
@@ -168,8 +170,8 @@ SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
 OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
-MAINTAINER_NICK = None  # set from MAINTAINER in config.md
-UPDATE_ALSO_FOR = []  # UPDATE_ALSO_FOR in config.md: maintainers whose packages are updated too
+MAINTAINER_NICK = settings.nick()  # MAINTAINER of config.local.md, else %packager of ~/.rpmmacros
+UPDATE_ALSO_FOR = settings.update_also_for()  # maintainers whose packages are updated too
 ROOT = Path(__file__).resolve().parent.parent
 FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
 
@@ -1162,7 +1164,7 @@ class Board:
                          f"{requests[name]['at'][:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + '\n')
         return self.event('ftbfs-fix', None, package=name, evr=evr, text=text, user=user)
 
-    MENTEES = ROOT / 'manifests/mentees.json'
+    MENTEES = settings.mentees_file()
 
     def mentees(self):
         try:
@@ -1173,6 +1175,7 @@ class Board:
     def set_mentee(self, nick, action):
         names = self.mentees()
         names = sorted(set(names) | {nick}) if action == 'add' else [n for n in names if n != nick]
+        self.MENTEES.parent.mkdir(parents=True, exist_ok=True)
         self.MENTEES.write_text(json.dumps({'mentees': names}, indent=2, ensure_ascii=False) + '\n')
         self.mentee_cache = None
         return names
@@ -1409,6 +1412,13 @@ class Handler(BaseHTTPRequestHandler):
             elif token:
                 self.send_header('WWW-Authenticate', 'Negotiate ' + base64.b64encode(token).decode())
 
+    def auth_help(self):
+        """Values for the sign-in hint of the page: kinit principal, browser trusted domain, the FQDN."""
+        realm = settings.get('REVIEW_BOARD_REALM')
+        return {'principal': f'{self.kerberos.owner}@{realm}' if realm else '',
+                'domain': '.' + self.fqdn.split('.', 1)[1] if self.fqdn and '.' in self.fqdn else (self.fqdn or ''),
+                'fqdn': self.fqdn or ''}
+
     def redirect_to_fqdn(self):
         """Kerberos needs the FQDN: send short host names there (like wine-rebased webui)."""
         if not self.fqdn:
@@ -1433,9 +1443,10 @@ class Handler(BaseHTTPRequestHandler):
             principal, token = self.kerberos.accept(self.headers.get('Authorization'))
             self.reply_token = token
             if not principal:
-                return self.send(401, {'kerberos': True, 'authenticated': False, 'allowed': False})
+                return self.send(401, {'kerberos': True, 'authenticated': False, 'allowed': False,
+                                       'help': self.auth_help()})
             return self.send(200, {'user': principal, 'kerberos': True, 'authenticated': True,
-                                   'allowed': self.kerberos.allowed(principal)})
+                                   'allowed': self.kerberos.allowed(principal), 'help': self.auth_help()})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/ftbfs':
@@ -1891,9 +1902,9 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
 async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
-let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+let WHO='',AUTH={};function authHelp(){const p=AUTH.principal||'ИМЯ@REALM',d=AUTH.domain||location.hostname;showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit '+p+'\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = '+d+'\n4. Откройте страницу по полному имени: http://'+(AUTH.fqdn||location.hostname)+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
- WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ WHO=j.user||'';AUTH=j.help||{};const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
  document.querySelectorAll('.decision textarea,#rwtext,#addname').forEach(x=>x.disabled=!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
   :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
@@ -2060,9 +2071,9 @@ async function send(branch,names,btn){const label=btn.innerHTML;btn.disabled=tru
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
-let WHO='';function authHelp(){showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit lav@ETERSOFT.RU\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = .office.etersoft.ru\n4. Откройте страницу по полному имени: http://'+location.hostname+':'+location.port+'/ и обновите её')}
+let WHO='',AUTH={};function authHelp(){const p=AUTH.principal||'ИМЯ@REALM',d=AUTH.domain||location.hostname;showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit '+p+'\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = '+d+'\n4. Откройте страницу по полному имени: http://'+(AUTH.fqdn||location.hostname)+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
- WHO=j.user||'';const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
+ WHO=j.user||'';AUTH=j.help||{};const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
  document.querySelectorAll('.decision textarea,#rwtext,#addname').forEach(x=>x.disabled=!ok);
  a.innerHTML=!j.kerberos?'':j.authenticated?`<span class="auth-user ${j.allowed?'auth-allowed':'auth-denied'}" title="${j.allowed?'Kerberos: действия разрешены':'Kerberos: этому пользователю действия запрещены'}">${esc(j.user)}</span>`
   :'<span class="auth-help" onclick="authHelp()" title="Нажмите, чтобы узнать, как войти через Kerberos">Не вошли</span>'}
@@ -2235,9 +2246,9 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td>${esc(p.created)}</td><td>${esc(p.updated)}</td>
   <td>${(p.packages||[]).map(n=>`<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank">${esc(n)}</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">задачи: '+p.tasks.map(t=>`<a href="${TASKURL}${t}/" target="_blank">#${t}</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td></tr>`).join('')
-  :'<tr><td colspan="5" class="mute">Нет PR по фильтру.</td></tr>'}
+  :`<tr><td colspan="5" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
-async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent='автор '+(DATA.user||'');render()}
+async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
@@ -2277,30 +2288,27 @@ def default_port():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
-                        help='UPDATE_QUEUE (default: the newest manifests/updates-* of this repository)')
-    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS from config.md, else 127.0.0.1)')
+                        help='UPDATE_QUEUE (default: the newest STATE_DIR/manifests/updates-*)')
+    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS of config.md/config.local.md, else 127.0.0.1)')
     parser.add_argument('--port', type=int, default=default_port(),
                         help='default: REVIEW_BOARD_PORT, else 30000 + uid %% 30000')
     args = parser.parse_args()
     if args.directory is None:
-        queues = sorted((Path(__file__).resolve().parent.parent / 'manifests').glob('updates-*'))
-        if not queues:
-            parser.error('no manifests/updates-* found; pass UPDATE_QUEUE')
-        args.directory = queues[-1]
+        args.directory = settings.latest_queue()
+        if not args.directory:
+            parser.error(f'no {settings.queues_dir()}/updates-*: run scripts/doctor.py --init or pass UPDATE_QUEUE')
     Handler.board = Board(args.directory.resolve())
-    config = (Path(__file__).resolve().parent.parent / 'config.md').read_text()
-    match = re.search(r'^REVIEW_BOARD_HOSTS:\s*(.+)$', config, re.M)
-    hosts = args.host or (match[1].split() if match else ['127.0.0.1'])
-    setting = lambda key: (re.search(rf'^{key}:[ \t]*(.*)$', config, re.M) or [None, ''])[1].strip()
-    Handler.fqdn = setting('REVIEW_BOARD_FQDN') or None
-    global MAINTAINER_NICK
-    MAINTAINER_NICK = (re.search(r'<([^@>]+)@', setting('MAINTAINER')) or [None, None])[1]
-    global UPDATE_ALSO_FOR
-    UPDATE_ALSO_FOR = setting('UPDATE_ALSO_FOR').split()
-    if setting('REVIEW_BOARD_KERBEROS').lower() in ('yes', 'true', '1', 'on'):
-        Handler.kerberos = Kerberos(os.path.expanduser(setting('REVIEW_BOARD_KEYTAB')), setting('REVIEW_BOARD_PRINCIPALS').split())
+    HISTORY.mkdir(parents=True, exist_ok=True)
+    hosts = args.host or settings.get_list('REVIEW_BOARD_HOSTS') or ['127.0.0.1']
+    Handler.fqdn = settings.get('REVIEW_BOARD_FQDN') or None
+    principals = settings.get_list('REVIEW_BOARD_PRINCIPALS')
+    if settings.flag('REVIEW_BOARD_KERBEROS'):
+        keytab = settings.path('REVIEW_BOARD_KEYTAB')
+        Handler.kerberos = Kerberos(str(keytab) if keytab else '', principals)
         print(f'kerberos: on, write access: {Handler.kerberos.owner}@*'
-              + (f' + {setting("REVIEW_BOARD_PRINCIPALS")}' if setting('REVIEW_BOARD_PRINCIPALS') else ''), flush=True)
+              + (f' + {" ".join(principals)}' if principals else ''), flush=True)
+    else:
+        print('kerberos: off, anyone who can open the page may use the buttons', flush=True)
     servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()

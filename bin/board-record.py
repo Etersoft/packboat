@@ -27,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 import upstream_prs  # noqa: E402
 
@@ -76,7 +77,7 @@ def main():
     p.add_argument('kind', choices=('bug', 'ftbfs'))
     p.add_argument('key')
     args = parser.parse_args()
-    directory = args.queue or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = args.queue or settings.require_queue()
     evidence = directory / 'evidence'
 
     if args.command == 'bug':

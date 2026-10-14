@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
@@ -64,7 +65,7 @@ def cached(directory, name, max_age=MAX_AGE_HOURS, refresh=True):
 
 
 def norebuild(name):
-    acl = subprocess.run(['ssh', '-n', 'gyle', 'acl', 'sisyphus', name, 'show'],
+    acl = subprocess.run(['ssh', '-n', settings.girar_host(), 'acl', 'sisyphus', name, 'show'],
                          capture_output=True, text=True, timeout=60).stdout
     return '@norebuild' in acl.split()
 
