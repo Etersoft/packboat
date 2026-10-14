@@ -1455,6 +1455,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, MENTEE_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/mentees'):
             self.send(200, self.board.mentee_tasks(force='force=1' in self.path))
+        elif self.path == '/prs':
+            self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/prs'):
+            self.send(200, {'prs': upstream_prs.pr_list(self.board.directory, force='force=1' in self.path),
+                            'user': upstream_prs.GITHUB_USER})
         elif self.path == '/branches':
             self.send(200, BRANCH_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/branches'):
@@ -1733,7 +1738,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
-<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
@@ -1972,7 +1977,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
@@ -2088,7 +2093,7 @@ MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>Задачи подопечных<span id="n"></span></h1></header>
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
@@ -2153,7 +2158,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefre
 .askbox{margin:0 0 14px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.askbox textarea{width:100%;min-height:60px;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .askbox .actions{display:flex;gap:10px;align-items:center;margin-top:6px}.aq{border-top:1px solid var(--line);padding:8px 0;font-size:14px}.aq .q{font-weight:600}.aq .a{white-space:pre-wrap;margin-top:4px}.aq .m{color:var(--mute);font-size:12px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
 <header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)" title="Перечитать ftbfs-joined, ftbfs-since и списки логов с beehive сейчас (иначе раз в час); логи своих пакетов скачиваются заранее">Обновить с beehive</button></header>
 <p class="mute">Данные beehive (git.altlinux.org/beehive: stats/Sisyphus-x86_64 ftbfs-joined, ftbfs-since; логи logs/Sisyphus/{x86_64,i586}/latest/error) с локальным кешем ~/.cache/alt-packaging-agents/beehive: статистика обновляется раз в час, логи скачиваются по запросу (свои пакеты — заранее). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
 <div class="askbox"><textarea id="askq" placeholder="Вопрос агенту про FTBFS: например «сгруппируй мои падения по причинам», «какие падают из-за gcc 15 / C23 и чем лечить разом», «что общего у perl-пакетов»… (Ctrl+Enter — отправить)"></textarea>
@@ -2198,6 +2203,45 @@ $('#ff').value=FF;$('#ff').oninput=e=>{FF=e.target.value;try{localStorage.setIte
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
 load();setInterval(load,60000);
+</script></body></html>"""
+
+
+PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Мои PR</title>') + r"""
+.pr td{vertical-align:top;font-size:14px}.pr .repo{color:var(--mute);font-size:12px}.pr .act{color:var(--warn);font-weight:600}
+.chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
+.chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
+.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
+dialog#ask{width:min(760px,96vw)}
+</style></head><body><main>
+<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><a href="/ftbfs">FTBFS</a><b>PR</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать список PR с GitHub сейчас (иначе раз в час)">Обновить</button></nav>
+<header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
+<p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки доски и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
+<div class="chips" id="chips"></div>
+<table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
+</main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};let DATA={prs:[]},MODE='open',PF='';
+try{MODE=localStorage.getItem('rbPrMode')||'open';PF=localStorage.getItem('rbPrFilter')||''}catch(e){}
+const active=p=>p.state==='open'&&p.comments>0&&p.updated.slice(0,10)>p.created;
+function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
+ const cnt=k=>k==='all'?all.length:k==='active'?all.filter(active).length:all.filter(p=>p.state===k).length;
+ $('#chips').innerHTML=[['open','Открытые'],['active','С активностью'],['merged','Принятые'],['closed','Закрытые'],['all','Все']].map(([k,l])=>`<span class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l} · ${cnt(k)}</span>`).join('');
+ const rows=all.filter(p=>MODE==='all'||(MODE==='active'?active(p):p.state===MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
+  .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
+ $('#n').textContent=' · '+rows.length;
+ $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div></td>
+  <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
+  <td>${esc(p.created)}</td><td>${esc(p.updated)}</td>
+  <td>${(p.packages||[]).map(n=>`<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank">${esc(n)}</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">задачи: '+p.tasks.map(t=>`<a href="${TASKURL}${t}/" target="_blank">#${t}</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td></tr>`).join('')
+  :'<tr><td colspan="5" class="mute">Нет PR по фильтру.</td></tr>'}
+function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
+async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent='автор '+(DATA.user||'');render()}
+$('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,600000);
 </script></body></html>"""
 
 

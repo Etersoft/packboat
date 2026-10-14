@@ -55,11 +55,42 @@ def our_prs(force=False):
             repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
             merged = (item.get('pull_request') or {}).get('merged_at')
             prs.append({'repo': repo, 'number': item['number'], 'title': item['title'], 'url': item['html_url'],
-                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:10]})
+                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:10],
+                        'updated': item['updated_at'][:16].replace('T', ' '), 'comments': item.get('comments', 0),
+                        'draft': item.get('draft', False)})
         if len(items) < 100:
             break
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(json.dumps({'at': time.time(), 'prs': prs}, ensure_ascii=False))
+    return prs
+
+
+def pr_list(directory, force=False):
+    """Our PRs for the /prs page: each with the ALT packages and tasks it belongs to (cards, history)."""
+    prs = [dict(pr) for pr in our_prs(force)]
+    try:
+        board = json.loads((directory / 'review-board.json').read_text())
+    except (OSError, ValueError):
+        board = {}
+    by_url = {}
+    for card in board.get('tasks', []):
+        for fix in card.get('upstream') or []:
+            if fix.get('pr'):
+                by_url.setdefault(fix['pr'], []).append({'task': card['task'], 'packages': card_names(card),
+                                                         'bugs': fix.get('bugs', [])})
+    histories = {}
+    for path in HISTORY.glob('*.md'):
+        try:
+            histories[path.stem] = path.read_text()
+        except OSError:
+            pass
+    for pr in prs:
+        cards = by_url.get(pr['url'], [])
+        pr['tasks'] = sorted({c['task'] for c in cards})
+        pr['bugs'] = sorted({b for c in cards for b in c['bugs']})
+        names = {n for c in cards for n in c['packages']}
+        names |= {name for name, text in histories.items() if pr['url'] in text}
+        pr['packages'] = sorted(names)
     return prs
 
 
