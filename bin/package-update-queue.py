@@ -21,6 +21,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 from altrepo_sync import rdb, rdb_many  # noqa: E402
+import settings  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,18 +62,17 @@ def acl_access(members, groups, nickname):
 
 
 def config_value(name, default=None):
-    match = re.search(rf'^{name}:[ \t]*(.*)$', (ROOT / 'config.md').read_text(), re.M)
-    return match[1].strip() if match else default
+    """A setting of config.md / config.local.md (scripts/settings.py)."""
+    return settings.get(name) or default
 
 
 def maintainer_nickname():
-    match = re.search(r'<([^@<>]+)@', config_value('MAINTAINER', ''))
-    return match[1] if match else 'lav'
+    return settings.nick()
 
 
 def update_also_for(nickname=None):
-    """Maintainers whose packages lav updates as his own (config.md UPDATE_ALSO_FOR)."""
-    return [nick for nick in (config_value('UPDATE_ALSO_FOR', '') or '').split() if nick != nickname]
+    """Maintainers whose packages the maintainer updates as his own (UPDATE_ALSO_FOR)."""
+    return [nick for nick in settings.get_list('UPDATE_ALSO_FOR') if nick != nickname]
 
 
 def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
@@ -82,7 +82,7 @@ def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
     watch_rows = watch_data['packages']
     if watch_data['length'] != len(watch_rows):
         raise ValueError('incomplete watcher response')
-    # Packages of UPDATE_ALSO_FOR maintainers join the same queue; lav's own listing wins.
+    # Packages of UPDATE_ALSO_FOR maintainers join the same queue; the maintainer's own listing wins.
     update_for_path = directory / 'evidence/rdb-update-for.json'
     update_for = dict(read_json(update_for_path, {}).get('packages', {}))
     watched = {row['pkg_name'] for row in watch_rows}
@@ -142,7 +142,7 @@ def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
                                 'allowed': own_access or bool(nick and acl_access(row['members'], groups, nick)),
                                 'checked_at': now()}
             if nick:
-                # Updated for NICK as own; without lav's own ACL girar asks NICK to approve.
+                # Updated for NICK as own; without the maintainer's own ACL girar asks NICK to approve.
                 acl[row['name']].update(update_for=nick, maintainer_access=own_access)
     states = ['NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING', 'TESTED', 'EPERM', 'POSTPONED', 'FAILED']
     def answers(route, **extra):
@@ -638,7 +638,7 @@ def reconcile_live(directory, row):
     row['current_sisyphus'], row['current_version'] = current, version
     acl = read_json(directory / 'evidence/rdb-acl.json', {}).get('packages', {}).get(name)
     row['acl'] = acl or {'allowed': None, 'members': [], 'maintainer': snapshot['maintainer']}
-    # Maintainer (UPDATE_ALSO_FOR) this package is updated for as own; None for lav's own packages.
+    # Maintainer (UPDATE_ALSO_FOR) this package is updated for as own; None for the maintainer's own packages.
     row['update_for'] = read_json(directory / 'evidence/rdb-update-for.json', {}).get('packages', {}).get(name)
     tasks = matching_tasks(read_json(directory / 'evidence/tasks' / f'{name}.json', {}),
                            name, row.get('target_version'), version)
@@ -698,7 +698,7 @@ def reconcile_live(directory, row):
 
 
 def own_package(row, acl, nickname, update_for=None):
-    """lav maintains a package when he is first in its ACL, or when the ACL starts with a group
+    """The maintainer (MAINTAINER nick) maintains a package when he is first in its ACL, or when the ACL starts with a group
     and one of the last three %changelog entries is his (group-maintained packages he releases).
     A package updated for an UPDATE_ALSO_FOR maintainer counts the same way for that nickname."""
     nicknames = {nickname, update_for} - {None}
@@ -726,10 +726,10 @@ def main():
     args = parser.parse_args()
     specs = config_value('SPECS_DIR')
     if not specs:
-        parser.error('SPECS_DIR missing from config.md')
+        parser.error('SPECS_DIR missing from config.md/config.local.md')
     specs = Path(specs).expanduser()
     if args.fetch_current and args.refresh and not args.fetch_only:
-        # Full refresh: watcher (lav + UPDATE_ALSO_FOR), ACL, versions and tasks from RDB.
+        # Full refresh: watcher (maintainer + UPDATE_ALSO_FOR), ACL, versions and tasks from RDB.
         refresh_inputs(args.directory, maintainer_nickname(), specs)
         watch = read_watch(args.directory / 'watch.tsv')
     else:
