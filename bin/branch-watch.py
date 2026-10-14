@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tracked packages for stable branches (p11, c10f2): versions, changelog, branch tasks, send.
+"""Tracked packages for stable branches (p11, c11f1, c10f2, c9f2): versions, changelog, branch tasks, send.
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...]
@@ -9,7 +9,7 @@ Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
 the table in docs/package-groups.md ("Порядок в задаче"): a group is sent as one
 task in that order. For every package: our version (newest card or Sisyphus),
-Sisyphus/p11/c10f2 versions (RDB), changelog entries the branch lacks (from the
+Sisyphus/branch versions (RDB), changelog entries the branch lacks (from the
 package checkout, else the Sisyphus spec in SPECS_DIR), security marks
 (CVE/GHSA/security) and open tasks of the package in the branches (taskoteka).
 
@@ -43,7 +43,8 @@ from girar_tasks import task_rows  # noqa: E402
 from altrepo_sync import rdb, rdb_many  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BRANCHES = ['p11', 'c10f2']
+# security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
+BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
 CACHE = {}
 
@@ -235,7 +236,10 @@ def tag_exists(name, evr):
 
 CHECK_DIR = Path.home() / 'tmp/claude/branch-check'
 IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10'],
-          'c10f2': ['alt-test:c10f2', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
+          'c11f1': ['alt-test:c11f1', 'alt:p11'], 'c10f2': ['alt-test:c10f2', 'alt:p10'],
+          'c9f2': ['alt-test:c9f2', 'alt:p9', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
+# branches absent on download.etersoft.ru: official mirror, without the x86_64-i586 component
+OFFICIAL_MIRROR = {'c11f1'}
 # rebuilt in the branch anyway: sonames/glibc symbols, python ABI, rpmlib features
 ABI_DEP = re.compile(r'\.so[\d.]*\(|\.so[\d.]*$|^rpmlib\(|^python3-ABI|GLIBC_|^ld-linux|^/lib64/ld-linux|^debug\d*\(')
 GIRAR = 'https://git.altlinux.org/tasks'
@@ -386,8 +390,11 @@ class Container:
         self.id = subprocess.run(['docker', 'run', '-d', '--rm', image, 'sleep', '1800'],
                                  capture_output=True, text=True, check=True).stdout.strip()
         path = 'ALTLinux/Sisyphus' if branch == 'sisyphus' else f'ALTLinux/{branch}/branch'
-        sources = ''.join(f'rpm http://download.etersoft.ru/pub {path}/{arch} classic\n'
-                          for arch in ('x86_64', 'x86_64-i586', 'noarch'))
+        if branch in OFFICIAL_MIRROR:
+            base, arches = 'http://ftp.altlinux.org/pub/distributions', ('x86_64', 'noarch')
+        else:
+            base, arches = 'http://download.etersoft.ru/pub', ('x86_64', 'x86_64-i586', 'noarch')
+        sources = ''.join(f'rpm {base} {path}/{arch} classic\n' for arch in arches)
         self.sh('cat > /etc/apt/sources.list', sources)
         # empty rpm database: resolve from the repository alone (like hasher), whatever the image has installed
         self.sh('mkdir -p /tmp/emptyroot && rpm --root /tmp/emptyroot --initdb')

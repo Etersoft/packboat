@@ -1931,8 +1931,8 @@ dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--ba
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
 <div id="sent"></div>
-<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для веток p11/c10f2">Отслеживать</button></div>
-<table class="bw"><thead><tr><th>Пакет</th><th>Наша</th><th>Sisyphus</th><th id="b0"></th><th id="b1"></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
+<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для стабильных веток">Отслеживать</button></div>
+<table class="bw"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -1971,7 +1971,7 @@ async function branchAct(kind,task,branch,btn){let message='';
  else{message=await askPrompt('gita commit '+task+' ('+branch+')\nПричина (-m, обязательна для '+branch+'):','');if(message===null)return;if(!message.trim()){toast('Для '+branch+' нужна причина');return}}
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
  toast((r.ok?(kind==='rm'?'gita rm ':'gita commit ')+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);load(true)}
-function render(){renderSent();const B=DATA.branches;$('#b0').textContent=B[0]||'';$('#b1').textContent=B[1]||'';
+function render(){renderSent();const B=DATA.branches;$('#bwhead').innerHTML='<th>Пакет</th><th>Наша</th><th>Sisyphus</th>'+B.map(b=>'<th>'+esc(b)+'</th>').join('');
  const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
  $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
  $('#rows').innerHTML=rows.length?rows.map(r=>`<tr class="${r.security?'sec':''}"><td><a href="${PKGURL}${esc(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a>${r.security?' <span class="badge secb">security</span>':''}
@@ -1979,7 +1979,7 @@ function render(){renderSent();const B=DATA.branches;$('#b0').textContent=B[0]||
   ${r.sisyphus_task?`<div class="grp"><a href="${TASKURL}${r.sisyphus_task}/" target="_blank">#${r.sisyphus_task}</a> в Sisyphus</div>`:''}
   <div class="grp"><a href="#" onclick="watch('${esc(r.name)}','exclude');return false">не отслеживать</a></div></td>
   <td class="ver">${esc(r.ours)}</td><td class="ver">${esc(r.sisyphus||'—')}</td>${B.map(b=>`<td>${cell(r,b)}</td>`).join('')}</tr>`).join('')
-  :'<tr><td colspan="5" class="mute">Нет пакетов по фильтру.</td></tr>'}
+  :`<tr><td colspan="${3+B.length}" class="mute">Нет пакетов по фильтру.</td></tr>`}
 async function load(force){const r=await fetch('/api/branches'+(force?'?force=1':''));DATA=await r.json();
  $('#upd').textContent=(DATA.busy?'обновляется… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');render()}
 function depItem(where,i,branch){const s=i.sisyphus||{};
