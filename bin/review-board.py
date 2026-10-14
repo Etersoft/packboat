@@ -1669,7 +1669,7 @@ main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
 .layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}}
-#queue,#mybugs{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+#queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 76px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 #queue h3{font-size:13px;margin:12px 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;cursor:pointer}
 #queue h3:first-child{margin-top:0}
 .qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
@@ -1710,7 +1710,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
-.topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0 12px;margin-bottom:16px;border-bottom:1px solid var(--line);font-size:14px}
+.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
@@ -1738,7 +1738,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
-<nav class="topbar"><b>Пакеты: согласование</b><a href="/branches">Бранчи →</a><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+@@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
 <div id="work"></div>
 <div id="decisions"></div>
@@ -1977,7 +1977,7 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><b>Бранчи</b><a href="/mentees">Подопечные →</a><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+@@NAV /branches Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
@@ -2093,7 +2093,7 @@ MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><b>Подопечные</b><a href="/ftbfs">FTBFS →</a><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+@@NAV /mentees Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <header><h1>Задачи подопечных<span id="n"></span></h1></header>
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
@@ -2158,7 +2158,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefre
 .askbox{margin:0 0 14px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.askbox textarea{width:100%;min-height:60px;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .askbox .actions{display:flex;gap:10px;align-items:center;margin-top:6px}.aq{border-top:1px solid var(--line);padding:8px 0;font-size:14px}.aq .q{font-weight:600}.aq .a{white-space:pre-wrap;margin-top:4px}.aq .m{color:var(--mute);font-size:12px}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><b>FTBFS</b><a href="/prs">PR →</a><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки">Обновить</button></nav>
+@@NAV /ftbfs Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)" title="Перечитать ftbfs-joined, ftbfs-since и списки логов с beehive сейчас (иначе раз в час); логи своих пакетов скачиваются заранее">Обновить с beehive</button></header>
 <p class="mute">Данные beehive (git.altlinux.org/beehive: stats/Sisyphus-x86_64 ftbfs-joined, ftbfs-since; логи logs/Sisyphus/{x86_64,i586}/latest/error) с локальным кешем ~/.cache/alt-packaging-agents/beehive: статистика обновляется раз в час, логи скачиваются по запросу (свои пакеты — заранее). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
 <div class="askbox"><textarea id="askq" placeholder="Вопрос агенту про FTBFS: например «сгруппируй мои падения по причинам», «какие падают из-за gcc 15 / C23 и чем лечить разом», «что общего у perl-пакетов»… (Ctrl+Enter — отправить)"></textarea>
@@ -2213,7 +2213,7 @@ PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на пр�
 .pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
-<nav class="topbar"><a href="/">← Задачи на проверку</a><a href="/branches">Бранчи</a><a href="/mentees">Подопечные</a><a href="/ftbfs">FTBFS</a><b>PR</b><span class="spacer"></span><span class="mute" id="upd"></span><span id="auth"><span class="auth-help">проверка входа…</span></span><button id="refresh" title="Перечитать список PR с GitHub сейчас (иначе раз в час)">Обновить</button></nav>
+@@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
 <header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
 <p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки доски и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
 <div class="chips" id="chips"></div>
@@ -2243,6 +2243,30 @@ $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setIte
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
 load();setInterval(load,600000);
 </script></body></html>"""
+
+
+NAV_TABS = [('/', 'Проверка', 'Задачи на проверку и согласование, очередь обновлений, мои баги'),
+            ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
+            ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
+            ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
+            ('/prs', 'PR', 'Наши pull request-ы в апстрим')]
+
+
+def topbar(active, refresh_title):
+    """The shared top bar of all pages: board name, section tabs (the active one marked), status, sign-in, refresh."""
+    tabs = ''.join(f'<a class="tab{" on" if path == active else ""}" href="{path}" title="{hint}"'
+                   f'{" aria-current=\"page\"" if path == active else ""}>{label}</a>'
+                   for path, label, hint in NAV_TABS)
+    return (f'<nav class="topbar" aria-label="Разделы доски"><a class="brand" href="/">Доска пакетов</a>'
+            f'<div class="tabs">{tabs}</div><span class="spacer"></span><span class="mute" id="upd"></span>'
+            f'<span id="auth"><span class="auth-help">проверка входа…</span></span>'
+            f'<button id="refresh" title="{refresh_title}">Обновить</button></nav>'
+            # narrow screens: the tab row scrolls, keep the active tab in view
+            '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>')
+
+
+for _name in ('PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE'):
+    globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
 def default_port():
