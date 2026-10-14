@@ -1680,7 +1680,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
 body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button,body.noauth #mybugs button.fix{opacity:.45;pointer-events:none}
-.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.decision.busy{opacity:.55;cursor:progress}.decision.busy *{cursor:progress}.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
@@ -1814,9 +1814,14 @@ function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';ret
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?rdepsHtml(d.card)+dockerHtml(d.card)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>'}
+// the question block stays dimmed and locked (spinner on the pressed button) until the page data is reloaded
 async function decide(id,answer,btn){const text=(document.getElementById('dt-'+id)||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
- btn.disabled=true;const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
- toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));load()}
+ const box=btn.closest('.decision'),ctl=[...box.querySelectorAll('button,textarea')],was=ctl.map(x=>x.disabled),label=btn.innerHTML;
+ const unlock=()=>{box.classList.remove('busy');ctl.forEach((x,i)=>x.disabled=was[i]);btn.innerHTML=label};
+ box.classList.add('busy');ctl.forEach(x=>x.disabled=true);btn.innerHTML='<span class="spin"></span>'+label;
+ try{const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
+  toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));if(!r.ok){unlock();return}await load()}
+ catch(e){toast('Ошибка сети: '+e);unlock()}}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card">
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
