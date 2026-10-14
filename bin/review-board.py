@@ -59,6 +59,7 @@ from jsonstore import locked  # noqa: E402
 from girar_tasks import full_tasks, task_rows  # noqa: E402
 from altrepo_sync import rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
+import package_busy  # noqa: E402
 import settings  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
@@ -1262,6 +1263,11 @@ class Board:
 
     def add_order(self, name, text, user, source):
         """A new build order: stored, written to the package history and sent to the main session as build-order."""
+        # already built elsewhere: our Sisyphus task, an agent at work, the queue (branch tasks don't block)
+        found = package_busy.busy([name], self.directory, skip=('orders',), rows=self.gita_ls()[0]).get(name, [])
+        blocking = [r for r in found if not (r.startswith('задача') and '(sisyphus)' not in r)]
+        if blocking:
+            return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking)}
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         with locked(self.ORDERS, []) as orders:
             if any(o['package'] == name and o['status'] in self.ORDER_OPEN for o in orders):
