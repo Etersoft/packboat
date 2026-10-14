@@ -1,0 +1,140 @@
+#!/usr/bin/python3
+"""Upstream PRs of the review board cards, checked against GitHub.
+
+Cards of review-board.json keep a list "upstream" of fixes worth a PR ({title, project, status, pr}).
+reconcile() fills the gaps that agents leave:
+  - a fix without "pr" that already has our recent PR on GitHub (same repository, same title, or the
+    only PR of ours there for the only open fix of that repository) gets the PR URL and status "pr";
+  - every fix with a PR gets "pr_state": open | merged | closed (closed without merge);
+  - the PR URL is written once to history/PKG.md of the card's packages.
+Our PRs come from the public GitHub search API (author GITHUB_USER, cached CACHE_TTL seconds);
+non-GitHub projects (gitlab.xfce.org/...) are left as they are.
+
+  upstream_prs.py [UPDATE_QUEUE] [--dry-run]
+"""
+
+import json
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import netlog  # noqa: E402
+from jsonstore import locked  # noqa: E402
+
+GITHUB_USER = 'vitlav'
+CACHE = Path.home() / '.cache/alt-packaging-agents/upstream-prs.json'
+CACHE_TTL = 3600
+RECENT_DAYS = 30
+HISTORY = ROOT / 'history'
+
+
+def our_prs(force=False):
+    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first."""
+    try:
+        cached = json.loads(CACHE.read_text())
+        if not force and time.time() - cached['at'] < CACHE_TTL:
+            return cached['prs']
+    except (OSError, ValueError, KeyError):
+        cached = None
+    prs = []
+    for page in (1, 2, 3):
+        url = (f'https://api.github.com/search/issues?q=is:pr+author:{GITHUB_USER}'
+               f'&sort=created&order=desc&per_page=100&page={page}')
+        request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
+                                                       'User-Agent': 'alt-packaging-agents'})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                items = json.load(response).get('items', [])
+        except Exception:  # rate limit, network: keep the old list
+            return cached['prs'] if cached else []
+        for item in items:
+            repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
+            merged = (item.get('pull_request') or {}).get('merged_at')
+            prs.append({'repo': repo, 'number': item['number'], 'title': item['title'], 'url': item['html_url'],
+                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:10]})
+        if len(items) < 100:
+            break
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps({'at': time.time(), 'prs': prs}, ensure_ascii=False))
+    return prs
+
+
+def card_names(card):
+    return [line.split()[0] for line in card.get('packages', []) if line.split()]
+
+
+def note_history(names, line):
+    for name in names:
+        path = HISTORY / f'{name}.md'
+        try:
+            if line.split()[-1] in path.read_text():
+                continue  # this PR URL is already there
+        except OSError:
+            pass
+        with open(path, 'a') as stream:
+            stream.write(line + '\n')
+
+
+def github_repo(project):
+    """owner/repo of a GitHub project ("owner/repo", "github.com/owner/repo", URL), else None."""
+    project = re.sub(r'^(https?://)?(www\.)?github\.com/', '', (project or '').strip()).rstrip('/')
+    return project.lower() if re.fullmatch(r'[\w.-]+/[\w.-]+', project) else None
+
+
+def reconcile(directory, dry_run=False, force=False):
+    prs = our_prs(force)
+    by_url = {pr['url']: pr for pr in prs}
+    changes = []
+    try:
+        with locked(directory / 'review-board.json', {'tasks': []}) as board:
+            _reconcile(board, prs, by_url, changes, dry_run)
+            if dry_run:
+                raise DryRun  # an exception inside the lock leaves the file unwritten
+    except DryRun:
+        pass
+    return changes
+
+
+class DryRun(Exception):
+    pass
+
+
+def _reconcile(board, prs, by_url, changes, dry_run):
+    for card in board.get('tasks', []):
+        fixes = card.get('upstream') or []
+        for fix in fixes:
+            repo = github_repo(fix.get('project'))
+            if not repo:
+                continue
+            if not fix.get('pr') and fix.get('status') != 'already-fixed-upstream':
+                # a PR of ours there from the last RECENT_DAYS (older ones are other fixes)
+                recent = time.strftime('%Y-%m-%d', time.gmtime(time.time() - RECENT_DAYS * 86400))
+                mine = [pr for pr in prs if pr['repo'].lower() == repo and pr.get('created', '') >= recent]
+                same = [pr for pr in mine if pr['title'].strip().lower() == fix['title'].strip().lower()]
+                open_fixes = [f for f in fixes if github_repo(f.get('project')) == repo and not f.get('pr')]
+                found = same[0] if same else (mine[0] if len(mine) == 1 and len(open_fixes) == 1 else None)
+                if found:
+                    fix.update(pr=found['url'], status='pr')
+                    changes.append(f"#{card['task']} {fix['title']}: {found['url']}")
+            pr = by_url.get(fix.get('pr'))
+            if pr and fix.get('pr_state') != pr['state']:
+                fix['pr_state'] = pr['state']
+                changes.append(f"#{card['task']} {pr['url']}: {pr['state']}")
+            if fix.get('pr') and not dry_run:
+                note_history(card_names(card), f"- upstream PR «{fix['title']}»: {fix['pr']}")
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('-')]
+    directory = Path(args[0]) if args else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    netlog.enable()
+    for line in reconcile(directory, '--dry-run' in sys.argv, force=True):
+        print(line)
+
+
+if __name__ == '__main__':
+    main()

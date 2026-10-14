@@ -58,6 +58,7 @@ import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 from girar_tasks import full_tasks, task_rows  # noqa: E402
 from altrepo_sync import rdb, taskoteka  # noqa: E402
+import upstream_prs  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 CACHE_SECONDS = 20
@@ -440,7 +441,20 @@ class Board:
         self.subtasks_cache[task] = (time.time(), ids)
         return ids
 
+    def upstream_check(self):
+        """Our upstream PRs on GitHub -> cards (found PR URL, open/merged/closed), every 10 min in the background."""
+        if time.time() - getattr(self, 'upstream_at', 0) < 600:
+            return
+        self.upstream_at = time.time()
+        def run():
+            try:
+                upstream_prs.reconcile(self.directory)
+            except Exception as error:  # GitHub API down or rate limited: next round
+                print(f'upstream PRs: {error}', flush=True)
+        threading.Thread(target=run, daemon=True).start()
+
     def state(self, force=False):
+        self.upstream_check()
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
         requests, commits, groups, cleaned = {}, {}, {}, set()
@@ -1687,7 +1701,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0 12px;margin-bottom:16px;border-bottom:1px solid var(--line);font-size:14px}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
-.upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}
+.upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
 #rf{margin-left:auto;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:240px}
 #qf,#bf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
@@ -1772,8 +1786,9 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
- const st={proposed:'предлагается PR','pr-requested':'PR готовится','pr':'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге'};
- return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR</a>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
+ const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'PR подготовлен',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
+ const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
+ return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();

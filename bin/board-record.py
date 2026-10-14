@@ -9,7 +9,7 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed)
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
       review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
-      status proposed | pr-requested | pr | link-requested | linked
+      status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
   board-record.py mentee-review TASK --try N --verdict V --summary TEXT
       evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
   board-record.py ftbfs-answer ID TEXT
@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from jsonstore import locked  # noqa: E402
+import upstream_prs  # noqa: E402
 
 
 def now():
@@ -114,6 +115,7 @@ def main():
                        bugs=[int(b) for b in args.bugs.split(',') if b.strip().isdigit()] or fix.get('bugs', []))
             if args.pr:
                 fix['pr'] = args.pr
+                upstream_prs.note_history(upstream_prs.card_names(card), f"- upstream PR «{fix['title']}»: {args.pr}")
             if args.note:
                 fix['note'] = text(args.note)
     elif args.command == 'mentee-review':
