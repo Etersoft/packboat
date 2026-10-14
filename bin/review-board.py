@@ -1820,7 +1820,7 @@ async function decide(id,answer,btn){const text=(document.getElementById('dt-'+i
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card">
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
-  <div class="comment">${esc(t.comment)}</div>
+  <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${rdepsHtml(t)}
   ${dockerHtml(t)}
   ${bugsHtml(t)}

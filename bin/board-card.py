@@ -10,7 +10,9 @@ Every task sent to girar for review needs a card: without it the task is only
 in "Остальные задачи", the queue does not learn about it (queue-sync-tasks.py
 reads the cards) and the package stays "built"/"in progress". The card is
 replaced when the task is already on the board. --history defaults to the
-package names. Then run scripts/queue-sync-tasks.py. A task the user put on hold
+package names. Then run scripts/queue-sync-tasks.py. A package built in Sisyphus
+from src.rpm (scripts/package-source.py) but sent from git is marked on the card
+and the exit code is 3: resend it with rpmbs -B -a TASK -S. A task the user put on hold
 and that must not show up as "Карточка не заведена": --hide (drops the card).
 """
 
@@ -24,6 +26,28 @@ ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
+
+
+def source_warnings(task):
+    """Packages built in Sisyphus from src.rpm (scripts/package-source.py) but sent to TASK from git."""
+    import importlib.util
+    from altrepo_sync import taskoteka
+    spec = importlib.util.spec_from_file_location('package_source', Path(__file__).resolve().parent / 'package-source.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    data = taskoteka('tasks', task_id=task) or {}
+    if data.get('repo') != 'sisyphus':
+        return []
+    warnings = []
+    for sub in (data.get('subtasks') or {}).values():
+        name = sub.get('pkgname') or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+        if sub.get('type') != 'repo' or not name:
+            continue
+        row = module.package_source(name)
+        if row['source'] == 'srpm':
+            warnings.append(f"{name}: пакет собирается в Sisyphus из src.rpm ({row['evidence']}), "
+                            f"а отправлен git-ом — переотправить rpmbs -B -a {task} -S")
+    return warnings
 
 
 def main():
@@ -41,14 +65,23 @@ def main():
     args = parser.parse_args()
     directory = Path(args.directory) if args.directory else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
     path = directory / 'review-board.json'
+    try:
+        args.source_warnings = [] if args.hide else source_warnings(args.task)
+    except Exception as error:  # network: the card matters more than the check
+        args.source_warnings = []
+        print(f'source check failed: {error}', file=sys.stderr)
     with locked(path, {'tasks': []}) as board:
         update_card(board, args)
-    return 0
+    for warning in args.source_warnings:
+        print(f'WARNING: {warning}', file=sys.stderr)
+    return 3 if args.source_warnings else 0
 
 
 def update_card(board, args):
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
+    if getattr(args, 'source_warnings', None):
+        card['source_warnings'] = args.source_warnings
     tasks = board.setdefault('tasks', [])
     old = next((t for t in tasks if int(t['task']) == args.task), None)
     for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
