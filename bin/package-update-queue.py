@@ -9,7 +9,6 @@ place for explicit operator decisions. Execution results survive regeneration.
 
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 import json
@@ -17,19 +16,16 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
-import time
-from urllib.parse import urlencode, quote
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+from altrepo_sync import rdb, rdb_many  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
 PRESERVED = ('build', 'review', 'execution', 'manual_override')
 GENERATED_STATUSES = {'needs-upstream-verification', 'ready', 'up-to-date', 'pending', 'current-version-unavailable', 'held', 'needs-disambiguation', 'needs-approval', 'acl-unavailable'}
-API_LOCK = threading.Lock()
-API_NEXT_REQUEST = 0.0
 
 
 def now():
@@ -37,31 +33,20 @@ def now():
 
 
 def api_get(route, **params):
-    global API_NEXT_REQUEST
-    url = 'https://rdb.altlinux.org/api/' + route + '?' + urlencode(params, doseq=True)
-    for attempt in range(4):
-        # RDB rate limits apply across workers, not independently to each thread.
-        with API_LOCK:
-            time.sleep(max(0, API_NEXT_REQUEST - time.monotonic()))
-            API_NEXT_REQUEST = time.monotonic() + 1.1
-        result = subprocess.run(['eget', '-O-', url], capture_output=True,
-                                text=True, timeout=60)
-        diagnostic = result.stderr + result.stdout
-        if not result.returncode or not re.search(r'(?:ERROR 429:|429 Too Many Requests)', diagnostic):
-            break
-        with API_LOCK:
-            API_NEXT_REQUEST = max(API_NEXT_REQUEST, time.monotonic() + min(15 * (attempt + 1), 45))
-    # This endpoint answers 404 when no task matches; other HTTP failures remain fatal.
-    if result.returncode == 8 and re.search(r'(?:ERROR 404:|404 Not Found)', result.stderr + result.stdout):
-        if route == 'task/progress/find_tasks':
-            return {'length': 0, 'tasks': []}
-        if route == 'bug/bugzilla_by_package':
-            return {'length': 0, 'bugs': []}
-    if result.returncode:
-        raise ValueError(f'{url}: eget exit {result.returncode}: {(result.stderr + result.stdout)[-450:].strip()}')
-    data = json.loads(result.stdout)
+    """RDB route as JSON (python3-module-altrepo: retries on 429/5xx, bounded concurrency)."""
+    try:
+        data = rdb('get', '/' + route, params)
+    except Exception as exc:
+        raise ValueError(f'{route} {params}: {exc!r}') from exc
+    # These endpoints answer 404 when no task/bug matches; other HTTP failures remain fatal.
+    if data is None and route == 'task/progress/find_tasks':
+        return {'length': 0, 'tasks': []}
+    if data is None and route == 'bug/bugzilla_by_package':
+        return {'length': 0, 'bugs': []}
+    if data is None:
+        raise ValueError(f'{route} {params}: 404 not found')
     if not isinstance(data, dict):
-        raise ValueError(f'{url}: expected JSON object')
+        raise ValueError(f'{route} {params}: expected JSON object')
     return data
 
 
@@ -160,22 +145,26 @@ def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
                 # Updated for NICK as own; without lav's own ACL girar asks NICK to approve.
                 acl[row['name']].update(update_for=nick, maintainer_access=own_access)
     states = ['NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING', 'TESTED', 'EPERM', 'POSTPONED', 'FAILED']
-    def fetch(name):
-        current = api_get('site/source_package_versions', name=name)
-        tasks = api_get('task/progress/find_tasks', input=name, branch='sisyphus',
-                        state=states, by_package='true', tasks_limit=10000)
-        if not isinstance(current.get('versions'), list) or not isinstance(tasks.get('tasks'), list):
+    def answers(route, **extra):
+        found = rdb_many('get', names, args=lambda name: (('/' + route, dict(extra, **{KEYS[route]: name})), {}))
+        for name, data in found.items():
+            if isinstance(data, BaseException):
+                raise ValueError(f'{route} {name}: {data!r}') from data
+        return found
+    KEYS = {'site/source_package_versions': 'name', 'task/progress/find_tasks': 'input'}
+    versions_found = answers('site/source_package_versions')
+    tasks_found = answers('task/progress/find_tasks', branch='sisyphus', state=states, by_package='true',
+                          tasks_limit=10000)
+    results = []
+    for name in names:
+        current = versions_found[name]
+        tasks = tasks_found[name] or {'length': 0, 'tasks': []}  # find_tasks answers 404 when none match
+        if not isinstance(current, dict) or not isinstance(current.get('versions'), list) \
+                or not isinstance(tasks.get('tasks'), list):
             raise ValueError(f'{name}: incomplete RDB response')
         if tasks['length'] >= 10000:
             raise ValueError(f'{name}: task response may be truncated')
-        return name, current, tasks
-    results = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(fetch, name) for name in names]
-        for number, future in enumerate(as_completed(futures), 1):
-            results.append(future.result())
-            if number % 25 == 0 or number == len(names):
-                print(f'RDB versions/tasks: {number}/{len(names)}', file=sys.stderr, flush=True)
+        results.append((name, current, tasks))
     subprocess.run(['git', '-C', str(specs), 'pull', '-q', '--ff-only'], check=True)
     # All responses validated: persist raw evidence and publish the snapshot marker last.
     directory.mkdir(parents=True, exist_ok=True)
@@ -299,39 +288,34 @@ def fetch_current(directory, names, refresh=False):
     previous = read_json(cache / '_fetch.json', {})
     results = previous.get('packages', {})
 
-    def fetch(name):
+    todo = []
+    for name in names:
         path = cache / f'{name}.json'
         data = read_json(path)
         if not refresh and isinstance(data, dict) and isinstance(data.get('versions'), list):
-            return name, {'status': 'cached', 'path': str(path.relative_to(directory)),
-                          'fetched_at': results.get(name, {}).get('fetched_at')}
-        url = 'https://rdb.altlinux.org/api/site/source_package_versions?' + urlencode({'name': name})
-        error = ''
-        for attempt in range(3):
-            try:
-                result = subprocess.run(['eget', '-q', '-O-', url], capture_output=True,
-                                        text=True, timeout=45, check=True)
-                data = json.loads(result.stdout)
-                if not isinstance(data.get('versions'), list):
-                    raise ValueError('missing versions array')
+            results[name] = {'status': 'cached', 'path': str(path.relative_to(directory)),
+                             'fetched_at': results.get(name, {}).get('fetched_at')}
+        else:
+            todo.append(name)
+    url = 'https://rdb.altlinux.org/api/site/source_package_versions?name='
+    # RDB drops/limits bursts: rdb_many retries 429/5xx/timeouts with backoff, bounded by ALTREPO_CONCURRENCY
+    answers = rdb_many('get', todo, args=lambda name: (('/site/source_package_versions', {'name': name}), {}))
+    for number, name in enumerate(names, 1):
+        if name in answers:
+            data = answers[name]
+            if isinstance(data, BaseException) or data is None or not isinstance(data.get('versions'), list):
+                error = (repr(data) if isinstance(data, BaseException) else
+                         'not found (404)' if data is None else 'missing versions array')
+                results[name] = {'status': 'error', 'url': url + name, 'checked_at': now(), 'error': error}
+            else:
+                path = cache / f'{name}.json'
                 write_json(path, data)
-                return name, {'status': 'ok', 'url': url, 'fetched_at': now(),
-                              'path': str(path.relative_to(directory))}
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                error = str(exc)
-                if attempt < 2:
-                    time.sleep(attempt + 1)
-        return name, {'status': 'error', 'url': url, 'checked_at': now(), 'error': error}
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        pending = [pool.submit(fetch, name) for name in names]
-        for number, future in enumerate(as_completed(pending), 1):
-            name, result = future.result()
-            results[name] = result
+                results[name] = {'status': 'ok', 'url': url + name, 'fetched_at': now(),
+                                 'path': str(path.relative_to(directory))}
+        if number % 20 == 0 or number == len(names):
             write_json(cache / '_fetch.json', {'updated_at': now(), 'packages': results})
-            if number % 20 == 0 or number == len(names):
-                print(f'Current versions: {number}/{len(names)}; '
-                      f'errors={sum(x["status"] == "error" for x in results.values())}', flush=True)
+            print(f'Current versions: {number}/{len(names)}; '
+                  f'errors={sum(x["status"] == "error" for x in results.values())}', flush=True)
     return all(results[name]['status'] != 'error' for name in names)
 
 

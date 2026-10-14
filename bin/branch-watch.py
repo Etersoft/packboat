@@ -33,16 +33,14 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
+from altrepo_sync import rdb, rdb_many  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BRANCHES = ['p11', 'c10f2']
@@ -79,25 +77,29 @@ def groups():
     return result
 
 
+def _versions_of(data):
+    return {v['branch']: f"{v['version']}-{v['release']}" for v in (data or {}).get('versions', [])}
+
+
 def rdb_versions(name):
     key = ('rdb', name)
     if key in CACHE and time.time() - CACHE[key][0] < 600:
         return CACHE[key][1]
-    url = 'https://rdb.altlinux.org/api/site/source_package_versions?' + urllib.parse.urlencode({'name': name})
-    versions = {}
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=60) as reply:
-                versions = {v['branch']: f"{v['version']}-{v['release']}" for v in json.load(reply)['versions']}
-            break
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                break
-        except Exception:
-            pass
-        time.sleep(2 * (attempt + 1))
+    try:  # retries are in altrepo_sync; None (404) or an error leaves no versions
+        versions = _versions_of(rdb('get', '/site/source_package_versions', {'name': name}))
+    except Exception:
+        versions = {}
     CACHE[key] = (time.time(), versions)
     return versions
+
+
+def rdb_versions_many(names):
+    """{name: {branch: version-release}} for all names, requested concurrently."""
+    stale = [n for n in dict.fromkeys(names) if not (('rdb', n) in CACHE and time.time() - CACHE[('rdb', n)][0] < 600)]
+    answers = rdb_many('get', stale, args=lambda n: (('/site/source_package_versions', {'name': n}), {}))
+    for name, data in answers.items():
+        CACHE[('rdb', name)] = (time.time(), {} if isinstance(data, BaseException) else _versions_of(data))
+    return {n: CACHE[('rdb', n)][1] for n in names}
 
 
 def changelog(spec_text):
@@ -174,8 +176,7 @@ def rows(directory, gita_rows, committed_tasks, branches=BRANCHES):
             if member not in names:
                 names.append(member)
     names = [n for n in names if n not in set(watch.get('excluded', []))]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        versions = dict(zip(names, pool.map(rdb_versions, names)))
+    versions = rdb_versions_many(names)
     result = []
     for name in names:
         card = next((c for c in reversed(cards) if any(l.split()[0] == name for l in c.get('packages', []))), {})
@@ -278,11 +279,10 @@ def rpm_query(path, fmt=None, *options):
 def sisyphus_build_task(name, evr):
     """girar task that built NAME-EVR in Sisyphus (RDB), or None."""
     try:
-        data = json.loads(http_get('https://rdb.altlinux.org/api/site/source_package_versions?'
-                                   + urllib.parse.urlencode({'name': name})))
+        data = rdb('get', '/site/source_package_versions', {'name': name})
         pkghash = next(v['pkghash'] for v in data['versions']
                        if v['branch'] == 'sisyphus' and f"{v['version']}-{v['release']}" == evr)
-        info = json.loads(http_get(f'https://rdb.altlinux.org/api/site/package_info/{pkghash}?branch=sisyphus'))
+        info = rdb('get', f'/site/package_info/{pkghash}', {'branch': 'sisyphus'})
         return info.get('task')
     except Exception:
         return None
@@ -570,8 +570,8 @@ def sisyphus_providers(items, out, log):
             source = None
             if package:
                 try:
-                    source = json.loads(http_get('https://rdb.altlinux.org/api/site/find_source_package?' + urllib.parse.urlencode(
-                        {'branch': 'sisyphus', 'name': package})))['source_package']
+                    source = rdb('get', '/site/find_source_package',
+                                 {'branch': 'sisyphus', 'name': package})['source_package']
                 except Exception:
                     pass
             item['sisyphus'] = {'package': package, 'version': version, 'source': source,

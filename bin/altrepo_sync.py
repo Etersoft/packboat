@@ -3,18 +3,24 @@
     from altrepo_sync import rdb, taskoteka
     rdb('site.source_package_versions', 'perl-Coro')      # -> dict (pydantic model dumped by alias)
     rdb('bug.bugzilla_by_maintainer', 'lav')               # None when the API answers 404
-    rdb('get', '/site/watch_by_maintainer', {...})         # raw route (JSON as returned)
+    rdb('get', '/site/watch_by_maintainer', {...})         # raw route (JSON as returned; list values = repeated parameters)
+    rdb_many('site.source_package_versions', names)        # {name: result or Exception}, concurrent
     taskoteka('tasks', user='lav')                         # girar tasks (git.altlinux.org/tasks/api)
 
 altrepo is asynchronous (aiohttp). One event loop runs in a daemon thread with one client session
 per process, so synchronous calls reuse connections (also from several threads of the board).
 Requests are written to the netlog (scripts/netlog.py) through an aiohttp trace hook.
+RDB requests share one semaphore (ALTREPO_CONCURRENCY, default 4), are spaced ALTREPO_INTERVAL s apart
+(default 0.15: RDB answers 429 above ~8 requests/s after a short burst) and are retried on 429 (waits
+15/30/45 s), 5xx, network errors and timeouts; 404 gives None.
 """
 
 import asyncio
 import atexit
+import os
 import threading
 import time
+from urllib.parse import urlencode
 
 import aiohttp
 from altrepo import ALTRepo
@@ -23,6 +29,11 @@ from altrepo.api import errors
 import netlog
 
 NotFound = errors.DataNotFoundError
+ATTEMPTS = 4
+CONCURRENCY = int(os.environ.get('ALTREPO_CONCURRENCY') or 4)
+INTERVAL = float(os.environ.get('ALTREPO_INTERVAL') or 0.15)  # s between RDB requests (it answers 429 above ~8/s)
+_semaphore = None
+_next = 0.0
 _lock = threading.Lock()
 _loop = None
 _repo = None
@@ -54,6 +65,8 @@ def _client():
             threading.Thread(target=_loop.run_forever, name='altrepo', daemon=True).start()
 
             async def init():
+                global _semaphore
+                _semaphore = asyncio.Semaphore(CONCURRENCY)
                 repo = ALTRepo()
                 await repo.init(aiohttp.ClientSession(trace_configs=[_trace()]))
                 return repo
@@ -78,18 +91,61 @@ def dump(value):
     return value
 
 
-def _run(target, method, args, kwargs, timeout):
-    async def call():
-        if method == 'get':
-            return await target._client.get(*args, **kwargs)
+def _delay(error, attempt):
+    """Seconds to wait before the next attempt, None when the error is final."""
+    if isinstance(error, errors.TooManyRequests):
+        return 15 * (attempt + 1)
+    if isinstance(error, errors.UnexpectedResponseError):
+        return 2 * (attempt + 1) if error.status_code >= 500 else None
+    if isinstance(error, (aiohttp.ClientError, asyncio.TimeoutError)):
+        return 2 * (attempt + 1)
+    return None
+
+
+async def _pace(delay=0.0):
+    """Global spacing of RDB requests; a positive delay (after 429) pauses all of them."""
+    global _next
+    now = asyncio.get_running_loop().time()
+    if delay:
+        _next = max(_next, now + delay)
+        return
+    slot = max(now, _next)
+    _next = slot + INTERVAL
+    if slot > now:
+        await asyncio.sleep(slot - now)
+
+
+async def _call(target, method, args, kwargs, timeout, semaphore):
+    """One request with retries; the semaphore is held only while the request is in flight."""
+    async def once():
+        if method == 'get':  # list values as repeated parameters (state=A&state=B), not comma-joined
+            path, params = args[0], (args[1] if len(args) > 1 else kwargs.get('params'))
+            query = urlencode(params, doseq=True) if params else ''
+            return await target._client.get(path + ('?' + query if query else ''))
         function = target
         for part in method.split('.'):
             function = getattr(function, part)
         return dump(await function(*args, **kwargs))
-    try:
-        return asyncio.run_coroutine_threadsafe(asyncio.wait_for(call(), timeout), _loop).result()
-    except NotFound:
-        return None
+    for attempt in range(ATTEMPTS):
+        try:
+            if semaphore is None:
+                return await asyncio.wait_for(once(), timeout)
+            async with semaphore:
+                await _pace()
+                return await asyncio.wait_for(once(), timeout)
+        except NotFound:
+            return None
+        except Exception as error:
+            delay = _delay(error, attempt)
+            if delay is None or attempt == ATTEMPTS - 1:
+                raise
+            if isinstance(error, errors.TooManyRequests) and semaphore is not None:
+                await _pace(delay)
+            await asyncio.sleep(delay)
+
+
+def _run(target, method, args, kwargs, timeout, semaphore=None):
+    return asyncio.run_coroutine_threadsafe(_call(target, method, args, kwargs, timeout, semaphore), _loop).result()
 
 
 def run(function, timeout=120):
@@ -100,9 +156,32 @@ def run(function, timeout=120):
 
 def rdb(method, *args, timeout=120, **kwargs):
     """Call an ALTRepo API method ('group.method' of altrepo.api, or 'get' with a route)."""
-    return _run(_client().api, method, args, kwargs, timeout)
+    _client()
+    return _run(_repo.api, method, args, kwargs, timeout, _semaphore)
+
+
+def rdb_many(method, items, *, args=lambda item: ((item,), {}), concurrency=None, timeout=120):
+    """Call an RDB method for every item concurrently (bounded by the shared semaphore and, if
+    given, by CONCURRENCY more) -> {item: result, None for 404, or the Exception after retries}.
+    args(item) -> (args, kwargs)."""
+    items = list(items)
+    repo = _client()
+
+    async def gather():
+        limit = asyncio.Semaphore(concurrency) if concurrency else None
+
+        async def one(item):
+            a, kw = args(item)
+            if limit is None:
+                return await _call(repo.api, method, a, kw, timeout, _semaphore)
+            async with limit:
+                return await _call(repo.api, method, a, kw, timeout, _semaphore)
+        results = await asyncio.gather(*(one(item) for item in items), return_exceptions=True)
+        return dict(zip(items, results))
+    return asyncio.run_coroutine_threadsafe(gather(), _loop).result()
 
 
 def taskoteka(method, *args, timeout=60, **kwargs):
     """Call a taskoteka method ('tasks', 'owners', 'health'; 'get' with a route)."""
-    return _run(_client().taskoteka, method, args, kwargs, timeout)
+    _client()
+    return _run(_repo.taskoteka, method, args, kwargs, timeout)

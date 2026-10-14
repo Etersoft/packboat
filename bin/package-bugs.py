@@ -21,8 +21,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlencode
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+from altrepo_sync import rdb  # noqa: E402
+
+netlog.enable()  # log external requests (altrepo, eget, ssh) with the caller
 RDB = 'https://rdb.altlinux.org/api/'
 BUGZILLA = 'https://bugzilla.altlinux.org/'
 
@@ -37,8 +41,11 @@ def fetch(url):
 
 
 def open_bugs(name):
-    data = fetch(RDB + 'bug/bugzilla_by_package?' + urlencode(
-        {'package_name': name, 'package_type': 'source', 'status': 'open'}))  # all products: Sisyphus and branches
+    try:  # None: RDB answers 404 when a package has no bugs
+        data = rdb('get', '/bug/bugzilla_by_package',  # all products: Sisyphus and branches
+                   {'package_name': name, 'package_type': 'source', 'status': 'open'})
+    except Exception as error:
+        raise RuntimeError(f'{RDB}bug/bugzilla_by_package {name}: {error!r}')
     return (data or {}).get('bugs') or []
 
 

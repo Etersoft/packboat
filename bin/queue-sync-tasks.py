@@ -20,14 +20,11 @@ import json
 import re
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+from altrepo_sync import rdb_many, taskoteka  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,26 +39,24 @@ def queue_module():
 
 
 def sisyphus_version(name):
-    url = 'https://rdb.altlinux.org/api/site/source_package_versions?' + urllib.parse.urlencode({'name': name})
-    for attempt in range(3):  # RDB drops part of a burst of parallel requests
-        try:
-            with urllib.request.urlopen(url, timeout=60) as f:
-                versions = json.load(f).get('versions', [])
-            return next((v['version'] for v in versions if v.get('branch') == 'sisyphus'), None)
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-        except Exception:
-            pass
-        time.sleep(2 * (attempt + 1))
-    return None
+    """Sisyphus version of NAME in RDB (None: unknown, 404 or RDB unavailable)."""
+    return _sisyphus(rdb_many('get', [name], args=_versions_args).get(name))
+
+
+def _versions_args(name):
+    return ('/site/source_package_versions', {'name': name}), {}
+
+
+def _sisyphus(data):
+    if not data or isinstance(data, BaseException):
+        return None
+    return next((v['version'] for v in data.get('versions', []) if v.get('branch') == 'sisyphus'), None)
 
 
 def task_state(task):
     """girar task state from the tasks API (DONE before RDB shows the version)."""
     try:
-        with urllib.request.urlopen(f'https://git.altlinux.org/tasks/api/tasks/{task}', timeout=30) as f:
-            return json.load(f).get('state')
+        return (taskoteka('tasks', task_id=int(task)) or {}).get('state')
     except Exception:
         return None
 
@@ -102,9 +97,8 @@ def sync(directory, dry_run=False):
     carded = {name for name, _, _ in cards(board)}
     candidates = [p for p in inventory.values() if p.get('status') not in FINAL and p.get('target_version')
                   and p['name'] not in carded]
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        versions = dict(zip([p['name'] for p in candidates], pool.map(lambda p: sisyphus_version(p['name']), candidates)))
+    answers = rdb_many('get', [p['name'] for p in candidates], args=_versions_args)
+    versions = {name: _sisyphus(data) for name, data in answers.items()}
     for package in candidates:
         current = versions.get(package['name'])
         if current and queue.compare_versions(current, package['target_version']) in (0, 1):

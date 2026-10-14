@@ -57,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 from girar_tasks import full_tasks, task_rows  # noqa: E402
-from altrepo_sync import taskoteka  # noqa: E402
+from altrepo_sync import rdb, taskoteka  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 CACHE_SECONDS = 20
@@ -254,16 +254,15 @@ class Board:
             self.my_bugs_pending = True
             def fetch():
                 try:
-                    url = ('https://rdb.altlinux.org/api/bug/bugzilla_by_maintainer?'
-                           + urllib.parse.urlencode({'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}))
-                    text = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, text=True, timeout=180).stdout
+                    data = rdb('get', '/bug/bugzilla_by_maintainer',
+                               {'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}, timeout=180) or {}
                     bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
                                                       'last_changed', 'assignee', 'reporter', 'product')}
-                            for bug in json.loads(text).get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
+                            for bug in data.get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
                     bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(json.dumps({'maintainer': MAINTAINER_NICK, 'bugs': bugs}, ensure_ascii=False))
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                except Exception as error:
                     print(f'my bugs: {error}', flush=True)
                 finally:
                     self.my_bugs_pending = False

@@ -19,29 +19,22 @@ import subprocess
 import json
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+from altrepo_sync import rdb  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
-API = 'https://rdb.altlinux.org/api/dependencies/what_depends_src'
+API = '/dependencies/what_depends_src'
 MAX_AGE_HOURS = 12
 
 
 def query(name, dp_type, branch='sisyphus'):
-    url = API + '?' + urllib.parse.urlencode({'name': name, 'branch': branch, 'dp_type': dp_type})
-    try:
-        with urllib.request.urlopen(url, timeout=300) as f:
-            data = json.load(f)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:  # RDB answers 404 when nothing depends on the package (or it is new)
-            return []
-        raise
+    data = rdb('get', API, {'name': name, 'branch': branch, 'dp_type': dp_type}, timeout=300)
+    if data is None:  # RDB answers 404 when nothing depends on the package (or it is new)
+        return []
     if 'dependencies' not in data:
         raise ValueError(f'{name}: {data.get("message", "unexpected RDB answer")}')
     return sorted({d['name'] for d in data['dependencies']} - {name})
