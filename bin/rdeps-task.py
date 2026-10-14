@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+"""Test rebuild of reverse dependencies in girar: a copy of a task plus `rebuild` of every consumer.
+
+  rdeps-task.py create MAIN [--runtime-only|--build-only] [--dry-run] [--force] [--queue UPDATE_QUEUE]
+      new Sisyphus task: the gear subtasks of MAIN (same repos and tags) + `rebuild NAME` for each
+      package that depends on MAIN's packages (scripts/package-rdeps.py: BuildRequires and Requires;
+      @norebuild ACL users skipped), started test-only with the message "test rebuild".
+      More than RDEPS_TASK_MAX consumers (settings, default 100; perl-podlators has ~1000) is refused
+      with exit code 5 unless --force: that is a decision for the user, not a button press.
+      src.rpm subtasks of MAIN are re-sent from the local package dir (DIRS_SEARCH / PACKAGE_ROOT) with
+      `rpmbs -B -a TASK -S` when its HEAD is the same version-release; otherwise listed as skipped.
+  rdeps-task.py status [MAIN...]   state of the test tasks and the consumers that failed to build
+  rdeps-task.py cleanup            `gita rm` the test task once MAIN is DONE (or gone)
+Records: UPDATE_QUEUE/evidence/rdeps-tasks.json {MAIN: {task, packages, rebuilds, skipped, state,
+failed, created, removed}}; the review board shows them on the card of MAIN.
+"""
+
+import argparse
+import importlib.util
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import settings  # noqa: E402
+from jsonstore import locked  # noqa: E402
+from girar_tasks import task_info  # noqa: E402
+
+MESSAGE = 'test rebuild'
+
+
+def rdeps_module():
+    spec = importlib.util.spec_from_file_location('package_rdeps', ROOT / 'scripts/package-rdeps.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def gita(*args):
+    result = subprocess.run(['gita', *args], capture_output=True, text=True, timeout=600)
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+def package_dir(name):
+    """Local checkout of NAME: DIRS_SEARCH scripts, else PACKAGE_ROOT/*/NAME."""
+    for script in settings.get_list('DIRS_SEARCH'):
+        result = subprocess.run([script, name], capture_output=True, text=True, cwd=Path(script).parent)
+        for line in result.stdout.split():
+            path = (Path(script).parent / line).resolve()
+            if path.name == name and (path / '.git').exists():
+                return path
+    root = settings.path('PACKAGE_ROOT')
+    found = sorted(root.glob(f'*/{name}')) if root else []
+    return found[0] if found else None
+
+
+def describe(path):
+    """VERSION-RELEASE of the package at PATH (gear --describe)."""
+    words = subprocess.run(['gear', '--describe'], cwd=path, capture_output=True, text=True).stdout.split()
+    return f'{words[1]}-{words[2]}' if len(words) >= 3 else ''
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def consumers(names, directory, kinds):
+    """Source packages depending on NAMES (without NAMES themselves and @norebuild users)."""
+    rdeps = rdeps_module()
+    found = set()
+    for name in names:
+        record = rdeps.cached(directory, name, acl=True) if 'acl' in rdeps.cached.__code__.co_varnames \
+            else rdeps.cached(directory, name)
+        for kind in kinds:
+            for entry in record.get(kind, []):
+                if '@norebuild' not in entry:
+                    found.add(re.sub(r'\[.*\]$', '', entry))
+    return sorted(found - set(names))
+
+
+def create(main, directory, kinds, dry_run, force=False):
+    info = task_info(main)
+    if not info:
+        sys.exit(f'task {main}: not found')
+    gear = [(i['pkgname'], i['tag']) for i in info.get('items', []) if i.get('type') == 'repo' and i.get('tag')]
+    srpms, skipped = [], []
+    for item in info.get('items', []):
+        if item.get('type') == 'repo':
+            continue
+        directory_ = package_dir(item.get('pkgname') or '')
+        evr = (item.get('srpm') or '').removesuffix('.src.rpm')
+        if directory_ and evr == f"{item.get('pkgname')}-{describe(directory_)}":
+            srpms.append((item['pkgname'], directory_))
+        else:
+            skipped.append(item.get('srpm') or item.get('pkgname'))
+    names = [i['pkgname'] for i in info.get('items', []) if i.get('pkgname')]
+    rebuilds = consumers(names, directory, kinds)
+    print(f'#{main}: copy {", ".join([f"{n}.git={t}" for n, t in gear] + [f"{n} (src.rpm from {d})" for n, d in srpms]) or "-"}'
+          + (f'; skipped (src.rpm): {", ".join(skipped)}' if skipped else '')
+          + f'\nrebuild ({len(rebuilds)}): {" ".join(rebuilds[:30]) or "-"}' + (' ...' if len(rebuilds) > 30 else ''))
+    if not rebuilds:
+        print('no consumers: nothing to test')
+        return 0
+    limit = int(settings.get('RDEPS_TASK_MAX') or 100)
+    if len(rebuilds) > limit and not force:
+        print(f'{len(rebuilds)} consumers > RDEPS_TASK_MAX={limit}: not created (--force, --build-only/--runtime-only '
+              'or a subset decided by the user)', file=sys.stderr)
+        return 5
+    if dry_run:
+        return 0
+    with locked(directory / 'evidence/rdeps-tasks.json', {}) as records:
+        old = records.get(str(main))
+        if old and not old.get('removed'):
+            sys.exit(f'test rebuild task #{old["task"]} for #{main} already exists')
+    code, output = gita('new', 'sisyphus')
+    match = re.search(r'#?(\d{5,})', output)
+    if code or not match:
+        sys.exit(f'gita new failed: {output[-500:]}')
+    task = int(match[1])
+    for name, tag in gear:
+        code, output = gita('add', str(task), 'build', f'{name}.git={tag}')
+        if code:
+            sys.exit(f'#{task}: gita add {name}.git={tag} failed: {output[-300:]}')
+    for name, path in srpms:
+        result = subprocess.run(['rpmbs', '-B', '-a', str(task), '-S'], cwd=path, capture_output=True, text=True,
+                                timeout=1800)
+        if result.returncode:
+            sys.exit(f'#{task}: rpmbs -S for {name} failed: {(result.stdout + result.stderr)[-300:]}')
+    for name in rebuilds:
+        code, output = gita('add', str(task), 'rebuild', name)
+        if code:
+            print(f'#{task}: rebuild {name} not added: {output[-200:]}', file=sys.stderr)
+    code, output = gita('run', str(task), '-m', MESSAGE)
+    with locked(directory / 'evidence/rdeps-tasks.json', {}) as records:
+        records[str(main)] = {'task': task, 'packages': [f'{n}={t}' for n, t in gear] + [n for n, _ in srpms],
+                              'rebuilds': rebuilds,
+                              'skipped': skipped, 'created': now(), 'state': 'NEW' if code else 'AWAITING',
+                              'failed': [], 'run': output[-300:]}
+    print(f'test rebuild task #{task} for #{main}: {len(rebuilds)} rebuilds, run rc={code}')
+    return 0
+
+
+def status(directory, mains):
+    with locked(directory / 'evidence/rdeps-tasks.json', {}) as records:
+        for main, record in records.items():
+            if (mains and main not in mains) or record.get('removed'):
+                continue
+            info = task_info(record['task']) or {}
+            record['state'] = info.get('state') or record.get('state')
+            record['failed'] = sorted({i.get('pkgname') or '?' for i in info.get('items', [])
+                                       if any(v == 'failed' for v in (i.get('build') or {}).values())})
+            record['checked'] = now()
+            print(f"#{main}: test rebuild #{record['task']} {record['state']}"
+                  + (f", failed: {' '.join(record['failed'])}" if record['failed'] else ''))
+    return 0
+
+
+def cleanup(directory):
+    with locked(directory / 'evidence/rdeps-tasks.json', {}) as records:
+        for main, record in records.items():
+            if record.get('removed'):
+                continue
+            state = (task_info(int(main)) or {}).get('state')
+            if state not in (None, 'DONE'):
+                continue
+            test_state = (task_info(record['task']) or {}).get('state')
+            if test_state in ('DONE', 'COMMITTING'):
+                print(f"#{record['task']} is {test_state}: not removed", file=sys.stderr)
+                continue
+            code, output = gita('rm', str(record['task'])) if test_state else (0, 'already gone')
+            if code == 0:
+                record['removed'] = now()
+                print(f"#{main} {state or 'gone'}: test rebuild #{record['task']} removed")
+            else:
+                print(f"#{record['task']}: gita rm failed: {output[-200:]}", file=sys.stderr)
+            time.sleep(1)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('create')
+    p.add_argument('main', type=int)
+    kind = p.add_mutually_exclusive_group()
+    kind.add_argument('--build-only', action='store_true')
+    kind.add_argument('--runtime-only', action='store_true')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--force', action='store_true')
+    p.add_argument('--queue', type=Path)
+    p = sub.add_parser('status')
+    p.add_argument('mains', nargs='*')
+    p.add_argument('--queue', type=Path)
+    p = sub.add_parser('cleanup')
+    p.add_argument('--queue', type=Path)
+    args = parser.parse_args()
+    directory = args.queue or settings.require_queue()
+    if args.command == 'create':
+        kinds = ['build'] if args.build_only else ['runtime'] if args.runtime_only else ['build', 'runtime']
+        return create(args.main, directory, kinds, args.dry_run, args.force)
+    if args.command == 'status':
+        return status(directory, args.mains)
+    return cleanup(directory)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

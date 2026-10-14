@@ -451,6 +451,27 @@ class Board:
         self.subtasks_cache[task] = (time.time(), ids)
         return ids
 
+    RDEPS_TASK = ROOT / 'scripts/rdeps-task.py'
+
+    def rdeps_tasks(self):
+        try:
+            return json.loads((self.directory / 'evidence/rdeps-tasks.json').read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def rdeps_task_start(self, task, force, user):
+        """«Пересобрать зависимых»: a copy of TASK + rebuild of the consumers, test-only («test rebuild»)."""
+        old = self.rdeps_tasks().get(str(task))
+        if old and not old.get('removed'):
+            return 409, {'error': f"тестовая пересборка уже есть: #{old['task']}"}
+        command = [sys.executable, str(self.RDEPS_TASK), 'create', str(task), '--queue', str(self.directory)]
+        result = subprocess.run(command + (['--force'] if force else []), capture_output=True, text=True, timeout=3600)
+        output = (result.stdout + result.stderr).strip()
+        self.event('rdeps-task', task, rc=result.returncode, user=user, output=output[-1500:])
+        if result.returncode == 5:
+            return 409, {'error': output.splitlines()[-1], 'too_many': True}
+        return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output[-1500:]}
+
     def upstream_check(self):
         """Our upstream PRs on GitHub -> cards (found PR URL, open/merged/closed), every 10 min in the background."""
         if time.time() - getattr(self, 'upstream_at', 0) < 600:
@@ -461,6 +482,10 @@ class Board:
                 upstream_prs.reconcile(self.directory)
             except Exception as error:  # GitHub API down or rate limited: next round
                 print(f'upstream PRs: {error}', flush=True)
+            if self.rdeps_tasks():  # test rebuild tasks: refresh results, remove them once the main task is DONE
+                for action in ('status', 'cleanup'):
+                    subprocess.run([sys.executable, str(self.RDEPS_TASK), action, '--queue', str(self.directory)],
+                                   capture_output=True, timeout=1800)
         threading.Thread(target=run, daemon=True).start()
 
     def state(self, force=False):
@@ -521,6 +546,7 @@ class Board:
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
+            item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
             item['docker'] = self.docker_tests(item)
             item['bugs'] = self.bugs(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
@@ -1618,6 +1644,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 code, result = self.board.mentee_review_request(task, self.user)
             return self.send(code, result)
+        if self.path == '/api/rdeps-task':
+            try:
+                task = int(body.get('task'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'нужен номер задачи'})
+            return self.send(*self.board.rdeps_task_start(task, bool(body.get('force')), self.user))
         if self.path == '/api/upstream-pr':
             # card upstream fix: action "pr" (prepare and send the PR) or "link" (post the PR link to the bugs)
             try:
@@ -1887,6 +1919,15 @@ function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const 
   return x.result==='passed'?`<span class="ok">${m} ✓</span>`:x.result==='failed'?`<span class="bad">${m} ✗</span>`:`<span class="mute" title="${esc(x.details)}">${m} —</span>`};
  const failed=(r.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
  return `<div class="docker" title="${esc(r.details||'')}"><b>Docker-тест${Object.keys(d).length>1?' '+esc(n):''}:</b> ${esc(r.kind)} · ${run('clean')} · ${run('upgrade')} · ${esc((r.at||'').replace('T',' ').slice(0,16))}${r.version?' · '+esc(r.version):''}${r.stale?' <span class="bad">— другая версия</span>':''}${failed?`<div class="det">${esc(failed)}</div>`:''}</div>`}).join('')}
+// test rebuild of the consumers in girar: a copy of the task + rebuild subtasks, removed after the main task is DONE
+function rdepsTaskHtml(t){const x=t.rdeps_task,r=t.rdeps||{};const n=new Set(Object.values(r).flatMap(d=>[...(d.build||[]),...(d.runtime||[])])).size;
+ if(x&&!x.removed)return `<div class="rdeps"><b>Тестовая пересборка зависимых:</b> <a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a> <span class="st ${esc(x.state||'')}">${esc(x.state||'')}</span> · ${(x.rebuilds||[]).length} пакетов${(x.failed||[]).length?` · <span class="bad">не собрались: ${x.failed.map(esc).join(', ')}</span>`:x.state==='TESTED'?' · <span class="ok">все собрались</span>':''}${(x.skipped||[]).length?' · <span class="mute">не скопированы: '+x.skipped.map(esc).join(', ')+'</span>':''} <span class="mute">(удалится после коммита основной задачи)</span></div>`;
+ if(!n||!['TESTED','EPERM','FAILED'].includes((t.live||{}).state))return '';
+ return `<div class="rdeps"><button class="sm fix" onclick="rdepsTask(${t.task},${n},this)" title="Новая test-only задача: копия этой задачи + rebuild всех зависимых (BuildRequires и Requires), сообщение «test rebuild»; удаляется автоматически после коммита основной">Пересобрать зависимых · ${n}</button></div>`}
+async function rdepsTask(task,n,btn){if(!await askConfirm(`Тестовая пересборка ${n} зависимых пакетов для #${task}: новая test-only задача girar (копия + rebuild), удалится после коммита основной.`))return;
+ btn.disabled=true;btn.innerHTML='<span class="spin"></span>создаю задачу…';let r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})}),j=await r.json();
+ if(r.status===409&&j.too_many&&await askConfirm(j.error+'\nВсё равно пересобрать все?')){r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,force:true})});j=await r.json()}
+ toast(r.ok?'Тестовая пересборка создана':'Ошибка: '+(j.error||j.output||r.status),10000);load(true)}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
@@ -1942,7 +1983,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${rdepsHtml(t)}
+  ${rdepsHtml(t)}${rdepsTaskHtml(t)}
   ${dockerHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
