@@ -169,6 +169,14 @@ class Settings:
         queues = self.queues()
         return queues[-1] if queues else None
 
+    def require_queue(self):
+        """latest_queue(), or exit with a hint when STATE_DIR has no queue yet."""
+        queue = self.latest_queue()
+        if not queue:
+            sys.exit(f'no update queue in {self.queues_dir()}/updates-*: run scripts/doctor.py --init '
+                     'or pass the queue directory')
+        return queue
+
     def update_queue(self):
         return self.path('UPDATE_QUEUE', base=self.state_dir()) or self.latest_queue()
 
@@ -189,6 +197,7 @@ gitery_host, github_user, update_also_for = SETTINGS.gitery_host, SETTINGS.githu
 state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS.queues_dir, SETTINGS.history_dir,
                                                     SETTINGS.mentees_file)
 queues, latest_queue, update_queue = SETTINGS.queues, SETTINGS.latest_queue, SETTINGS.update_queue
+require_queue = SETTINGS.require_queue
 tmp_base, hasher_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir
 
 DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',

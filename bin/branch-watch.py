@@ -43,6 +43,7 @@ from girar_tasks import task_rows  # noqa: E402
 from altrepo_sync import rdb, rdb_many  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+import settings  # noqa: E402
 # security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
 BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
@@ -57,8 +58,8 @@ def queue_module():
 
 
 def config(key, default=''):
-    match = re.search(rf'^{key}:\s*(.+)$', (ROOT / 'config.md').read_text(), re.M)
-    return match[1].strip() if match else default
+    """A setting of config.md / config.local.md (scripts/settings.py)."""
+    return settings.get(key) or default
 
 
 def groups():
@@ -122,7 +123,10 @@ def package_dir(name, cards):
         for directory in card.get('dirs', []):
             if Path(directory).name == name:
                 return Path(directory)
-    cache = Path(config('PACKAGE_ROOT', '/srv/lav/Projects/git-alt')) / 'dirs.cache'
+    root = settings.path('PACKAGE_ROOT')
+    if not root:
+        return None
+    cache = root / 'dirs.cache'
     try:
         for line in cache.read_text().splitlines():
             if line.endswith(f'/{name}/.git'):
@@ -136,8 +140,8 @@ def spec_text(name, directory):
     if directory and directory.is_dir():
         for spec in list(directory.glob('*.spec')) + list(directory.glob('.gear/*.spec')):
             return spec.read_text(errors='replace')
-    specs = Path(config('SPECS_DIR', '/srv/lav/Projects/git-distros/beeheave/specs'))
-    for spec in specs.glob(f'*/{name}.spec'):
+    specs = settings.path('SPECS_DIR')
+    for spec in specs.glob(f'*/{name}.spec') if specs else ():
         return spec.read_text(errors='replace')
     return ''
 
@@ -221,7 +225,7 @@ def run(command, log, stdin=None):
 
 
 def tag_exists(name, evr):
-    result = subprocess.run(['git', 'ls-remote', f'gitery:/people/{config("GITERY_USER", "lav")}/packages/{name}.git',
+    result = subprocess.run(['git', 'ls-remote', f'{settings.gitery_host()}:/people/{settings.gitery_user()}/packages/{name}.git',
                              f'refs/tags/{evr}'], capture_output=True, text=True, timeout=60)
     return bool(result.stdout.strip())
 
@@ -671,7 +675,7 @@ def main():
     directory = None
     if words and Path(words[-1]).is_dir():
         directory = Path(words.pop())
-    directory = directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = directory or settings.require_queue()
     gita_rows = task_rows()
     committed = {r['task'] for r in gita_rows if '[test-only]' not in r['subtasks']}
     board, _ = tracked(directory)

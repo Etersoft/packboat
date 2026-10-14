@@ -24,10 +24,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import settings  # noqa: E402
 
 
 def board_path(directory):
-    directory = directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = directory or settings.require_queue()
     return Path(directory) / 'review-board.json'
 
 

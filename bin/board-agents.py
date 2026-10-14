@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import settings  # noqa: E402
 
 
 def main():
@@ -38,7 +40,7 @@ def main():
     for command in (start, note, done, show):
         command.add_argument('directory', nargs='?')
     args = parser.parse_args()
-    directory = Path(args.directory) if args.directory else sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = Path(args.directory) if args.directory else settings.require_queue()
     path = directory / 'agents.json'
     try:
         agents = json.loads(path.read_text())

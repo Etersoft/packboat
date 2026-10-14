@@ -28,10 +28,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+import settings  # noqa: E402
 from altrepo_sync import dump, run, taskoteka  # noqa: E402
 
 TASKS_URL = 'https://git.altlinux.org/tasks'
-USER = 'lav'
+USER = settings.gitery_user()  # girar login: GITERY_USER, else the MAINTAINER nick
 FULL_TTL = 120  # s: a full record is reused while state/try/iter are the same (approvals may lag that long)
 _full = {}      # id -> (state, try, iter, time, record)
 _denials = {}   # (id, try, iter) -> unmet approvals of that run (the log does not change)

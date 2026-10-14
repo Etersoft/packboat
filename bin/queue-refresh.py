@@ -26,6 +26,7 @@ import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
+import settings  # noqa: E402
 REFRESH_HOUR = 7
 RETRY_SECONDS = 3600
 
@@ -84,7 +85,7 @@ def main():
     parser.add_argument('--force', action='store_true', help='refresh now')
     parser.add_argument('--status', action='store_true', help='print the refresh state')
     args = parser.parse_args()
-    directory = args.directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = args.directory or settings.require_queue()
     state = load_state(directory)
     if args.status:
         print(json.dumps(state, indent=2, ensure_ascii=False))

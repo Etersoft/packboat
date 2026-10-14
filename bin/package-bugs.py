@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
+import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 from lavtomate_api import bug_comments  # noqa: E402
 
@@ -79,7 +80,7 @@ def save(queue, name, text, bugs):
     path = queue / 'evidence/bugs' / f'{name}.md'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    history = Path(__file__).resolve().parent.parent / 'history' / f'{name}.md'
+    history = settings.history_dir() / f'{name}.md'
     marker = str(path)
     if bugs and (not history.exists() or marker not in history.read_text()):
         history.parent.mkdir(parents=True, exist_ok=True)

@@ -28,6 +28,7 @@ from altrepo_sync import rdb_many, taskoteka  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
+import settings  # noqa: E402
 FINAL = {'done', 'up-to-date', 'ignored'}
 
 
@@ -134,7 +135,7 @@ def main():
     parser.add_argument('directory', nargs='?', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
-    directory = args.directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
+    directory = args.directory or settings.require_queue()
     for line in sync(directory, args.dry_run):
         print(line)
     return 0
