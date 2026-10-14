@@ -10,6 +10,8 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
       review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
       status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
+  board-record.py order ID --status requested|working|sent|done|needs-user|rejected [--task N] [--note TEXT]
+      STATE_DIR/manifests/orders.json: progress of build order ID (Заказы page, «В сборку» in the queue)
   board-record.py mentee-review TASK --try N --verdict V --summary TEXT
       evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
   board-record.py ftbfs-answer ID TEXT
@@ -65,6 +67,11 @@ def main():
     p.add_argument('--status', default='proposed')
     p.add_argument('--pr')
     p.add_argument('--note')
+    p = sub.add_parser('order')
+    p.add_argument('id', type=int)
+    p.add_argument('--status', required=True, choices=('requested', 'working', 'sent', 'done', 'needs-user', 'rejected'))
+    p.add_argument('--task')
+    p.add_argument('--note')
     p = sub.add_parser('mentee-review')
     p.add_argument('task', type=int)
     p.add_argument('--try', dest='try_', type=int, required=True)
@@ -119,6 +126,16 @@ def main():
                 upstream_prs.note_history(upstream_prs.card_names(card), f"- upstream PR «{fix['title']}»: {args.pr}")
             if args.note:
                 fix['note'] = text(args.note)
+    elif args.command == 'order':
+        with locked(settings.orders_file(), []) as orders:
+            order = next((o for o in orders if o['id'] == args.id), None)
+            if order is None:
+                sys.exit(f'no order {args.id}')
+            order.update(status=args.status, updated=now())
+            if args.task:
+                order['task'] = args.task
+            if args.note:
+                order['note'] = text(args.note)
     elif args.command == 'mentee-review':
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
             data.clear()

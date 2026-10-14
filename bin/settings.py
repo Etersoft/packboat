@@ -162,6 +162,9 @@ class Settings:
     def mentees_file(self):
         return self.queues_dir() / 'mentees.json'
 
+    def orders_file(self):
+        return self.queues_dir() / 'orders.json'
+
     def queues(self):
         return sorted(p for p in self.queues_dir().glob('updates-*') if p.is_dir())
 
@@ -196,12 +199,13 @@ maintainer, nick, gitery_user, girar_host = SETTINGS.maintainer, SETTINGS.nick, 
 gitery_host, github_user, update_also_for = SETTINGS.gitery_host, SETTINGS.github_user, SETTINGS.update_also_for
 state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS.queues_dir, SETTINGS.history_dir,
                                                     SETTINGS.mentees_file)
+orders_file = SETTINGS.orders_file
 queues, latest_queue, update_queue = SETTINGS.queues, SETTINGS.latest_queue, SETTINGS.update_queue
 require_queue = SETTINGS.require_queue
 tmp_base, hasher_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir
 
 DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
-           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'latest_queue', 'update_queue', 'hasher_dir')
+           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'latest_queue', 'update_queue', 'hasher_dir')
 
 
 def show(value):

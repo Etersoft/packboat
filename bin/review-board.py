@@ -1250,6 +1250,32 @@ class Board:
         self.mentee_cache = None
         return self.event('mentee-update', None, package=name, user=user)
 
+    # build orders: «package + comment» from the Заказы page, the queue («В сборку») or POST /api/orders
+    ORDERS = settings.orders_file()
+    ORDER_OPEN = ('requested', 'working')
+
+    def orders(self):
+        try:
+            return json.loads(self.ORDERS.read_text())
+        except (OSError, ValueError):
+            return []
+
+    def add_order(self, name, text, user, source):
+        """A new build order: stored, written to the package history and sent to the main session as build-order."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        with locked(self.ORDERS, []) as orders:
+            if any(o['package'] == name and o['status'] in self.ORDER_OPEN for o in orders):
+                return 409, {'error': f'заказ на {name} уже есть и ещё не выполнен'}
+            order = {'id': max((o['id'] for o in orders), default=0) + 1, 'package': name, 'text': text,
+                     'status': 'requested', 'source': source, 'user': user, 'at': stamp}
+            orders.append(order)
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Заказ на сборку #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
+                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
+        self.event('build-order', None, id=order['id'], package=name, text=text, source=source, user=user)
+        return 200, order
+
     def mentee_card(self, task):
         return next((card for card in self.mentee_tasks()['tasks'] if card['task'] == task), None)
 
@@ -1466,6 +1492,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, MENTEE_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/mentees'):
             self.send(200, self.board.mentee_tasks(force='force=1' in self.path))
+        elif self.path == '/orders':
+            self.send(200, ORDERS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/api/orders':
+            self.send(200, {'orders': self.board.orders()})
         elif self.path == '/prs':
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
@@ -1541,6 +1571,13 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[a-z0-9_.-]+', nick) or action not in ('add', 'remove'):
                 return self.send(400, {'error': 'нужен ник и действие'})
             return self.send(200, {'mentees': self.board.set_mentee(nick, action)})
+        if self.path == '/api/orders':
+            name, text = str(body.get('package', '')).strip(), str(body.get('text', '')).strip()
+            source = str(body.get('source', 'api'))
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужно название пакета (буквы, цифры, . + - _)'})
+            return self.send(*self.board.add_order(name, text[:4000], self.user,
+                                                   source if source in ('form', 'queue', 'api') else 'api'))
         if self.path == '/api/mentee-update':
             name = str(body.get('package', ''))
             if not re.fullmatch(r'[\w.+-]+', name):
@@ -1947,10 +1984,14 @@ function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
- $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}</div>`).join('')}</div></div>`).join('')}
+ $('#qlist').innerHTML=(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}${QORD.has(i.status)?` <button class="sm fix" onclick="orderPkg('${esc(i.name)}',this)" title="Заказ на сборку: агент обновит пакет обычным путём (сборка, тесты, ревью, отправка); статус — на вкладке «Заказы»">В сборку</button>`:''}</div>`).join('')}</div></div>`).join('')}
 const QRW=new Set(['pending','held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
+const QORD=new Set(['ready','held','blocked','needs-disambiguation','current-version-unavailable','needs-approval']);
+async function orderPkg(n,btn){const text=await askPrompt('Заказ на сборку '+n+'\nКомментарий агенту (необязательно; Отмена — не заказывать):','');if(text===null)return;
+ btn.disabled=true;const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source:'queue'})});const j=await r.json();
+ toast(r.ok?'Заказ #'+j.id+' на '+n+' передан агенту':'Ошибка: '+(j.error||r.status));if(!r.ok)btn.disabled=false}
 async function refreshManifest(btn){if(!await askConfirm('Обновить манифест очереди сейчас (watch из RDB, версии, задачи)? Это займёт несколько минут.'))return;btn.disabled=true;
  const r=await fetch('/api/queue-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(r.ok?'Обновление манифеста запущено':'Ошибка');setTimeout(loadQueue,3000)}
 async function ignorePkg(n){const text=await askPrompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
@@ -2256,11 +2297,52 @@ load();setInterval(load,600000);
 </script></body></html>"""
 
 
+ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Заказы</title>') + r"""
+.ord td{vertical-align:top;font-size:14px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
+.orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
+.orderform input,.orderform textarea{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.orderform textarea{min-height:70px}.orderform .actions{display:flex;gap:10px;align-items:center}
+.st-requested{color:var(--warn)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
+dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
+</style></head><body><main>
+@@NAV /orders Перечитать список заказов@@
+<header><h1>Заказы на сборку<span id="n"></span></h1></header>
+<form class="orderform" id="of" onsubmit="sendOrder(event)"><label for="opkg"><b>Пакет</b> <span class="mute">— имя пакета ALT или нового пакета</span></label>
+<input id="opkg" required pattern="[A-Za-z0-9_.+\-]+" placeholder="например, python3-module-sly или authentik" autocomplete="off">
+<label for="otext"><b>Комментарий</b> <span class="mute">— что сделать: версия, ссылка на апстрим, баг, особенности</span></label>
+<textarea id="otext" placeholder="Например: «собрать новый пакет из https://github.com/…», «обновить до 2.0, нужен для …» (Ctrl+Enter — отправить)"></textarea>
+<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}.</span><span class="spacer"></span><button class="primary" id="osend">Заказать</button></div></form>
+<table class="ord"><thead><tr><th>#</th><th>Пакет</th><th>Комментарий</th><th>Состояние</th><th>Кто, когда</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+</main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+const OST={requested:'принят',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён'};let DATA={orders:[]};
+function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
+ $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
+  <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${x.task?` <a href="${TASKURL}${esc(x.task)}/" target="_blank">#${esc(x.task)}</a>`:''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
+  <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
+  :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
+async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!package_)return;
+ const b=$('#osend');b.disabled=true;b.innerHTML='<span class="spin"></span>отправляю…';
+ try{const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:package_,text,source:'form'})});const j=await r.json();
+  if(r.ok){$('#opkg').value='';$('#otext').value='';toast('Заказ #'+j.id+' на '+package_+' передан агенту');load()}else toast('Ошибка: '+(j.error||r.status))}
+ catch(x){toast('Ошибка сети: '+x)}finally{b.disabled=false;b.textContent='Заказать'}}
+$('#otext').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#of').requestSubmit()}});
+async function load(){const r=await fetch('/api/orders');DATA=await r.json();render()}
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,30000);
+</script></body></html>"""
+
+
 NAV_TABS = [('/', 'Проверка', 'Задачи на проверку и согласование, очередь обновлений, мои баги'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
-            ('/prs', 'PR', 'Наши pull request-ы в апстрим')]
+            ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
+            ('/orders', 'Заказы', 'Заказы на сборку пакетов: форма и статусы')]
 
 
 def topbar(active, refresh_title):
@@ -2276,7 +2358,7 @@ def topbar(active, refresh_title):
             '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>')
 
 
-for _name in ('PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE'):
+for _name in ('PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
