@@ -497,16 +497,23 @@ class Board:
             item['docker'] = self.docker_tests(item)
             item['bugs'] = self.bugs(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
-        # own Sisyphus test-only tasks of this round without a card: shown anyway, nothing gets lost
+        # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
+        # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
         carded = ({int(item['task']) for item in self.review()} | set(groups) | set(member_of)
                   | {int(t) for t in self.review('hidden')})  # hidden: held by the user, stay in gita ls only
         first = min(carded) if carded else 0
         for row in rows:
-            if (row['task'] >= first and row['task'] not in carded and row['branch'] == 'sisyphus'
-                    and '[test-only]' in row['subtasks'] and row['state'] in ('TESTED', 'FAILED', 'AWAITING', 'BUILDING', 'PENDING')):
+            test_only = '[test-only]' in row['subtasks']
+            if row['branch'] == 'sisyphus':
+                wanted = test_only and row['state'] in ('TESTED', 'FAILED', 'AWAITING', 'BUILDING', 'PENDING')
+            else:
+                wanted = row['state'] == 'FAILED' or (test_only and row['state'] == 'TESTED')
+            if row['task'] >= first and row['task'] not in carded and wanted:
                 names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks'])
                 review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
-                               'comment': 'Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.',
+                               'comment': ('Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.'
+                                           if row['branch'] == 'sisyphus' else
+                                           f"Задача в {row['branch']} требует внимания ({row['state']}): смотрите логи."),
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
