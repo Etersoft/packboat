@@ -4,7 +4,8 @@
 Bugzilla is reached through lavtomate: bugzilla.altlinux.org answers scripts with a JS
 "Security check" page (Cap proof of work), lavtomate talks to it with its own credentials.
 
-  lavtomate_api.py login [--ttl 30d]   get an API key with the Kerberos ticket (kinit first):
+  lavtomate_api.py login [--ttl 30d]   get an API key with the Kerberos ticket (done by itself on
+                                       any call when the key is missing/expired/rejected):
                                        POST /api/auth/api-keys (Negotiate), stored 0600 in KEY_FILE
   lavtomate_api.py status              key prefix and expiry (no request)
   lavtomate_api.py logout              delete the key on the server and locally
@@ -19,7 +20,8 @@ From Python:
 Writes (comments, status) are NOT done by scripts: with an API key lavtomate requires the
 user's confirmation for them, the agents post through MCP after the user's request.
 The key is created without a scope (lavtomate scopes list exact paths, unusable per bug id);
-a machine key can only read without confirmation. Expired or revoked key -> LoginRequired.
+a machine key can only read without confirmation. Expired or revoked key is renewed by
+itself while there is a Kerberos ticket; without a ticket -> LoginRequired (exit code 3).
 """
 
 import argparse
@@ -44,8 +46,8 @@ BUGZILLA = 'altlinux'  # lavtomate Bugzilla instance of bugzilla.altlinux.org
 
 class LoginRequired(RuntimeError):
     def __init__(self, reason):
-        super().__init__(f'{reason}: run `kinit` and `scripts/lavtomate_api.py login` '
-                         '(the key is issued for a Kerberos ticket)')
+        super().__init__(f'{reason}, and no Kerberos ticket to get a new one: kinit '
+                         '(then any call logs in by itself)')
 
 
 def read_key():
@@ -59,7 +61,18 @@ def read_key():
 
 
 def get(path, params=None, timeout=60):
-    """GET BASE+path with the API key; JSON answer."""
+    """GET BASE+path with the API key; JSON answer. A missing, expired or rejected key is
+    replaced by itself (login with the Kerberos ticket) once; without a ticket -> LoginRequired."""
+    try:
+        return _get(path, params, timeout)
+    except LoginRequired:
+        if subprocess.run(['klist', '-s']).returncode:
+            raise
+        login('30d')
+        return _get(path, params, timeout)
+
+
+def _get(path, params, timeout):
     key = read_key()['api_key']
     url = BASE + path + ('?' + urllib.parse.urlencode(params) if params else '')
     request = urllib.request.Request(url, headers={'X-API-Key': key, 'Accept': 'application/json'})
