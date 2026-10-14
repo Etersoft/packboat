@@ -11,7 +11,7 @@ the table in docs/package-groups.md ("Порядок в задаче"): a group 
 task in that order. For every package: our version (newest card or Sisyphus),
 Sisyphus/p11/c10f2 versions (RDB), changelog entries the branch lacks (from the
 package checkout, else the Sisyphus spec in SPECS_DIR), security marks
-(CVE/GHSA/security) and open tasks of the package in the branches (gita ls).
+(CVE/GHSA/security) and open tasks of the package in the branches (taskoteka).
 
 send: gita new BRANCH; gita add NEW build NAME.git=VERSION-RELEASE for every
 package (tag from the personal gitery repo; `copy NAME` when there is no tag and
@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+from girar_tasks import task_rows  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BRANCHES = ['p11', 'c10f2']
@@ -664,13 +665,7 @@ def main():
     if words and Path(words[-1]).is_dir():
         directory = Path(words.pop())
     directory = directory or sorted((ROOT / 'manifests').glob('updates-*'))[-1]
-    ls = subprocess.run(['gita', 'ls'], capture_output=True, text=True, timeout=90).stdout
-    gita_rows = []
-    for line in ls.splitlines():
-        match = re.match(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$', line.strip())
-        if match:
-            gita_rows.append({'task': int(match[1]), 'state': match[2], 'try': match[3], 'branch': match[4],
-                              'subtasks': match[5]})
+    gita_rows = task_rows()
     committed = {r['task'] for r in gita_rows if '[test-only]' not in r['subtasks']}
     board, _ = tracked(directory)
     committed |= {int(c['task']) for c in board.get('tasks', []) if c['task'] not in {r['task'] for r in gita_rows}}

@@ -30,7 +30,8 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
-Second list: `gita ls` tasks not on the review list, with run / commit / remove buttons.
+Second list: own girar tasks (taskoteka via girar_tasks.py, as `gita ls`) not on the review list,
+with run / commit / remove buttons.
 Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes in config.md:
 service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW_BOARD_PRINCIPALS
 (empty = any authenticated); the user is recorded in review-events.jsonl.
@@ -55,9 +56,10 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
+from girar_tasks import full_tasks, task_rows  # noqa: E402
+from altrepo_sync import taskoteka  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
-LS_RE = re.compile(r'^(\d+)\s+(\S+)\s+#(\S+)\s+(\S+)\s*(.*)$')
 CACHE_SECONDS = 20
 GIRAR = 'https://git.altlinux.org/tasks/'
 # Build histories live per package, not per update queue.
@@ -413,20 +415,13 @@ class Board:
             return []
 
     def gita_ls(self, force=False):
+        """Own tasks as `gita ls` lists them, from taskoteka (girar_tasks.task_rows), cached."""
         with self.lock:
             if force or time.time() - self.ls_at > CACHE_SECONDS:
                 try:
-                    out = subprocess.run(['gita', 'ls'], capture_output=True, text=True, timeout=90).stdout
-                    rows = []
-                    for line in out.splitlines():
-                        match = LS_RE.match(line.strip())
-                        if match:
-                            task, state, attempt, branch, rest = match.groups()
-                            rows.append({'task': int(task), 'state': state, 'try': attempt,
-                                         'branch': branch, 'subtasks': rest})
-                    self.ls_rows, self.ls_error = rows, None
-                except (OSError, subprocess.SubprocessError) as error:
-                    self.ls_error = str(error)
+                    self.ls_rows, self.ls_error = task_rows(fresh=force), None
+                except Exception as error:  # network, API: keep the last list
+                    self.ls_error = str(error) or type(error).__name__
                 self.ls_at = time.time()
             return self.ls_rows, self.ls_error
 
@@ -609,15 +604,12 @@ class Board:
             if not live or live['state'] != 'TESTED':
                 return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
             branches.add(live['branch'])
-            show = subprocess.run(['gita', 'show', str(task)], capture_output=True, text=True, timeout=90).stdout
-            subtasks = [line for line in show.splitlines() if re.match(r'\s*\d+:', line)]
-            if not subtasks:
+            if not live.get('items'):
                 return 500, {'error': f'не удалось прочитать подзадачи {task}'}
-            for line in subtasks:
-                match = re.match(r'\s*\d+:\s+(\S+\.git)\s+=\s+(\S+)', line)
-                if not match:
-                    return 409, {'error': f'задача {task}: подзадача не из gear-репозитория ({line.strip()}), объединять вручную'}
-                repos.append(f'{match[1]}={match[2]}')
+            for item in live['items']:
+                if item['type'] != 'repo' or not item['tag'] or not item['dir']:
+                    return 409, {'error': f"задача {task}: подзадача {item['id']} не из gear-репозитория ({item['type']} {item['pkgname']}), объединять вручную"}
+                repos.append(f"{Path(item['dir']).name}={item['tag']}")
         if len(branches) != 1:
             return 409, {'error': 'задачи из разных веток: ' + ', '.join(sorted(branches))}
         branch = branches.pop()
@@ -809,11 +801,11 @@ class Board:
         if cached and time.time() - cached[0] < 300:
             return cached[1]
         try:
-            with urllib.request.urlopen(f'{GIRAR}api/tasks/{task}', timeout=10) as reply:
-                data = json.loads(reply.read().decode())
+            data = taskoteka('tasks', task_id=int(task)) or {}
+            # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
             info = {'owner': data.get('owner'), 'state': data.get('state'), 'created': (data.get('created') or '')[:10],
-                    'updated': datetime.fromtimestamp(data['updated'], timezone.utc).strftime('%Y-%m-%d') if data.get('updated') else ''}
-        except (OSError, ValueError, KeyError):
+                    'updated': (data.get('build_time') or data.get('created') or '')[:10]} if data else {}
+        except Exception:  # network, API
             info = {}
         self.subtasks_cache[key] = (time.time(), info)
         return info
@@ -1156,34 +1148,33 @@ class Board:
             return None
 
     def mentee_tasks(self, force=False):
-        """Tasks of the mentees (girar task ls --user=NICK --json), cached 60 s, as cards."""
+        """Tasks of the mentees (taskoteka, girar_tasks.full_tasks), cached 60 s, as cards."""
         cache = getattr(self, 'mentee_cache', None)
         if not force and cache and time.time() - cache[0] < CACHE_SECONDS:
             return cache[1]
         cards, errors = [], []
         for nick in self.mentees():
-            out = subprocess.run(['ssh', '-n', 'gyle', 'task', 'ls', f'--user={nick}', '--json'],
-                                 capture_output=True, text=True, timeout=120)
             try:
-                tasks = json.loads(out.stdout or '[]')
-            except ValueError:
-                errors.append(f'{nick}: {(out.stderr or out.stdout).strip()[-200:]}')
+                tasks = full_tasks(nick)
+            except Exception as error:  # network, API
+                errors.append(f'{nick}: {error or type(error).__name__}')
                 continue
             for task in tasks:
                 if task.get('state') == 'DONE':
                     continue
                 subtasks = []
                 for number, sub in sorted((task.get('subtasks') or {}).items(), key=lambda kv: int(kv[0])):
-                    name = sub.get('pkgname') or Path(sub.get('dir', '')).name.removesuffix('.git') or sub.get('package', '')
+                    name = sub.get('pkgname') or Path(sub.get('dir') or '').name.removesuffix('.git') or sub.get('package') or ''
                     subtasks.append({'id': int(number), 'package': name, 'type': sub.get('type'),
-                                     'tag': sub.get('tag_name') or sub.get('srpm', ''), 'dir': sub.get('dir', ''),
-                                     'approved': sub.get('approved_by', []), 'disapproved': sub.get('disapproved_by', [])})
+                                     'tag': sub.get('tag_name') or sub.get('srpm') or '', 'dir': sub.get('dir') or '',
+                                     'approved': sub.get('approved_by') or [], 'disapproved': sub.get('disapproved_by') or []})
                 names = [x['package'] for x in subtasks if x['package']]
-                updated = datetime.fromtimestamp(task['updated']).strftime('%Y-%m-%d %H:%M') if task.get('updated') else ''
+                # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
+                updated = (task.get('build_time') or task.get('created') or '').replace('T', ' ')[:16]
                 cards.append({'task': task['taskid'], 'owner': task.get('owner'), 'repo': task.get('repo'),
                               'updated': updated, 'build_time': (task.get('build_time') or '').replace('T', ' ')[:16],
                               'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
-                              'message': task.get('message', '').replace('_', ' '), 'subtasks': subtasks,
+                              'message': (task.get('message') or '').replace('_', ' '), 'subtasks': subtasks,
                               'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
                               'review': self.mentee_review(task['taskid'])})
         cards.sort(key=lambda card: -card['task'])
