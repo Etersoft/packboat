@@ -97,6 +97,13 @@ def sync(directory, dry_run=False):
         row.setdefault('execution', {})['task'] = task
         row.pop('user_hold', None)
         changed.append(f'{name} {version} -> {status} #{task}')
+    # tested rows without a card (earlier rounds): done once their task is DONE
+    carded_names = {name for name, *_ in cards(board)}
+    for name, row in overrides.items():
+        task = str(row.get('existing_task') or '').split(',')[0]
+        if row.get('status') == 'tested' and name not in carded_names and task.isdigit() and task_state(task) == 'DONE':
+            row.update(status='done', reason=f'girar task {task} (done)')
+            changed.append(f'{name} tested -> done #{task}')
     # packages published some other way (earlier rounds, by hand): Sisyphus already has the target
     queue = queue_module()
     carded = {name for name, *_ in cards(board)}

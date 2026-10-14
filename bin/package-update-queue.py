@@ -657,6 +657,10 @@ def reconcile_live(directory, row):
         return
     if error:
         row['status'], row['reason'] = 'current-version-unavailable', error
+    elif row['status'] == 'tested' and row.get('existing_task'):
+        # our girar task is not DONE yet: queue-sync-tasks.py decides (a release-only build such as
+        # 6.0.2-alt1 -> 6.0.2-alt2 has the same version as Sisyphus before it is committed)
+        pass
     elif comparison is not None and comparison <= 0:
         row['status'] = 'done' if row.get('execution') else 'up-to-date'
         row['reason'] = 'Target version is already present in Sisyphus according to RDB'
