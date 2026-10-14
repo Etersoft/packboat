@@ -78,7 +78,15 @@ def update_also_for(nickname=None):
 def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
     """Fetch one complete RDB snapshot before replacing any queue input."""
     also_for = update_also_for(nickname) if also_for is None else also_for
-    watch_data = api_get('site/watch_by_maintainer', maintainer_nickname=nickname, by_acl='by_nick_or_group')
+    try:
+        watch_data = api_get('site/watch_by_maintainer', maintainer_nickname=nickname, by_acl='by_nick_or_group')
+    except ValueError as error:
+        # 404: nothing watched for this nick. Accepted only for a new queue: an existing
+        # watch list is never emptied by a missing answer.
+        if '404 not found' not in str(error) or (directory / 'watch.tsv').exists():
+            raise
+        print(f'{nickname}: no packages in watch_by_maintainer (404), the queue starts empty', file=sys.stderr)
+        watch_data = {'length': 0, 'packages': []}
     watch_rows = watch_data['packages']
     if watch_data['length'] != len(watch_rows):
         raise ValueError('incomplete watcher response')
