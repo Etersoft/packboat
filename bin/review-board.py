@@ -1253,7 +1253,7 @@ class Board:
 
     # build orders: «package + comment» from the Заказы page, the queue («В сборку») or POST /api/orders
     ORDERS = settings.orders_file()
-    ORDER_OPEN = ('requested', 'working')
+    ORDER_OPEN = ('requested', 'working', 'attached')
 
     def orders(self):
         try:
@@ -1261,25 +1261,27 @@ class Board:
         except (OSError, ValueError):
             return []
 
-    def add_order(self, name, text, user, source):
-        """A new build order: stored, written to the package history and sent to the main session as build-order."""
-        # already built elsewhere: our Sisyphus task, an agent at work, the queue (branch tasks don't block)
-        found = package_busy.busy([name], self.directory, skip=('orders',), rows=self.gita_ls()[0]).get(name, [])
+    def add_order(self, name, text, user, source, attach=False):
+        """A new build order: stored, written to the package history and sent to the main session as build-order.
+        A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
+        is refused with the reasons, unless attach: then the order is an addition to that work."""
+        found = package_busy.busy([name], self.directory, rows=self.gita_ls()[0]).get(name, [])
         blocking = [r for r in found if not (r.startswith('задача') and '(sisyphus)' not in r)]
-        if blocking:
-            return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking)}
+        if blocking and not attach:
+            return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking), 'busy': blocking}
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         with locked(self.ORDERS, []) as orders:
-            if any(o['package'] == name and o['status'] in self.ORDER_OPEN for o in orders):
-                return 409, {'error': f'заказ на {name} уже есть и ещё не выполнен'}
             order = {'id': max((o['id'] for o in orders), default=0) + 1, 'package': name, 'text': text,
-                     'status': 'requested', 'source': source, 'user': user, 'at': stamp}
+                     'status': 'attached' if blocking else 'requested', 'source': source, 'user': user, 'at': stamp}
+            if blocking:
+                order['attached_to'] = blocking
             orders.append(order)
         HISTORY.mkdir(parents=True, exist_ok=True)
         with open(HISTORY / f'{name}.md', 'a') as stream:
-            stream.write(f"- Заказ на сборку #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
+            stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
-        self.event('build-order', None, id=order['id'], package=name, text=text, source=source, user=user)
+        self.event('build-order', None, id=order['id'], package=name, text=text, source=source, user=user,
+                   **({'attach': True, 'busy': blocking} if blocking else {}))
         return 200, order
 
     def mentee_card(self, task):
@@ -1583,7 +1585,8 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[\w.+-]+', name):
                 return self.send(400, {'error': 'нужно название пакета (буквы, цифры, . + - _)'})
             return self.send(*self.board.add_order(name, text[:4000], self.user,
-                                                   source if source in ('form', 'queue', 'api') else 'api'))
+                                                   source if source in ('form', 'queue', 'api') else 'api',
+                                                   attach=bool(body.get('attach'))))
         if self.path == '/api/mentee-update':
             name = str(body.get('package', ''))
             if not re.fullmatch(r'[\w.+-]+', name):
@@ -1995,9 +1998,14 @@ const QRW=new Set(['pending','held','blocked','needs-disambiguation','current-ve
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
 const QORD=new Set(['ready','held','blocked','needs-disambiguation','current-version-unavailable','needs-approval']);
+// a build order; a busy package is offered as an addition to the work already going on (attach)
+async function submitOrder(n,text,source){const post=attach=>fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source,attach})});
+ let r=await post(false),j=await r.json();
+ if(r.status===409&&j.busy){const a=await ask('',false,'',false,{html:`<b>${esc(n)} уже в работе:</b><ul>${j.busy.map(b=>'<li>'+esc(b)+'</li>').join('')}</ul>Добавить заказ к этой работе? Агент учтёт комментарий в текущей сборке (задача на проверке — переделка в тот же релиз).`,buttons:[['cancel','Отмена',''],['attach','Добавить к текущей работе','primary']]});
+  if(!a)return false;r=await post(true);j=await r.json()}
+ toast(r.ok?(j.status==='attached'?'Дополнение #'+j.id+' к работе над '+n+' передано агенту':'Заказ #'+j.id+' на '+n+' передан агенту'):'Ошибка: '+(j.error||r.status));return r.ok}
 async function orderPkg(n,btn){const text=await askPrompt('Заказ на сборку '+n+'\nКомментарий агенту (необязательно; Отмена — не заказывать):','');if(text===null)return;
- btn.disabled=true;const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source:'queue'})});const j=await r.json();
- toast(r.ok?'Заказ #'+j.id+' на '+n+' передан агенту':'Ошибка: '+(j.error||r.status));if(!r.ok)btn.disabled=false}
+ btn.disabled=true;if(!await submitOrder(n,text,'queue'))btn.disabled=false}
 async function refreshManifest(btn){if(!await askConfirm('Обновить манифест очереди сейчас (watch из RDB, версии, задачи)? Это займёт несколько минут.'))return;btn.disabled=true;
  const r=await fetch('/api/queue-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(r.ok?'Обновление манифеста запущено':'Ошибка');setTimeout(loadQueue,3000)}
 async function ignorePkg(n){const text=await askPrompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
@@ -2308,7 +2316,7 @@ ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
 .orderform input,.orderform textarea{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .orderform textarea{min-height:70px}.orderform .actions{display:flex;gap:10px;align-items:center}
-.st-requested{color:var(--warn)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
+.st-requested,.st-attached{color:var(--warn)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
 </style></head><body><main>
 @@NAV /orders Перечитать список заказов@@
@@ -2323,17 +2331,17 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 <div id="toast"></div>
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
-const OST={requested:'принят',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён'};let DATA={orders:[]};
+""" + js_blocks(PAGE, ('// a build order', 'async function submitOrder')) + r"""
+const OST={requested:'принят',attached:'добавлен к текущей работе',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён'};let DATA={orders:[]};
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
-  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${x.task?` <a href="${TASKURL}${esc(x.task)}/" target="_blank">#${esc(x.task)}</a>`:''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${x.task?` <a href="${TASKURL}${esc(x.task)}/" target="_blank">#${esc(x.task)}</a>`:''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
 async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!package_)return;
  const b=$('#osend');b.disabled=true;b.innerHTML='<span class="spin"></span>отправляю…';
- try{const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:package_,text,source:'form'})});const j=await r.json();
-  if(r.ok){$('#opkg').value='';$('#otext').value='';toast('Заказ #'+j.id+' на '+package_+' передан агенту');load()}else toast('Ошибка: '+(j.error||r.status))}
+ try{if(await submitOrder(package_,text,'form')){$('#opkg').value='';$('#otext').value='';load()}}
  catch(x){toast('Ошибка сети: '+x)}finally{b.disabled=false;b.textContent='Заказать'}}
 $('#otext').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#of').requestSubmit()}});
 async function load(){const r=await fetch('/api/orders');DATA=await r.json();render()}

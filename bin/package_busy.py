@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings  # noqa: E402
 
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
-ORDER_OPEN = ('requested', 'working')
+ORDER_OPEN = ('requested', 'working', 'attached')
 
 
 def _load(path, default):
