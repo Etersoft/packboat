@@ -7,7 +7,7 @@
                                              all manifest packages in these statuses
 
 The bug list comes from RDB (bug/bugzilla_by_package, open, all products: Sisyphus and branches), the text
-from the Bugzilla REST API. With --queue (or --write UPDATE_QUEUE) the result is
+from Bugzilla through lavtomate (scripts/lavtomate_api.py). With --queue (or --write UPDATE_QUEUE) the result is
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
@@ -25,19 +25,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
+from lavtomate_api import bug_comments  # noqa: E402
 
 netlog.enable()  # log external requests (altrepo, eget, ssh) with the caller
 RDB = 'https://rdb.altlinux.org/api/'
 BUGZILLA = 'https://bugzilla.altlinux.org/'
-
-
-def fetch(url):
-    result = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, text=True, timeout=120)
-    if result.returncode:
-        if '404' in result.stderr:
-            return None  # RDB answers 404 when a package has no bugs
-        raise RuntimeError(f'{url}: {result.stderr.strip()[-300:]}')
-    return json.loads(result.stdout)
 
 
 def open_bugs(name):
@@ -50,8 +42,8 @@ def open_bugs(name):
 
 
 def comments(bug_id):
-    data = fetch(f'{BUGZILLA}rest/bug/{bug_id}/comment')
-    return data['bugs'][str(bug_id)]['comments']
+    """Comments through lavtomate (bugzilla.altlinux.org shows scripts a JS security check)."""
+    return [dict(comment, creator=comment.get('author', '')) for comment in bug_comments(bug_id)]
 
 
 def markdown(name, bugs):
