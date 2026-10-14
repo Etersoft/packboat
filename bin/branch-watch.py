@@ -238,8 +238,8 @@ CHECK_DIR = Path.home() / 'tmp/claude/branch-check'
 IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10'],
           'c11f1': ['alt-test:c11f1', 'alt:p11'], 'c10f2': ['alt-test:c10f2', 'alt:p10'],
           'c9f2': ['alt-test:c9f2', 'alt:p9', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
-# branches absent on download.etersoft.ru: official mirror, without the x86_64-i586 component
-OFFICIAL_MIRROR = {'c11f1'}
+# branches without the x86_64-i586 component
+NO_I586 = {'c11f1'}
 # rebuilt in the branch anyway: sonames/glibc symbols, python ABI, rpmlib features
 ABI_DEP = re.compile(r'\.so[\d.]*\(|\.so[\d.]*$|^rpmlib\(|^python3-ABI|GLIBC_|^ld-linux|^/lib64/ld-linux|^debug\d*\(')
 GIRAR = 'https://git.altlinux.org/tasks'
@@ -390,11 +390,8 @@ class Container:
         self.id = subprocess.run(['docker', 'run', '-d', '--rm', image, 'sleep', '1800'],
                                  capture_output=True, text=True, check=True).stdout.strip()
         path = 'ALTLinux/Sisyphus' if branch == 'sisyphus' else f'ALTLinux/{branch}/branch'
-        if branch in OFFICIAL_MIRROR:
-            base, arches = 'http://ftp.altlinux.org/pub/distributions', ('x86_64', 'noarch')
-        else:
-            base, arches = 'http://download.etersoft.ru/pub', ('x86_64', 'x86_64-i586', 'noarch')
-        sources = ''.join(f'rpm {base} {path}/{arch} classic\n' for arch in arches)
+        arches = ('x86_64', 'noarch') if branch in NO_I586 else ('x86_64', 'x86_64-i586', 'noarch')
+        sources = ''.join(f'rpm http://download.etersoft.ru/pub {path}/{arch} classic\n' for arch in arches)
         self.sh('cat > /etc/apt/sources.list', sources)
         # empty rpm database: resolve from the repository alone (like hasher), whatever the image has installed
         self.sh('mkdir -p /tmp/emptyroot && rpm --root /tmp/emptyroot --initdb')
