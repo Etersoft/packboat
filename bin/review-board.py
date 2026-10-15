@@ -1970,8 +1970,8 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
-<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div id="center">
-<div id="work"></div>
+<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
+<div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <div id="decisions"></div>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
@@ -1979,10 +1979,10 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </section>
 <section id="taskssec"><h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
-<table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
+<table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
 <h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
-<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table></section>
-</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute">баги…</span></div></aside></div>
+<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
+</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
@@ -2134,7 +2134,7 @@ async function rdepsTask(task,n,btn){if(!await askConfirm(`Тестовая пе
  btn.disabled=true;btn.innerHTML='<span class="spin"></span>создаю задачу…';let r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})}),j=await r.json();
  if(r.status===409&&j.too_many&&await askConfirm(j.error+'\nВсё равно пересобрать все?')){r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,force:true})});j=await r.json()}
  toast(r.ok?'Тестовая пересборка создана':'Ошибка: '+(j.error||j.output||r.status),10000);load(true)}
-function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute">зависимые пакеты: загрузка из RDB…</div>':'';
+function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute"><span class="spin"></span> зависимые пакеты: загрузка из RDB…</div>':'';
  const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
  return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>${names.length>1?"Зависят от "+esc(n):"Зависят от него"}:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
@@ -2219,7 +2219,7 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
-async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');const r=await fetch('/history/'+encodeURIComponent(n));$('#htitle').textContent=n;$('#htext').textContent=r.ok?await r.text():'нет истории';$('#hist').showModal()}
+async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');$('#htitle').textContent=n;$('#htext').innerHTML='<span class="spin"></span> загрузка истории…';if(!$('#hist').open)$('#hist').showModal();const r=await fetch('/history/'+encodeURIComponent(n));$('#htext').textContent=r.ok?await r.text():'нет истории'}
 let WHO='',AUTH={};function authHelp(){const p=AUTH.principal||'ИМЯ@REALM',d=AUTH.domain||location.hostname;showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit '+p+'\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = '+d+'\n4. Откройте страницу по полному имени: http://'+(AUTH.fqdn||location.hostname)+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';AUTH=j.help||{};const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
@@ -2540,7 +2540,7 @@ async function sendAsk(btn){const text=$('#askq').value.trim();if(!text){toast('
  const f=FF.trim().toLowerCase();const pk=$('#askshown').checked?(DATA.rows||[]).filter(inMode).filter(r=>!f||[r.name,r.evr,r.acl.join(' '),r.reason].join(' ').toLowerCase().includes(f)).map(r=>r.name):[];
  btn.disabled=true;const r=await fetch('/api/ftbfs-ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,packages:pk})});const j=await r.json();btn.disabled=false;
  if(r.ok){$('#askq').value='';toast('Вопрос передан агенту');load()}else toast('Ошибка: '+(j.error||r.status))}
-async function loadReason(d,arch,file){if(!d.open||d.dataset.done)return;d.dataset.done=1;const pre=d.querySelector('pre');pre.textContent='загрузка лога с beehive…';
+async function loadReason(d,arch,file){if(!d.open||d.dataset.done)return;d.dataset.done=1;const pre=d.querySelector('pre');pre.innerHTML='<span class="spin"></span> загрузка лога с beehive…';
  try{const r=await fetch('/api/ftbfs-reason/'+arch+'/'+encodeURIComponent(file));const j=await r.json();pre.textContent=j.reason||'строк с ошибками не найдено — откройте полный лог';pre.classList.remove('mute')}catch(e){pre.textContent='ошибка: '+e}}
 async function fix(name,evr,btn){const text=await askPrompt(`Исправить FTBFS ${name} ${evr}\nПакет уйдёт на обновление/исправление обычным путём (сначала новая версия, затем патч).\nКомментарий агенту (необязательно):`,'');if(text===null)return;
  btn.disabled=true;const r=await fetch('/api/ftbfs-fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,evr,text})});const j=await r.json();
@@ -2663,7 +2663,7 @@ def topbar(active, refresh_title):
     return (f'<nav class="topbar" aria-label="Разделы доски"><a class="brand" href="/">Доска пакетов</a>'
             f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
             '<a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
-            f'<span id="auth"><span class="auth-help">проверка входа…</span></span>'
+            f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
             f'<button id="refresh" title="{refresh_title}">Обновить</button></nav>'
             # narrow screens: the tab row scrolls, keep the active tab in view
             '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>'
