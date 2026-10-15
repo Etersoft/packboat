@@ -21,6 +21,7 @@ Values expand $VARS and a leading ~. Derived values (functions below):
   history_dir()    STATE_DIR/history (build history per package)
   mentees_file()   STATE_DIR/manifests/mentees.json
   package_groups_file()  PACKAGE_GROUPS, else STATE_DIR/manifests/package-groups.json
+  pr_deps_file()   STATE_DIR/manifests/pr-deps.json (dependencies between upstream PRs)
   latest_queue()   the newest STATE_DIR/manifests/updates-* (None if there is none)
   update_queue()   UPDATE_QUEUE (relative = to STATE_DIR), else latest_queue()
 
@@ -165,6 +166,9 @@ class Settings:
 
     def orders_file(self):
         return self.queues_dir() / 'orders.json'
+
+    def pr_deps_file(self):
+        return self.queues_dir() / 'pr-deps.json'
 
     def package_groups_file(self):
         return self.path('PACKAGE_GROUPS', base=self.state_dir()) or self.queues_dir() / 'package-groups.json'

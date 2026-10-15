@@ -11,6 +11,10 @@ Our PRs come from the public GitHub search API (author GITHUB_USER of config.loc
 seconds; without GITHUB_USER nothing is looked up);
 non-GitHub projects (gitlab.xfce.org/...) are left as they are.
 
+Dependencies between PRs (one PR needs another one merged first) live in STATE_DIR/manifests/pr-deps.json
+{PR URL: {"depends_on": [URL, ...], "note": text}}: set_dep(), and pr_list() shows "depends_on" (with the
+states of the PRs) / "needed_by" / "blocked" on the /prs page. A PR is given as its URL or OWNER/REPO#N.
+
   upstream_prs.py [UPDATE_QUEUE] [--dry-run]
 """
 
@@ -91,7 +95,59 @@ def pr_list(directory, force=False):
         names = {n for c in cards for n in c['packages']}
         names |= {name for name, text in histories.items() if pr['url'] in text}
         pr['packages'] = sorted(names)
+    links, by = deps(), {pr['url']: pr for pr in prs}
+    brief = lambda url: {k: (by.get(url) or {}).get(k) for k in ('title', 'repo', 'number', 'state')} | {'url': url}
+    for pr in prs:
+        pr['depends_on'] = [brief(u) for u in (links.get(pr['url']) or {}).get('depends_on', [])]
+        pr['needed_by'] = [brief(u) for u, r in links.items() if pr['url'] in r.get('depends_on', [])]
+        pr['dep_note'] = (links.get(pr['url']) or {}).get('note', '')
+        pr['blocked'] = [d['url'] for d in pr['depends_on'] if d['state'] != 'merged']
     return prs
+
+
+def pr_url(text):
+    """URL of a GitHub PR from its URL or OWNER/REPO#N (None if neither)."""
+    text = text.strip()
+    match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?', text) or \
+        re.fullmatch(r'([\w.-]+/[\w.-]+)#(\d+)', text)
+    return f'https://github.com/{match[1]}/pull/{match[2]}' if match else None
+
+
+def deps():
+    try:
+        return json.loads(settings.SETTINGS.pr_deps_file().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def set_dep(url, on, remove=False, note=None):
+    """PR URL depends on PR ON (remove=True drops it); returns the record of URL."""
+    url, on = pr_url(url), pr_url(on)
+    if not url or not on or url == on:
+        raise ValueError('нужны два разных PR: URL или OWNER/REPO#N')
+    with locked(settings.SETTINGS.pr_deps_file(), {}) as data:
+        record = data.setdefault(url, {'depends_on': []})
+        if remove:
+            record['depends_on'] = [u for u in record['depends_on'] if u != on]
+        elif on not in record['depends_on']:
+            if url in transitive(data, on):
+                raise ValueError(f'цикл: {on} уже зависит от {url}')
+            record['depends_on'].append(on)
+        if note is not None:
+            record['note'] = note
+        if not record['depends_on'] and not record.get('note'):
+            data.pop(url)
+        return dict(record)
+
+
+def transitive(data, url, seen=None):
+    """Every PR URL depends on, directly or through others."""
+    seen = set() if seen is None else seen
+    for dep in (data.get(url) or {}).get('depends_on', []):
+        if dep not in seen:
+            seen.add(dep)
+            transitive(data, dep, seen)
+    return seen
 
 
 def card_names(card):

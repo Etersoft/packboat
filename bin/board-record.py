@@ -59,6 +59,11 @@ def main():
     p.add_argument('--task', type=int)
     p.add_argument('--note')
     p.add_argument('--evr')
+    p = sub.add_parser('pr-dep', help='PR URL needs PR --on merged first (STATE_DIR/manifests/pr-deps.json)')
+    p.add_argument('url')
+    p.add_argument('--on', required=True)
+    p.add_argument('--remove', action='store_true')
+    p.add_argument('--note')
     p = sub.add_parser('upstream')
     p.add_argument('task', type=int)
     p.add_argument('--title', required=True)
@@ -109,6 +114,9 @@ def main():
                 entry['evr'] = args.evr
             if args.note:
                 entry['note'] = text(args.note)
+    elif args.command == 'pr-dep':
+        print(json.dumps(upstream_prs.set_dep(args.url, args.on, args.remove, args.note), ensure_ascii=False))
+        return 0
     elif args.command == 'upstream':
         with locked(directory / 'review-board.json', {'tasks': []}) as board:
             card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)

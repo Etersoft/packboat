@@ -1634,6 +1634,27 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self.send(400, {'error': 'нужен номер задачи'})
             return self.send(*self.board.rdeps_task_start(task, bool(body.get('force')), self.user))
+        if self.path == '/api/pr-rework':  # /prs «Переделать»: the session's agent reworks the PR
+            url, text = upstream_prs.pr_url(str(body.get('url', ''))), str(body.get('text', '')).strip()
+            if not url or not text:
+                return self.send(400, {'error': 'нужны PR и комментарий'})
+            pr = next((p for p in upstream_prs.pr_list(self.board.directory) if p['url'] == url), {})
+            stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+            for name in pr.get('packages', []):
+                with open(HISTORY / f'{name}.md', 'a') as stream:
+                    stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» PR {url}, "
+                                 f"{stamp}): {' '.join(text.split())}\n")
+            return self.send(200, self.board.event('pr-rework', None, url=url, repo=pr.get('repo'), title=pr.get('title'),
+                                                   packages=pr.get('packages', []), tasks=pr.get('tasks', []),
+                                                   depends_on=[d['url'] for d in pr.get('depends_on', [])],
+                                                   text=text, user=self.user))
+        if self.path == '/api/pr-dep':  # this PR needs that one first (or drop the link)
+            try:
+                record = upstream_prs.set_dep(str(body.get('url', '')), str(body.get('on', '')),
+                                              bool(body.get('remove')))
+            except ValueError as error:
+                return self.send(400, {'error': str(error)})
+            return self.send(200, record)
         if self.path == '/api/upstream-pr':
             # card upstream fix: action "pr" (prepare and send the PR) or "link" (post the PR link to the bugs)
             try:
@@ -1814,7 +1835,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
-.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.card.hl{outline:3px solid var(--accent);outline-offset:2px}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -1869,7 +1890,10 @@ function renderReview(){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase
  $('#review').innerHTML=shown.length?shown.map(t=>reviewCard(t)).join('')
   :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
- const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel()}
+ const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();jumpCard()}
+// /#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
+let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
+ if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
@@ -1975,7 +1999,7 @@ async function decide(id,answer,btn){const text=(document.getElementById('dt-'+i
  try{const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
   toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));if(!r.ok){unlock();return}await load()}
  catch(e){toast('Ошибка сети: '+e);unlock()}}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card">
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card${location.hash==='#card-'+t.task?' hl':''}" id="card-${t.task}">
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
@@ -2326,19 +2350,30 @@ PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на пр�
 .pr td{vertical-align:top;font-size:14px}.pr .repo{color:var(--mute);font-size:12px}.pr .act{color:var(--warn);font-weight:600}
 .chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
-.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
+.pr .acts{white-space:nowrap}.pr .acts button{margin:0 0 4px}.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
 <header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
 <p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки доски и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
 <div class="chips" id="chips"></div>
-<table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
+<table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
-const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};let DATA={prs:[]},MODE='open',PF='';
+const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};
+// dependencies between PRs: this one waits for others / others wait for it
+const prRef=d=>`<a href="${esc(d.url)}" target="_blank">${esc(d.repo?d.repo+'#'+d.number:d.url.replace('https://github.com/','').replace('/pull/','#'))}</a>${d.state?' <span class="st-'+esc(d.state)+'">'+esc(ST[d.state]||d.state)+'</span>':''}`;
+function depsHtml(p){const w=(p.depends_on||[]).map(d=>prRef(d)+` <a href="#" title="Убрать зависимость" onclick="prDep('${esc(p.url)}','${esc(d.url)}',true);return false">×</a>`).join(', ');
+ const n=(p.needed_by||[]).map(prRef).join(', ');
+ return (w?`<div class="${(p.blocked||[]).length?'act':'mute'}">${(p.blocked||[]).length?'ждёт':'зависел от'}: ${w}</div>`:'')+(n?`<div class="mute">нужен для: ${n}</div>`:'')}
+async function prDep(url,on,remove){if(!remove){on=await askPrompt('Этот PR ('+url.replace('https://github.com/','')+') зависит от PR:\nURL или OWNER/REPO#N','');if(!on)return}
+ const r=await fetch('/api/pr-dep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,on,remove})});const j=await r.json();
+ toast(r.ok?(remove?'Зависимость убрана':'Зависимость добавлена'):'Ошибка: '+(j.error||r.status));if(r.ok)load()}
+async function prRework(url,title){const text=await askPrompt('Переделать PR: '+title+'\nЧто сделать (агент доработает ветку PR, ответит на замечания, перебазирует):','');if(!text)return;
+ const r=await fetch('/api/pr-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,text})});const j=await r.json();
+ toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status))}let DATA={prs:[]},MODE='open',PF='';
 try{MODE=localStorage.getItem('rbPrMode')||'open';PF=localStorage.getItem('rbPrFilter')||''}catch(e){}
 const active=p=>p.state==='open'&&p.comments>0&&p.updated.slice(0,10)>p.created;
 function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
@@ -2347,11 +2382,12 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
  const rows=all.filter(p=>MODE==='all'||(MODE==='active'?active(p):p.state===MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=' · '+rows.length;
- $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div></td>
+ $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td>${esc(p.created)}</td><td>${esc(p.updated)}</td>
-  <td>${(p.packages||[]).map(n=>`<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank">${esc(n)}</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">задачи: '+p.tasks.map(t=>`<a href="${TASKURL}${t}/" target="_blank">#${t}</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td></tr>`).join('')
-  :`<tr><td colspan="5" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
+  <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
+  <td class="acts"><button class="sm" onclick='prRework(${JSON.stringify(p.url)},${JSON.stringify(p.title)})' title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick='prDep(${JSON.stringify(p.url)})' title="Этот PR требует другого PR (сначала тот)">+ зависимость</button></td></tr>`).join('')
+  :`<tr><td colspan="6" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
 async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
