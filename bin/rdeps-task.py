@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import netlog  # noqa: E402
 import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import task_info  # noqa: E402
+from girar_tasks import remove, task_info  # noqa: E402
 
 MESSAGE = 'test rebuild'
 
@@ -172,12 +172,10 @@ def cleanup(directory):
             if test_state in ('DONE', 'COMMITTING'):
                 print(f"#{record['task']} is {test_state}: not removed", file=sys.stderr)
                 continue
-            code, output = gita('rm', str(record['task'])) if test_state else (0, 'already gone')
-            if code == 0:
+            # cancel a still running test task, wait a little for girar to unlock it; the next run retries
+            if remove(record['task'], timeout=60, log=lambda text: print(text, file=sys.stderr)):
                 record['removed'] = now()
                 print(f"#{main} {state or 'gone'}: test rebuild #{record['task']} removed")
-            else:
-                print(f"#{record['task']}: gita rm failed: {output[-200:]}", file=sys.stderr)
             time.sleep(1)
     return 0
 

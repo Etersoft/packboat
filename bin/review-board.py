@@ -57,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cache  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import build_subtasks, full_tasks, task_info, task_rows  # noqa: E402
+from girar_tasks import build_subtasks, full_tasks, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 import upstream_prs  # noqa: E402
 import package_busy  # noqa: E402
@@ -765,8 +765,7 @@ class Board:
             log = []
             for task in tasks:
                 if task in by_task and by_task[task]['state'] in ALLOWED['rm']:
-                    result = subprocess.run(['gita', 'rm', str(task)], capture_output=True, text=True, timeout=300)
-                    log.append(f'gita rm {task}: rc={result.returncode} ' + (result.stdout + result.stderr).strip()[-300:])
+                    remove(task, timeout=300, log=log.append)
             self.event('group-cleanup', new, tasks=tasks, output='\n'.join(log)[-2000:])
             self.refresh_after_change()
         threading.Thread(target=work, daemon=True).start()

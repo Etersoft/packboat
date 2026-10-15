@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import json
 import re
+import time
 import sys
 import urllib.request
 from pathlib import Path
@@ -220,3 +221,50 @@ def listing(url, pattern):
 def build_subtasks(task):
     """Subtask numbers of the girar build directory of TASK."""
     return sorted(listing(f'{TASKS_URL}/{task}/build/', r'href="(\d+)/"'), key=int)
+
+
+RUNNING = ('AWAITING', 'PENDING', 'BUILDING', 'FAILING', 'POSTPONED', 'COMMITTING')
+
+
+def live_state(task):
+    """(state, locked) of TASK straight from girar (`task show`, not cached: taskoteka lags); (None, False) if gone."""
+    import subprocess
+    out = subprocess.run(['ssh', '-n', settings.girar_host(), 'task', 'show', str(task)],
+                         capture_output=True, text=True, timeout=60).stdout
+    head = out.splitlines()[0] if out.strip() else ''
+    state = re.search(r'\bstate=(\S+)', head)
+    return (state[1] if state else None), 'locked=yes' in head
+
+
+def remove(task, timeout=900, log=print):
+    """Remove a girar task: cancel it when it is still running, wait until girar unlocks it (abort takes a
+    while), `gita rm`, then check it is gone. True when removed (or already gone). Never for DONE/COMMITTING."""
+    import subprocess
+    state, locked = live_state(task)
+    if state is None:
+        log(f'#{task}: already gone')
+        return True
+    if state in ('DONE', 'COMMITTING'):
+        log(f'#{task}: {state}, not removed')
+        return False
+    if state in RUNNING:
+        out = subprocess.run(['gita', 'cancel', str(task)], capture_output=True, text=True, timeout=120)
+        log(f'#{task}: {state} -> cancel: {(out.stdout + out.stderr).strip().splitlines()[-1:]}')
+    deadline = time.time() + timeout
+    while True:
+        state, locked = live_state(task)
+        if state is None:
+            break
+        if state not in RUNNING and not locked:
+            out = subprocess.run(['gita', 'rm', str(task)], capture_output=True, text=True, timeout=300)
+            log(f'#{task}: {state} -> rm: {(out.stdout + out.stderr).strip().splitlines()[-1:]}')
+            if out.returncode == 0:
+                break
+        if time.time() > deadline:
+            log(f'#{task}: still {state}{" (locked)" if locked else ""} after {timeout} s, not removed')
+            return False
+        time.sleep(10)
+    time.sleep(3)  # girar task ls lags a moment after rm
+    gone = live_state(task)[0] is None
+    log(f'#{task}: ' + ('removed' if gone else 'rm ran, but girar still shows it'))
+    return gone
