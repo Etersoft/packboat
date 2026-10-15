@@ -9,7 +9,8 @@ Usage:
   board-agents.py slots                      free places: AGENT_CONCURRENCY minus running agents
   board-agents.py enqueue ID --description TEXT --prompt-file F [--package P ...] [--kind K]
                           [--model sonnet|opus|haiku] [--type update|build|general-purpose|...]
-                                             put an agent job into the queue (the prompt is stored in it)
+                          [--first]          put an agent job into the queue (the prompt is stored in it);
+                                             --first: to the head (direct requests of the user)
   board-agents.py next [--json]              take queued jobs for the free places (FIFO; research/review
                                              kinds always), register them as started and print them:
                                              the session launches each (Agent tool) with the printed
@@ -114,6 +115,7 @@ def main():
     enqueue.add_argument('--kind', default='')
     enqueue.add_argument('--model', default='')
     enqueue.add_argument('--type', default='')
+    enqueue.add_argument('--first', action='store_true', help='to the head of the queue (a direct request of the user)')
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
     sub.add_parser('queue')
@@ -126,7 +128,7 @@ def main():
     if args.command == 'enqueue':
         with locked(directory / 'agent-queue.json', []) as queue:
             queue[:] = [job for job in queue if job['id'] != args.id]
-            queue.append({'id': args.id, 'description': args.description, 'packages': args.package,
+            queue.insert(0 if args.first else len(queue), {'id': args.id, 'description': args.description, 'packages': args.package,
                           'kind': args.kind, 'model': args.model, 'type': args.type,
                           'prompt': args.prompt_file.read_text(), 'queued': now()})
             print(f'{args.id} queued ({len(queue)} waiting)')
