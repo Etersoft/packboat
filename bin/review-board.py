@@ -60,6 +60,7 @@ from jsonstore import locked  # noqa: E402
 from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 import upstream_prs  # noqa: E402
+import girar_queue  # noqa: E402
 import package_busy  # noqa: E402
 import settings  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
@@ -1585,6 +1586,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, REVIEW_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/tasks':
             self.send(200, TASKS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/queue':
+            self.send(200, QUEUE_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/api/queue':
+            try:
+                self.send(200, girar_queue.queue())
+            except Exception as error:
+                self.send(200, {'repos': [], 'at': '', 'error': f'{type(error).__name__}: {error}'})
+        elif self.path == '/api/queue-stats':
+            self.send(200, girar_queue.stats())
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/ftbfs' or self.path.startswith('/api/ftbfs?'):
@@ -2664,10 +2674,48 @@ checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=t
 load();setInterval(load,30000);
 </script></body></html>"""
 
+QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Очередь girar</title>') + r"""
+.q{width:100%}.q td{vertical-align:top;font-size:14px}.q td:nth-child(3){min-width:180px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
+.q .run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}.q .bar{width:110px;height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:inline-block}
+.q .bar i{display:block;height:100%;background:var(--accent)}.q .bar.over i{background:var(--warn)}
+.q .chip{display:inline-block;margin:0 4px 3px 0;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
+.q .chip.mine{border-color:var(--accent)}.q .free{white-space:nowrap}.q .idle{color:var(--mute)}
+</style></head><body><main>
+@@NAV /queue Перечитать очередь girar@@
+<header><h1>Очередь girar<span id="n"></span></h1><span class="spacer"></span><label class="mute"><input type="checkbox" id="all"> все ветки</label></header>
+<p class="mute" style="margin:0 0 10px">Сборки и очередь всех пользователей по веткам (taskoteka, раз в минуту). Оценки — по медиане времени сборки
+в ветке на подзадачу (последние сборки, <a href="#" onclick="showStats();return false">статистика</a>); ветка собирает несколько задач сразу — «слоты».</p>
+<table class="q"><thead><tr><th>Ветка</th><th>Собирается</th><th>В очереди</th><th>Отложено</th><th>Освободится</th></tr></thead>
+<tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> очередь girar…</td></tr></tbody></table>
+<dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="display:none"></textarea><menu style="display:flex;gap:8px;justify-content:flex-end;padding:0;margin:0"><button value="cancel" class="no">Закрыть</button><button value="ok" class="primary" style="display:none">OK</button></menu></form></dialog>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+let DATA={repos:[]},ALL=false;try{ALL=localStorage.getItem('rbQueueAll')==='1'}catch(e){}
+function hm(s){if(s==null)return '?';s=Math.round(s);if(s<90)return s+' с';if(s<5400)return Math.round(s/60)+' мин';return Math.floor(s/3600)+' ч '+String(Math.floor(s%3600/60)).padStart(2,'0')+' мин'}
+function chip(t,txt){const me=t.owner===ME;return `<a class="chip${me?' mine':''}" href="${TASKURL}${parseInt(t.task,10)}/" target="_blank" title="${esc((t.owner||'')+' · '+t.state+' · подзадач '+t.subtasks+(t.message?' · '+t.message:''))}">#${parseInt(t.task,10)} ${esc(t.owner||'')}${txt?' · '+txt:''}</a>`}
+function render(){const list=(DATA.repos||[]).filter(r=>ALL||r.active.length||r.queued.length);$('#n').textContent=' · '+(DATA.at||'');
+ $('#rows').innerHTML=list.length?list.map(r=>{const st=r.stat;
+  const runs=r.active.map(t=>{const p=t.expected?Math.min(100,Math.round(100*t.elapsed/t.expected)):0,over=t.expected&&t.elapsed>t.expected;
+   return `<div class="run">${chip(t)}<span class="bar${over?' over':''}" title="прошло ${hm(t.elapsed)} из ~${hm(t.expected)}"><i style="width:${p}%"></i></span><span class="m">${hm(t.elapsed)}${t.expected?' / ~'+hm(t.expected):''}${over?' (дольше обычного)':''}</span></div>`}).join('')||'<span class="idle">свободна</span>';
+  const qs=r.queued.map(t=>chip(t,t.starts_in!=null?'~'+hm(t.starts_in):'')).join('')||'<span class="idle">—</span>';
+  return `<tr><td class="br">${esc(r.repo)}<div class="m">слотов ${r.slots||1}${st?' · медиана '+hm(st.median):''}</div></td><td>${runs}</td><td>${r.queued.length?'<b>'+r.queued.length+'</b> ':''}${qs}</td><td>${r.postponed||'<span class="idle">—</span>'}</td>
+   <td class="free">${r.active.length||r.queued.length?(r.free_in!=null?'~'+hm(r.free_in):'?'):'<span class="idle">сейчас</span>'}${r.queued.length&&r.slot_free_in!=null?'<div class="m">слот — ~'+hm(r.slot_free_in)+'</div>':''}</td></tr>`}).join('')
+  :'<tr><td colspan="5" class="mute">Очередь пуста: ничего не собирается.</td></tr>'}
+async function showStats(){const r=await fetch('/api/queue-stats');const s=await r.json();
+ showInfo(Object.entries(s).sort((a,b)=>b[1].builds-a[1].builds).map(([k,v])=>`${k}: ${v.builds} сборок · медиана ${hm(v.median)} · на подзадачу ${hm(v.per_subtask)} · p90 ${hm(v.p90)}${v.median_wait!=null?' · ожидание '+hm(v.median_wait):''}`).join('\n')||'статистики пока нет')}
+async function load(){const r=await fetch('/api/queue');DATA=await r.json();render()}
+$('#all').checked=ALL;$('#all').onchange=e=>{ALL=e.target.checked;try{localStorage.setItem('rbQueueAll',ALL?'1':'0')}catch(x){}render()};
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+const ME=""" + json.dumps(settings.gitery_user()) + r""";
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,60000);
+</script></body></html>"""
+
 
 NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, мои баги, сводки задач'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
             ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
+            ('/queue', 'Очередь girar', 'Что собирается и ждёт сборки во всех ветках girar, оценка времени'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
@@ -2713,7 +2761,7 @@ TASKS_PAGE = PAGE.replace('<body><main>', '<body data-view="tasks"><main>', 1).r
     '<title>Задачи на проверку</title>', '<title>Задачи girar</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Доска пакетов</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
+for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
@@ -2751,6 +2799,15 @@ def main():
     else:
         print('kerberos: off, anyone who can open the page may use the buttons', flush=True)
     servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
+
+    def watch_queue():  # the girar queue of all users, every minute: build times per branch (girar_queue.py)
+        while True:
+            try:
+                girar_queue.poll()
+            except Exception as error:
+                print(f'girar queue: {type(error).__name__}: {error}', flush=True)
+            time.sleep(60)
+    threading.Thread(target=watch_queue, daemon=True).start()
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     for host in hosts:

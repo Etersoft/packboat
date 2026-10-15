@@ -40,6 +40,7 @@ FAIL_TTL = 60  # first retry after a failure; doubles up to the namespace TTL
 
 # How long an answer stays good, per service/kind of data (seconds; None - never expires).
 TTL = {
+    'girar-queue': 50,              # the build queue of all users (girar_queue.py, polled every minute)
     'taskoteka-tasks': 20,          # our task list (gita ls): changes with every action
     'taskoteka-task': 60,           # one task: state/try
     'taskoteka-final': None,        # DONE/DELETED tasks never change
