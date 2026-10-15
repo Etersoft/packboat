@@ -3,7 +3,9 @@
 
 Usage:
   board-card.py TASK --package "NAME OLD -> NEW" [--package ...] --dir PKGDIR [--dir ...]
-                --level new|version|spec|rework --comment TEXT [--history NAME ...]
+                --level new|version|spec|rework --comment TEXT [--history NAME ...] [--replace]
+  Calling it again for the same task ADDS the given packages to the card (packages join a task one by one);
+  --replace writes the card anew.
                 [--upstream 'TITLE|PROJECT|BUG,...' ...] [UPDATE_QUEUE]
 
 Every task sent to girar for review needs a card: without it the task is only
@@ -64,6 +66,8 @@ def main():
                         help='"TITLE|PROJECT|BUG,..." fix made in the package that should go upstream as a PR')
     parser.add_argument('--comment', required=True)
     parser.add_argument('--history', action='append')
+    parser.add_argument('--replace', action='store_true',
+                        help='replace the card (by default packages are added to an existing card of the task)')
     parser.add_argument('--hide', action='store_true', help='user hold: remove the card, never show the task')
     parser.add_argument('directory', nargs='?')
     args = parser.parse_args()
@@ -92,6 +96,16 @@ def update_card(board, args):
         card['source_warnings'] = args.source_warnings
     tasks = board.setdefault('tasks', [])
     old = next((t for t in tasks if int(t['task']) == args.task), None)
+    if old and not getattr(args, 'replace', False):
+        # packages join a task one by one: keep the ones already on the card (a line of the same package is
+        # replaced by the new one), the same for dirs and histories; the strongest level wins
+        names = {line.split()[0] for line in card['packages']}
+        card['packages'] = [line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
+        card['dirs'] = list(dict.fromkeys(old.get('dirs', []) + card['dirs']))
+        card['history'] = list(dict.fromkeys(old.get('history', []) + card['history']))
+        order = ('new', 'version', 'spec', 'rework')
+        if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']):
+            card['level'] = old['level']
     for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
         if old and old.get(key):
             card[key] = old[key]
