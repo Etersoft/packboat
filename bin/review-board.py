@@ -57,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cache  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import build_subtasks, full_tasks, remove, task_info, task_rows  # noqa: E402
+from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 import upstream_prs  # noqa: E402
 import package_busy  # noqa: E402
@@ -1271,6 +1271,38 @@ class Board:
         except (OSError, ValueError):
             return []
 
+    ORDER_MEANING = {'requested': 'принят, ждёт агента', 'attached': 'добавлен к уже идущей работе над пакетом',
+                     'working': 'агент работает', 'sent': 'собран и отправлен в girar (задача task)',
+                     'done': 'выполнен (в репозитории или ответ дан)', 'needs-user': 'нужен ответ заказчика (note)',
+                     'rejected': 'отклонён (note)'}
+
+    def order_status(self, order, full=False):
+        """An order with the state of its girar task and, once built, where to take the packages."""
+        order = dict(order, meaning=self.ORDER_MEANING.get(order.get('status'), ''))
+        task = order.get('task')
+        if not task:
+            return order
+        info = task_info(int(task)) or {}
+        url = f'https://git.altlinux.org/tasks/{task}/'
+        order['girar'] = {'task': int(task), 'state': info.get('state') or 'DONE?', 'try': info.get('try'),
+                          'branch': info.get('repo') or info.get('branch'), 'url': url,
+                          'subtasks': info.get('subtasks') if isinstance(info.get('subtasks'), str) else ''}
+        state = order['girar']['state']
+        if state in ('DONE', 'DONE?'):
+            order['artifacts'] = {'note': f"в репозитории {order['girar']['branch'] or 'Sisyphus'}: "
+                                          f"epm install {order['package']} (после ближайшей выкладки)"}
+        elif full or state in ('TESTED', 'EPERM', 'POSTPONED', 'FAILED', 'COMMITTING'):
+            rpms = listing(f'{url}build/repo/x86_64/RPMS.task/', r'href="([^"/?]+\.rpm)"')
+            if rpms:
+                order['artifacts'] = {
+                    'install': f'epm install {task}',
+                    'apt_repo': f'epm repo add {task}',
+                    'repo': f'{url}build/repo/',
+                    'rpms': [f'{url}build/repo/x86_64/RPMS.task/{r}' for r in rpms if '-debuginfo-' not in r],
+                    'note': 'пакеты задачи до коммита в репозиторий (x86_64 и noarch; другие архитектуры — '
+                            'build/repo/ARCH/RPMS.task/)'}
+        return order
+
     def add_order(self, name, text, user, source, attach=False):
         """A new build order: stored, written to the package history and sent to the main session as build-order.
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
@@ -1537,7 +1569,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/orders':
             self.send(200, ORDERS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/orders':
-            self.send(200, {'orders': self.board.orders()})
+            rows = {r['task']: r for r in self.board.gita_ls()[0]}
+            self.send(200, {'orders': [dict(o, meaning=self.board.ORDER_MEANING.get(o.get('status'), ''),
+                                            task_state=(rows.get(int(o['task'])) or {}).get('state') if o.get('task') else None)
+                                       for o in self.board.orders()]})
+        elif re.fullmatch(r'/api/orders/\d+', self.path):  # one order: status, girar task, where the packages are
+            ident = int(self.path.rsplit('/', 1)[1])
+            order = next((o for o in self.board.orders() if o['id'] == ident), None)
+            if not order:
+                return self.send(404, {'error': f'нет заказа #{ident}'})
+            self.send(200, self.board.order_status(order, full=True))
         elif self.path == '/prs':
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
@@ -2450,7 +2491,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 <input id="opkg" required pattern="[A-Za-z0-9_.+\-]+" placeholder="например, python3-module-sly или authentik" autocomplete="off">
 <label for="otext"><b>Комментарий</b> <span class="mute">— что сделать: версия, ссылка на апстрим, баг, особенности</span></label>
 <textarea id="otext" placeholder="Например: «собрать новый пакет из https://github.com/…», «обновить до 2.0, нужен для …» (Ctrl+Enter — отправить)"></textarea>
-<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}.</span><span class="spacer"></span><button class="primary" id="osend">Заказать</button></div></form>
+<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}; состояние и где взять пакеты до коммита — GET /api/orders/ID (docs/orders-api.md).</span><span class="spacer"></span><button class="primary" id="osend">Заказать</button></div></form>
 <table class="ord"><thead><tr><th>#</th><th>Пакет</th><th>Комментарий</th><th>Состояние</th><th>Кто, когда</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
