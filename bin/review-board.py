@@ -1622,9 +1622,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/api/orders':
             rows = {r['task']: r for r in self.board.gita_ls()[0]}
             cards = {int(c['task']) for c in self.board.review()}
+            open_ = [d for d in self.board.review('decisions') if not d.get('answer')]
+            def questions(o):  # open board questions of the order: its package, or "#ID" / "order ID" in the id/title
+                mark = re.compile(rf"(#|order[-_ ]?|заказ[а-я]* ?#?){o['id']}\b", re.I)
+                return [{k: d.get(k) for k in ('id', 'title', 'text', 'options', 'at')} for d in open_
+                        if o['package'] in (d.get('packages') or []) or mark.search(d.get('id', '') + ' ' + d.get('title', ''))]
             self.send(200, {'orders': [dict(o, meaning=self.board.ORDER_MEANING.get(o.get('status'), ''),
                                             task_state=(rows.get(int(o['task'])) or {}).get('state') if o.get('task') else None,
-                                            card=bool(o.get('task')) and int(o['task']) in cards)
+                                            card=bool(o.get('task')) and int(o['task']) in cards, questions=questions(o))
                                        for o in self.board.orders()]})
         elif re.fullmatch(r'/api/orders/\d+', self.path):  # one order: status, girar task, where the packages are
             ident = int(self.path.rsplit('/', 1)[1])
@@ -2611,7 +2616,7 @@ load();setInterval(load,600000);
 
 
 ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Заказы</title>') + r"""
-.ord td{vertical-align:top;font-size:14px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
+.ord td{vertical-align:top;font-size:14px}.oq{margin:8px 0 0;padding:8px 10px;border:1px solid var(--warn,#c80);border-radius:8px;background:var(--card)}.oq .txt{margin:4px 0;font-size:13px}.oq textarea{width:100%;min-height:48px;margin:6px 0 4px}.oqo{display:flex;flex-wrap:wrap;gap:6px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
 .orderform input,.orderform textarea{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .orderform textarea{min-height:70px}.orderform .actions{display:flex;gap:10px;align-items:center}
@@ -2635,9 +2640,19 @@ const OST={requested:'принят',attached:'добавлен к текущей
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
-  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
+// an open board question of the order: answer it right here (the same /api/decision as «Требуется решение»)
+function ordQuestion(d){return `<div class="oq"><b>Вопрос: ${esc(d.title)}</b><div class="txt">${esc(d.text||'')}</div>
+ <div class="oqo">${(d.options||[]).map((o,i)=>`<button class="sm${i===0?' primary':''}" data-o="${esc(o)}" onclick="ordDecide('${esc(d.id)}',this.dataset.o,this)" ${i===0?'title="рекомендация"':''}>${esc(o)}</button>`).join('')}</div>
+ <textarea placeholder="Свой ответ или комментарий… (Ctrl+Enter)" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();ordDecide('${esc(d.id)}','',this)}"></textarea>
+ <button class="sm" onclick="ordDecide('${esc(d.id)}','',this)">Ответить комментарием</button></div>`}
+async function ordDecide(id,answer,el){const box=el.closest('.oq'),text=box.querySelector('textarea').value||'';if(!answer&&!text.trim()){toast('Напишите ответ');return}
+ box.querySelectorAll('button,textarea').forEach(x=>x.disabled=true);
+ try{const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
+  toast(r.ok?'Ответ передан':'Ошибка: '+(j.error||r.status));if(r.ok)load();else box.querySelectorAll('button,textarea').forEach(x=>x.disabled=false)}
+ catch(x){toast('Ошибка сети: '+x);box.querySelectorAll('button,textarea').forEach(x=>x.disabled=false)}}
 async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!package_)return;
  const b=$('#osend');b.disabled=true;b.innerHTML='<span class="spin"></span>отправляю…';
  try{if(await submitOrder(package_,text,'form')){$('#opkg').value='';$('#otext').value='';load()}}
