@@ -198,6 +198,22 @@ class Settings:
     def hasher_dir(self):
         return self.path('HASHER_DIR') or self.tmp_base() / 'hasher-sisyphus-64'
 
+    def package_dir(self, name):
+        """Local checkout of package NAME: PACKAGE_ROOT/CATEGORY/NAME, else the shallowest match in
+        PACKAGE_ROOT/dirs.cache (what dirs_search.sh reads; deeper ones are old copies like DONE.1.39/NAME);
+        None when there is none."""
+        root = self.path('PACKAGE_ROOT')
+        if not root:
+            return None
+        found = next((d for d in sorted(root.glob(f'*/{name}')) if (d / '.git').exists()), None)
+        if found:
+            return found
+        try:
+            hits = [line[2:-5] for line in (root / 'dirs.cache').read_text().splitlines() if line.endswith(f'/{name}/.git')]
+        except OSError:
+            hits = []
+        return root / min(hits, key=lambda h: h.count('/')) if hits else None
+
 
 SETTINGS = Settings.load()
 
@@ -210,7 +226,7 @@ state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS
 orders_file = SETTINGS.orders_file
 queues, latest_queue, update_queue = SETTINGS.queues, SETTINGS.latest_queue, SETTINGS.update_queue
 require_queue = SETTINGS.require_queue
-tmp_base, hasher_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir
+tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
 
 DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
            'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'latest_queue', 'update_queue', 'hasher_dir')

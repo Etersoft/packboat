@@ -90,6 +90,8 @@ def update_card(board, args):
     if args.level in ('version', 'spec') and all(re.match(r'\S+ (->|\S+ \(new package\))', line) and
                                                 not re.match(r'\S+ \S+ ->', line) for line in args.package):
         args.level = 'new'
+    if not args.dir:  # the card's «Diff коммита» needs the checkouts: find them when not given
+        args.dir = [str(d) for d in (settings.package_dir(line.split()[0]) for line in args.package) if d]
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     if getattr(args, 'source_warnings', None):

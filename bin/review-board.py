@@ -983,16 +983,18 @@ class Board:
     # top level only: bundled/vendored trees carry their own *.patch files
     PACKAGING_PATHS = ['.gear', ':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', 'patches']
 
-    def release_diff(self, directory, name, label, tag):
-        """Parts for one package: the list of the release's commits (since the Sisyphus base), then the diff
-        of every commit that changes packaging (spec, .gear, patches); source imports are only listed."""
+    def release_diff(self, directory, name, label, tag, since=None):
+        """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
+        SINCE - the release a branch has now), then the diff of every commit that changes packaging (spec,
+        .gear, patches); source imports are only listed."""
         git = lambda *args: subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True,
                                            timeout=120).stdout.strip()
         head = git('rev-parse', tag + '^{commit}')
         if not head:
             return [f'### {name} {label}\nнет коммита {tag}']
         # base: the previous release tag (NAME-less EVR tag before this one), else the gear/sisyphus fork point
-        previous = git('describe', '--tags', '--abbrev=0', '--match', '*-alt*', head + '^')
+        previous = since if since and git('rev-parse', '-q', '--verify', since + '^{commit}') else \
+            git('describe', '--tags', '--abbrev=0', '--match', '*-alt*', head + '^')
         base = git('rev-parse', previous + '^{commit}') if previous else ''
         if not base:
             base = git('merge-base', head, 'refs/remotes/gear/sisyphus')
@@ -1395,11 +1397,24 @@ class Board:
             card = self.mentee_card(task)
             if card:
                 return self.mentee_diff(card)
+        if item and not item.get('dirs'):  # card without dirs: find the checkouts of its packages
+            item = dict(item, dirs=[str(d) for d in (settings.package_dir(line.split()[0])
+                                                     for line in item.get('packages', [])) if d])
         if not item or not item.get('dirs'):
-            return 404, 'нет каталогов пакетов (dirs в review-board.json)'
+            return 404, 'нет локальных каталогов пакетов задачи'
         rows, _ = self.gita_ls()
         live = next((row for row in rows if row['task'] == task), {})
         tags = dict(re.findall(r'(\S+?)(?:\.git)?=(\S+)', live.get('subtasks', '')))
+        branch = live.get('branch') or 'sisyphus'
+        have = {}
+        if branch != 'sisyphus':  # a branch task: show what the branch gets on top of its current release
+            try:
+                from altrepo_sync import versions
+                found = versions([Path(d).name for d in item['dirs']], 3600)
+                have = {n: next((f"{v['version']}-{v['release']}" for v in (r or {}).get('versions', []) if v['branch'] == branch), None)
+                        for n, r in found.items()}
+            except Exception as error:
+                print(f'diff: {branch} versions: {error}', flush=True)
         parts = []
         for directory in item['dirs']:
             name = Path(directory).name
@@ -1416,7 +1431,8 @@ class Board:
                 label, tag = (f'{tag} (src.rpm, без тега)', found) if found else (tag, tag)
             else:
                 label = tag
-            parts.extend(self.release_diff(directory, name, label, tag))
+            parts.extend(self.release_diff(directory, name, label + (f' (в {branch} сейчас {have[name]})' if have.get(name) else ''),
+                                           tag, have.get(name)))
         return 200, '\n'.join(parts)
 
 
@@ -2175,7 +2191,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
-  <span class="spacer"></span>${(t.dirs||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
+  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
