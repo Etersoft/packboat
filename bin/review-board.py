@@ -2644,11 +2644,11 @@ function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textConten
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
 // an open board question of the order: answer it right here (the same /api/decision as «Требуется решение»)
-function ordQuestion(d){return `<div class="oq"><b>Вопрос: ${esc(d.title)}</b><div class="txt">${esc(d.text||'')}</div>
- <div class="oqo">${(d.options||[]).map((o,i)=>`<button class="sm${i===0?' primary':''}" data-o="${esc(o)}" onclick="ordDecide('${esc(d.id)}',this.dataset.o,this)" ${i===0?'title="рекомендация"':''}>${esc(o)}</button>`).join('')}</div>
- <textarea placeholder="Свой ответ или комментарий… (Ctrl+Enter)" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();ordDecide('${esc(d.id)}','',this)}"></textarea>
- <button class="sm" onclick="ordDecide('${esc(d.id)}','',this)">Ответить комментарием</button></div>`}
-async function ordDecide(id,answer,el){const box=el.closest('.oq'),text=box.querySelector('textarea').value||'';if(!answer&&!text.trim()){toast('Напишите ответ');return}
+function ordQuestion(d){return `<div class="oq" data-id="${esc(d.id)}"><b>Вопрос: ${esc(d.title)}</b><div class="txt">${esc(d.text||'')}</div>
+ <div class="oqo">${(d.options||[]).map((o,i)=>`<button class="sm${i===0?' primary':''}" data-o="${esc(o)}" onclick="ordDecide(this.dataset.o,this)" ${i===0?'title="рекомендация"':''}>${esc(o)}</button>`).join('')}</div>
+ <textarea placeholder="Свой ответ или комментарий… (Ctrl+Enter)" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();ordDecide('',this)}"></textarea>
+ <button class="sm" onclick="ordDecide('',this)">Ответить комментарием</button></div>`}
+async function ordDecide(answer,el){const box=el.closest('.oq'),id=box.dataset.id,text=box.querySelector('textarea').value||'';if(!answer&&!text.trim()){toast('Напишите ответ');return}
  box.querySelectorAll('button,textarea').forEach(x=>x.disabled=true);
  try{const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
   toast(r.ok?'Ответ передан':'Ошибка: '+(j.error||r.status));if(r.ok)load();else box.querySelectorAll('button,textarea').forEach(x=>x.disabled=false)}
