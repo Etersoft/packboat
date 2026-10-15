@@ -1420,6 +1420,31 @@ class Board:
         return 200, '\n'.join(parts)
 
 
+BOARD_CCACHE = 'MEMORY:review-board'
+
+
+def private_ccache():
+    """Keep gssproxy's service credentials out of the user's ticket cache.
+
+    The gssproxy interposer stores the proxied HTTP/ credentials in the default ccache; for the board that
+    was the user's KEYRING:persistent collection, where the HTTP/ cache became the primary one and the
+    user's own ticket was lost. The board itself gets a MEMORY cache; child processes (lavtomate_api and
+    others that need the user's ticket) still get the user's cache."""
+    user = os.environ.get('KRB5CCNAME')
+    os.environ['KRB5CCNAME'] = BOARD_CCACHE
+    init = subprocess.Popen.__init__
+
+    def popen(self, *args, env=None, **kwargs):
+        env = dict(os.environ if env is None else env)
+        if env.get('KRB5CCNAME') == BOARD_CCACHE:
+            if user:
+                env['KRB5CCNAME'] = user
+            else:
+                env.pop('KRB5CCNAME')
+        init(self, *args, env=env, **kwargs)
+    subprocess.Popen.__init__ = popen
+
+
 class Kerberos:
     """SPNEGO acceptor: returns the client principal or None."""
     def __init__(self, keytab, principals):
@@ -1432,6 +1457,7 @@ class Kerberos:
             os.environ['KRB5_KTNAME'] = keytab
         else:
             os.environ.setdefault('GSS_USE_PROXY', 'yes')
+            private_ccache()
         self.error = None
         try:
             self.credentials = gssapi.Credentials(usage='accept')
