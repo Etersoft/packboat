@@ -1606,8 +1606,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, ORDERS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/orders':
             rows = {r['task']: r for r in self.board.gita_ls()[0]}
+            cards = {int(c['task']) for c in self.board.review()}
             self.send(200, {'orders': [dict(o, meaning=self.board.ORDER_MEANING.get(o.get('status'), ''),
-                                            task_state=(rows.get(int(o['task'])) or {}).get('state') if o.get('task') else None)
+                                            task_state=(rows.get(int(o['task'])) or {}).get('state') if o.get('task') else None,
+                                            card=bool(o.get('task')) and int(o['task']) in cards)
                                        for o in self.board.orders()]})
         elif re.fullmatch(r'/api/orders/\d+', self.path):  # one order: status, girar task, where the packages are
             ident = int(self.path.rsplit('/', 1)[1])
@@ -2557,7 +2559,7 @@ const OST={requested:'принят',attached:'добавлен к текущей
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
-  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${x.task?` <a href="${TASKURL}${esc(x.task)}/" target="_blank">#${esc(x.task)}</a>`:''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
 async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!package_)return;
