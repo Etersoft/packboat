@@ -1367,14 +1367,23 @@ class Kerberos:
     def __init__(self, keytab, principals):
         import gssapi  # python3-module-gssapi; only needed when enabled
         self.gssapi = gssapi
-        if keytab:
+        # our own keytab only when configured and present; otherwise gssproxy accepts the sign-in
+        # (GSS_USE_PROXY=yes, a [service/...] section for this user in /etc/gssproxy): the HTTP/ keys of
+        # the machine account stay unreadable for the board (Etersoft #19686)
+        if keytab and os.path.exists(keytab):
             os.environ['KRB5_KTNAME'] = keytab
-        self.credentials = gssapi.Credentials(usage='accept')
+        else:
+            os.environ.setdefault('GSS_USE_PROXY', 'yes')
+        self.error = None
+        try:
+            self.credentials = gssapi.Credentials(usage='accept')
+        except gssapi.exceptions.GSSError as error:  # no keytab and no gssproxy service for us: read-only
+            self.credentials, self.error = None, str(error)
         self.principals = set(principals)  # extra allowed principals (REVIEW_BOARD_PRINCIPALS)
         self.owner = pwd.getpwuid(os.getuid()).pw_name  # the user the board runs as
 
     def accept(self, header):
-        if not header or not header.startswith('Negotiate '):
+        if not header or not header.startswith('Negotiate ') or self.credentials is None:
             return None, None
         try:
             context = self.gssapi.SecurityContext(creds=self.credentials, usage='accept')
@@ -2462,7 +2471,11 @@ def main():
     if settings.flag('REVIEW_BOARD_KERBEROS'):
         keytab = settings.path('REVIEW_BOARD_KEYTAB')
         Handler.kerberos = Kerberos(str(keytab) if keytab else '', principals)
-        print(f'kerberos: on, write access: {Handler.kerberos.owner}@*'
+        if Handler.kerberos.error:
+            print(f'kerberos: NO credentials to accept sign-ins ({Handler.kerberos.error[:200]}): read-only, '
+                  'buttons refuse; set REVIEW_BOARD_KEYTAB or a gssproxy service for this user', flush=True)
+        print('kerberos: on' + (' via gssproxy' if os.environ.get('GSS_USE_PROXY') == 'yes' else '')
+              + f', write access: {Handler.kerberos.owner}@*'
               + (f' + {" ".join(principals)}' if principals else ''), flush=True)
     else:
         print('kerberos: off, anyone who can open the page may use the buttons', flush=True)
