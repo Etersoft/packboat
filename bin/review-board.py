@@ -562,11 +562,9 @@ class Board:
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item)} for item in self.review('pending')]
         decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
-        for d in decisions:  # same card as in review: the task's own card, or packages' rdeps/docker
+        for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
-            if card:
-                review.remove(card)
-            else:
+            if not card:
                 card = {'packages': d.get('packages', []), 'history': d.get('packages', []),
                         'rdeps': self.rdeps(d.get('packages', []))}
                 card['docker'] = self.docker_tests(card)
@@ -2171,16 +2169,21 @@ async function groupCommit(btn){const list=[...SEL].sort();
  btn.textContent='Commit одной задачей';
  toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load()}
-function questionHtml(d){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
+function questionHtml(d,inCard){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
-  <textarea id="dt-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
+  <textarea id="${inCard?'dtc':'dt'}-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
+function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).state||'';
+ return `<div class="card" id="dq-${esc(d.id)}"><div class="top"><a class="task" href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку»">#${t}</a><span class="pkgs">${esc((c.packages||[]).join(', '))}</span><span class="spacer"></span>${st?`<span class="st ${esc(st)}">${esc(st)}</span>`:''}</div>
+  ${questionHtml(d)}<div class="actions"><a href="/review#card-${t}" onclick="return goCard(${t})">карточка задачи #${t} →</a>${(c.history||[]).map(h=>` · <a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join('')}<span class="spacer"></span></div></div>`}
+// open questions of a task are shown (and answerable) on its card too
+function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt((d.card||{}).task||d.task,10)===parseInt(t.task,10)).map(d=>questionHtml(d,true)).join('')}
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
- patch($('#decisions'),`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?reviewCard(d.card,questionHtml(d)):`<div class="card">
+ patch($('#decisions'),`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?rdepsHtml(d.card)+dockerHtml(d.card)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>')}
 // the question block stays dimmed and locked (spinner on the pressed button) until the page data is reloaded
-async function decide(id,answer,btn){const text=(document.getElementById('dt-'+id)||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
+async function decide(id,answer,btn){const text=((btn.closest('.decision')||document).querySelector('textarea')||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
  const box=btn.closest('.decision'),ctl=[...box.querySelectorAll('button,textarea')],was=ctl.map(x=>x.disabled),label=btn.innerHTML;
  const unlock=()=>{box.classList.remove('busy');ctl.forEach((x,i)=>x.disabled=was[i]);btn.innerHTML=label};
  box.classList.add('busy');ctl.forEach(x=>x.disabled=true);btn.innerHTML='<span class="spin"></span>'+label;
@@ -2203,7 +2206,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
-  ${q}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
+  ${q||cardQuestions(t)}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
