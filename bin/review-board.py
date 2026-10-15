@@ -1527,7 +1527,14 @@ class Handler(BaseHTTPRequestHandler):
                 agents = json.loads((self.board.directory / 'agents.json').read_text())
             except (OSError, ValueError):
                 agents = []
-            self.send(200, [a for a in agents if not a.get('done')])
+            try:
+                queued = json.loads((self.board.directory / 'agent-queue.json').read_text())
+            except (OSError, ValueError):
+                queued = []
+            limit = int(settings.get('AGENT_CONCURRENCY') or 4)
+            self.send(200, [a for a in agents if not a.get('done')]
+                      + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued')} | {'waiting': True,
+                         'limit': limit} for q in queued])
         elif self.path.startswith('/api/work'):
             self.send(200, {'work': local_work(), 'at': datetime.now().strftime('%H:%M:%S')})
         elif self.path.startswith('/api/my-bugs'):
@@ -2056,7 +2063,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div></td><td><span class="st BUILDING">агент</span></td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div></td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:'<span class="st BUILDING">агент</span>'}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
