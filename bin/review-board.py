@@ -1568,6 +1568,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/review':
             self.send(200, REVIEW_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/tasks':
+            self.send(200, TASKS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/ftbfs' or self.path.startswith('/api/ftbfs?'):
@@ -1878,7 +1880,7 @@ PAGE = r'''<!doctype html>
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
-.layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}[data-view=main] #reviewsec{display:none}[data-view=review] #queue,[data-view=review] #mybugs,[data-view=review] #work,[data-view=review] #decisions,[data-view=review] #othersec,[data-view=review] #reviewlink{display:none}[data-view=review] .layout{display:block}[data-view=review] #center{position:static;max-height:none;overflow:visible}#reviewlink{margin:8px 0 14px;font-size:15px}#reviewlink a.big{font-weight:600}
+.layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decisions,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
 #queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}#center{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;overscroll-behavior:contain;padding-right:4px}#queue,#mybugs{overscroll-behavior:contain}
@@ -1954,14 +1956,14 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div id="center">
 <div id="work"></div>
 <div id="decisions"></div>
-<div id="reviewlink"></div>
+<div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
-<h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
-<table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
 </section>
-<section id="othersec"><h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
+<section id="taskssec"><h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
+<table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
+<h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table></section>
 </div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute">баги…</span></div></aside></div>
 </main>
@@ -2005,6 +2007,9 @@ const VIEW=document.body.dataset.view||'main';
 function topbarHeight(){const b=document.querySelector('.topbar');document.documentElement.style.setProperty('--tb',(b?b.offsetHeight:64)+'px')}
 topbarHeight();addEventListener('resize',topbarHeight);
 if(VIEW==='main'&&location.hash.startsWith('#card-'))location.replace('/review'+location.hash);
+function tasksSummary(s){const el=$('#taskslink');if(!el)return;const o=s.other||[],c=s.committed||[];
+ const by=st=>o.filter(t=>t.state===st).length;
+ el.innerHTML=`<a class="big" href="/tasks">Задачи girar · ${o.length+c.length}</a> · отправлены в Sisyphus ${c.length} · остальные ${o.length}`+['FAILED','EPERM','TESTED'].filter(st=>by(st)).map(st=>` · <span class="st ${st}">${st} ${by(st)}</span>`).join('')}
 function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=>list.filter(t=>(t.live||{}).state===s).length;
  const rw=list.filter(t=>t.rework&&t.rework.status!=='done').length;
  el.innerHTML=`<a class="big" href="/review">Задачи на проверку · ${list.length}</a>`+[['TESTED',by('TESTED')],['FAILED',by('FAILED')],['EPERM',by('EPERM')],['POSTPONED',by('POSTPONED')]].filter(x=>x[1]).map(x=>` · <span class="st ${x[0]}">${x[0]} ${x[1]}</span>`).join('')+(rw?` · переделка ${rw}`:'')}
@@ -2019,6 +2024,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
  $('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
+ tasksSummary(s);
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  $('#committed').innerHTML=cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join('');
  $('#other').innerHTML=s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('');}
@@ -2566,8 +2572,9 @@ load();setInterval(load,30000);
 </script></body></html>"""
 
 
-NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, остальные задачи, мои баги'),
+NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, мои баги, сводки задач'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
+            ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
@@ -2609,9 +2616,11 @@ loadWatch();setInterval(loadWatch,30000);
 
 
 REVIEW_PAGE = PAGE.replace('<body><main>', '<body data-view="review"><main>', 1).replace('@@NAV / ', '@@NAV /review ', 1)
+TASKS_PAGE = PAGE.replace('<body><main>', '<body data-view="tasks"><main>', 1).replace('@@NAV / ', '@@NAV /tasks ', 1).replace(
+    '<title>Задачи на проверку</title>', '<title>Задачи girar</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Доска пакетов</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
+for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
