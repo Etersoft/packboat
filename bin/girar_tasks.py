@@ -22,11 +22,11 @@ import asyncio
 import json
 import re
 import sys
-import time
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cache  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
 from altrepo_sync import dump, run, taskoteka  # noqa: E402
@@ -34,24 +34,24 @@ from altrepo_sync import dump, run, taskoteka  # noqa: E402
 TASKS_URL = 'https://git.altlinux.org/tasks'
 USER = settings.gitery_user()  # girar login: GITERY_USER, else the MAINTAINER nick
 FULL_TTL = 120  # s: a full record is reused while state/try/iter are the same (approvals may lag that long)
-_full = {}      # id -> (state, try, iter, time, record)
-_denials = {}   # (id, try, iter) -> unmet approvals of that run (the log does not change)
+# Caches are files (scripts/cache.py), shared by the board and every script:
+#   taskoteka-full/ID-STATE-TRY-ITER  FULL_TTL     girar-events/ID.TRY.ITER  for good (a run's log never changes)
+#   taskoteka-task/ID                 60 s (task_info, full_tasks)
 
 
 def fetch(url):
-    try:
-        with urllib.request.urlopen(url, timeout=10) as reply:
-            return reply.read().decode(errors='replace')
-    except OSError:
-        return ''
+    with urllib.request.urlopen(url, timeout=10) as reply:
+        return reply.read().decode(errors='replace')
 
 
 def denials(task):
-    """{subtask: ('any', [builders]) or ('all', [groups])} from the acl check of the last run."""
-    key = (task['id'], task['try'], task['iter'])
-    if key not in _denials:
-        _denials[key] = _read_denials(task)
-    return _denials[key]
+    """{subtask: ('any', [builders]) or ('all', [groups])} from the acl check of the last run ({} when the
+    log can't be read now: the failure is not remembered as an answer)."""
+    try:
+        return cache.cached('girar-events', f"{task['id']}.{task['try']}.{task['iter']}",
+                            lambda: _read_denials(task), ttl=None)
+    except cache.Unavailable:
+        return {}
 
 
 def _read_denials(task):
@@ -77,17 +77,14 @@ def _read_denials(task):
 def _details(tasks, fresh=False):
     """Full records and unmet approvals of TESTED/EPERM tasks, concurrently (cached, see FULL_TTL)."""
     wanted = [t for t in tasks if t['state'] in ('TESTED', 'EPERM')]
-    now = time.time()
 
     async def gather(repo):
         async def one(task):
-            cached = _full.get(task['id'])
-            if (not fresh and cached and cached[:3] == (task['state'], task['try'], task['iter'])
-                    and now - cached[3] < FULL_TTL):
-                full = cached[4]
-            else:
+            key = f"{task['id']}-{task['state']}-{task['try']}-{task['iter']}"
+            has, full, current, _ = cache.status('taskoteka-full', key, ttl=FULL_TTL)
+            if fresh or not current:
                 full = dump(await repo.taskoteka.tasks(task_id=task['id']))
-                _full[task['id']] = (task['state'], task['try'], task['iter'], now, full)
+                cache.cached('taskoteka-full', key, lambda: full, ttl=FULL_TTL, refresh=True)
             unmet = await asyncio.to_thread(denials, task) if task['state'] == 'EPERM' else {}
             return task['id'], full, unmet
         return await asyncio.gather(*(one(t) for t in wanted), return_exceptions=True)
@@ -158,15 +155,29 @@ def full_tasks(user=USER, state=None, repo=None):
     of USER, requested concurrently."""
     params = {k: v for k, v in (('user', user), ('state', state), ('repo', repo)) if v}
     ids = taskoteka('get', '/tasks', {**params, 'brief': 'true'}) or []
+    found = {i: cache.status('taskoteka-task', i) for i in ids}
+    missing = [i for i, (has, value, fresh, failing) in found.items() if not fresh]
 
     async def gather(repo_):
-        return await asyncio.gather(*(repo_.taskoteka.tasks(task_id=i) for i in ids), return_exceptions=True)
-    return [dump(task) for task in (run(gather) if ids else []) if not isinstance(task, BaseException)]
+        return await asyncio.gather(*(repo_.taskoteka.tasks(task_id=i) for i in missing), return_exceptions=True)
+    for i, task in zip(missing, run(gather) if missing else []):
+        if not isinstance(task, BaseException):
+            found[i] = (True, cache.cached('taskoteka-task', i, lambda task=task: dump(task), refresh=True), True, False)
+    return [value for has, value, *_ in found.values() if has and value]
+
+
+def task_full(task):
+    """The raw taskoteka record of TASK (subtasks as a dict), cached a minute; {} if unknown or unavailable."""
+    try:
+        return dict(cache.cached('taskoteka-task', int(task), lambda: dump(taskoteka('tasks', task_id=int(task))))
+                    or {})
+    except cache.Unavailable:
+        return {}
 
 
 def task_info(task):
     """One task in full ({} if girar doesn't know it); approvals and unmet approvals in the row."""
-    full = taskoteka('tasks', task_id=int(task))
+    full = task_full(task)
     if not full:
         return {}
     full['id'] = full['taskid']
@@ -194,3 +205,18 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+
+
+def listing(url, pattern):
+    """Sorted unique matches of PATTERN in the girar directory listing URL (cached 5 min, 'girar-listing';
+    [] while it fails and nothing is cached)."""
+    try:
+        page = cache.cached('girar-listing', url, lambda: fetch(url), text=True)
+    except cache.Unavailable:
+        return []
+    return sorted(set(re.findall(pattern, page)))
+
+
+def build_subtasks(task):
+    """Subtask numbers of the girar build directory of TASK."""
+    return sorted(listing(f'{TASKS_URL}/{task}/build/', r'href="(\d+)/"'), key=int)

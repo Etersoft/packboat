@@ -26,17 +26,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
+import netlog  # noqa: E402
 import settings  # noqa: E402
 
 
 def source_warnings(task):
     """Packages built in Sisyphus from src.rpm (scripts/package-source.py) but sent to TASK from git."""
     import importlib.util
-    from altrepo_sync import taskoteka
+    from girar_tasks import task_full
     spec = importlib.util.spec_from_file_location('package_source', Path(__file__).resolve().parent / 'package-source.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    data = taskoteka('tasks', task_id=task) or {}
+    data = task_full(task)
     if data.get('repo') != 'sisyphus':
         return []
     warnings = []
@@ -52,6 +53,7 @@ def source_warnings(task):
 
 
 def main():
+    netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('task', type=int)
     parser.add_argument('--package', action='append', required=True)

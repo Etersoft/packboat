@@ -8,14 +8,11 @@
 
 The bug list comes from RDB (bug/bugzilla_by_package, open, all products: Sisyphus and branches), the text
 from Bugzilla through lavtomate (scripts/lavtomate_api.py). With --queue (or --write UPDATE_QUEUE) the result is
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import netlog  # noqa: E402
-netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 saved to UPDATE_QUEUE/evidence/bugs/PACKAGE.md, and a pointer is appended once to
 history/PACKAGE.md of this repository (one history per package) so update/review agents see it.
 """
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -23,6 +20,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cache  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
@@ -43,8 +41,9 @@ def open_bugs(name):
 
 
 def comments(bug_id):
-    """Comments through lavtomate (bugzilla.altlinux.org shows scripts a JS security check)."""
-    return [dict(comment, creator=comment.get('author', '')) for comment in bug_comments(bug_id)]
+    """Comments through lavtomate (bugzilla.altlinux.org shows scripts a JS security check), cached an hour."""
+    return cache.cached('bugzilla-comments', bug_id, lambda: [dict(comment, creator=comment.get('author', ''))
+                                                               for comment in bug_comments(bug_id)])
 
 
 def markdown(name, bugs):
@@ -115,10 +114,13 @@ def main():
     queue = args.queue or args.write
     found = 0
     for name in dict.fromkeys(names):
-        try:
-            bugs = open_bugs(name)
+        try:  # the same evidence/bugs/NAME.json the board shows, at most an hour old here
+            record = cache.cached('rdb-bugs', name, lambda name=name: {
+                'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'bugs': open_bugs(name)},
+                path=queue / 'evidence/bugs' / f'{name}.json' if queue else None, ttl=cache.HOUR)
+            bugs = record['bugs']
             text = markdown(name, bugs)
-        except (RuntimeError, ValueError, KeyError) as error:
+        except (cache.Unavailable, RuntimeError, ValueError, KeyError) as error:
             print(f'{name}: {error}', file=sys.stderr)
             continue
         found += len(bugs)

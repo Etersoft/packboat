@@ -18,11 +18,11 @@ import argparse
 import subprocess
 import json
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cache  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
@@ -47,27 +47,28 @@ def fetch(name):
 
 
 def cached(directory, name, max_age=MAX_AGE_HOURS, refresh=True):
-    """Cached record for NAME; fetched (and stored) when missing or older than max_age hours."""
+    """Record for NAME in evidence/rdeps (scripts/cache.py: fetched when missing or older than max_age hours,
+    the old record while RDB fails); refresh=False only reads what is there (None when nothing)."""
     path = Path(directory) / 'evidence/rdeps' / f'{name}.json'
-    try:
-        record = json.loads(path.read_text())
-        if time.time() - path.stat().st_mtime < max_age * 3600 or not refresh:
-            return record
-    except (OSError, ValueError):
-        if not refresh:
-            return None
-    record = fetch(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1) + '\n')
-    tmp.replace(path)
-    return record
+    if not refresh:
+        has, value, _, _ = cache.status('rdb-rdeps', name, path=path)
+        return value if has else None
+    return cache.cached('rdb-rdeps', name, lambda: fetch(name), path=path, ttl=max_age * 3600, refresh=not max_age)
 
 
 def norebuild(name):
-    acl = subprocess.run(['ssh', '-n', settings.girar_host(), 'acl', 'sisyphus', name, 'show'],
-                         capture_output=True, text=True, timeout=60).stdout
-    return '@norebuild' in acl.split()
+    """Is @norebuild in the Sisyphus ACL of NAME (cached a day)?"""
+    def fetch():
+        result = subprocess.run(['ssh', '-n', settings.girar_host(), 'acl', 'sisyphus', name, 'show'],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip()[-200:] or f'ssh exit {result.returncode}')
+        return '@norebuild' in result.stdout.split()
+    try:
+        return cache.cached('girar-acl', f'sisyphus-{name}', fetch)
+    except cache.Unavailable as error:
+        print(f'acl {name}: {error}', file=sys.stderr)
+        return False
 
 
 def main():

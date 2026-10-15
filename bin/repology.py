@@ -11,8 +11,8 @@
   repology.py outdated [--maintainer M] [--json]
       our Sisyphus packages Repology considers outdated (M: NICK or NICK@altlinux.org, default - us)
 
-Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day in
-~/.cache/alt-packaging-agents/repology/ (--refresh skips the cache). Repology data is noisy: a project can
+Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day (scripts/cache.py
+'repology', --refresh asks again; while Repology fails the last answer is used). Repology data is noisy: a project can
 join neighbouring packages (certbot + acme), so names are chosen by name match and a guess is flagged
 (exact: False). The client keeps Repology's rate limit (1 request / 1.25 s); requests go to the netlog.
 """
@@ -20,7 +20,6 @@ join neighbouring packages (certbot + acme), so names are chosen by name match a
 import argparse
 import asyncio
 import atexit
-import hashlib
 import json
 import re
 import sys
@@ -29,10 +28,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cache  # noqa: E402
 import netlog  # noqa: E402
 
-CACHE = Path.home() / '.cache/alt-packaging-agents/repology'
-TTL = 86400
 ALT_REPO = 'altsisyphus'
 # distro families shown by default and their repository for `alt --repo FAMILY`
 DISTROS = ('fedora', 'aur', 'arch', 'rosa', 'ubuntu', 'debian')
@@ -87,17 +85,7 @@ def _client():
 
 
 def _cached(key, compute):
-    path = CACHE / (re.sub(r'[^\w.+-]', '_', key)[:120] + '-' + hashlib.sha1(key.encode()).hexdigest()[:8] + '.json')
-    if not refresh:
-        try:
-            if time.time() - path.stat().st_mtime < TTL:
-                return json.loads(path.read_text())
-        except (OSError, ValueError):
-            pass
-    value = compute()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, default=sorted, ensure_ascii=False))
-    return value
+    return cache.cached('repology', key, compute, refresh=refresh)
 
 
 def _dump(packages):

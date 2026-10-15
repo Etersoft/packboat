@@ -40,7 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
-from altrepo_sync import rdb, rdb_many  # noqa: E402
+from altrepo_sync import rdb, versions  # noqa: E402
+from girar_tasks import build_subtasks, listing  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 import package_groups  # noqa: E402
@@ -77,24 +78,14 @@ def _versions_of(data):
 
 
 def rdb_versions(name):
-    key = ('rdb', name)
-    if key in CACHE and time.time() - CACHE[key][0] < 600:
-        return CACHE[key][1]
-    try:  # retries are in altrepo_sync; None (404) or an error leaves no versions
-        versions = _versions_of(rdb('get', '/site/source_package_versions', {'name': name}))
-    except Exception:
-        versions = {}
-    CACHE[key] = (time.time(), versions)
-    return versions
+    """{branch: version-release} of NAME (RDB through altrepo_sync.versions, cached 10 min)."""
+    return rdb_versions_many([name])[name]
 
 
 def rdb_versions_many(names):
-    """{name: {branch: version-release}} for all names, requested concurrently."""
-    stale = [n for n in dict.fromkeys(names) if not (('rdb', n) in CACHE and time.time() - CACHE[('rdb', n)][0] < 600)]
-    answers = rdb_many('get', stale, args=lambda n: (('/site/source_package_versions', {'name': n}), {}))
-    for name, data in answers.items():
-        CACHE[('rdb', name)] = (time.time(), {} if isinstance(data, BaseException) else _versions_of(data))
-    return {n: CACHE[('rdb', n)][1] for n in names}
+    """{name: {branch: version-release}} for all names (cached answers reused, the rest requested together)."""
+    answers = versions(names)
+    return {n: _versions_of(answers.get(n)) for n in names}
 
 
 def changelog(spec_text):
@@ -250,11 +241,7 @@ def http_get(url, limit=None):
 
 
 def rpm_links(url):
-    try:
-        page = http_get(url).decode(errors='replace')
-    except Exception:
-        return []
-    return sorted(set(re.findall(r'href="([^"/?]+\.rpm)"', page)))
+    return listing(url, r'href="([^"/?]+\.rpm)"')
 
 
 def rpm_header(url):
@@ -280,7 +267,7 @@ def rpm_query(path, fmt=None, *options):
 def sisyphus_build_task(name, evr):
     """girar task that built NAME-EVR in Sisyphus (RDB), or None."""
     try:
-        data = rdb('get', '/site/source_package_versions', {'name': name})
+        data = versions([name])[name]
         pkghash = next(v['pkghash'] for v in data['versions']
                        if v['branch'] == 'sisyphus' and f"{v['version']}-{v['release']}" == evr)
         info = rdb('get', f'/site/package_info/{pkghash}', {'branch': 'sisyphus'})
@@ -291,11 +278,7 @@ def sisyphus_build_task(name, evr):
 
 def task_srpm(task, name, evr):
     """URL of NAME-EVR.src.rpm among the subtasks of the girar TASK."""
-    try:
-        page = http_get(f'{GIRAR}/{task}/build/').decode(errors='replace')
-    except Exception:
-        return None
-    for sub in sorted(set(re.findall(r'href="(\d+)/"', page)), key=int):
+    for sub in build_subtasks(task):
         url = f'{GIRAR}/{task}/build/{sub}/x86_64/srpm/'
         if f'{name}-{evr}.src.rpm' in rpm_links(url):
             return url + f'{name}-{evr}.src.rpm'

@@ -24,7 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
-from altrepo_sync import rdb_many, taskoteka  # noqa: E402
+import cache  # noqa: E402
+from altrepo_sync import taskoteka, versions  # noqa: E402
+from girar_tasks import task_rows  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,12 +42,9 @@ def queue_module():
 
 
 def sisyphus_version(name, release=False):
-    """Sisyphus version (VERSION-RELEASE with release) of NAME in RDB (None: unknown, 404 or RDB unavailable)."""
-    return _sisyphus(rdb_many('get', [name], args=_versions_args).get(name), release)
-
-
-def _versions_args(name):
-    return ('/site/source_package_versions', {'name': name}), {}
+    """Sisyphus version (VERSION-RELEASE with release) of NAME in RDB (None: unknown, 404 or RDB unavailable),
+    cached 10 min (scripts/cache.py)."""
+    return _sisyphus(versions([name]).get(name), release)
 
 
 def _sisyphus(data, release=False):
@@ -55,12 +54,31 @@ def _sisyphus(data, release=False):
                  for v in data.get('versions', []) if v.get('branch') == 'sisyphus'), None)
 
 
+_open = None
+
+
 def task_state(task):
-    """girar task state from the tasks API (DONE before RDB shows the version)."""
+    """girar task state (DONE before RDB shows the version): our open tasks come from one task list request;
+    a task missing there is asked alone, and DONE/DELETED - final - is remembered for good."""
+    global _open
+    if _open is None:
+        try:
+            _open = {int(row['task']): row['state'] for row in task_rows()}
+        except Exception:
+            _open = {}
+    if int(task) in _open:
+        return _open[int(task)]
     try:
-        return (taskoteka('tasks', task_id=int(task)) or {}).get('state')
-    except Exception:
+        return cache.cached('taskoteka-final', task, lambda: _final_state(task), ttl=None)
+    except cache.Unavailable:
         return None
+
+
+def _final_state(task):
+    state = (taskoteka('tasks', task_id=int(task)) or {}).get('state') or 'DELETED'
+    if state not in ('DONE', 'DELETED'):
+        raise RuntimeError(f'#{task} is {state}: not final, not cached')  # backoff, asked again later
+    return state
 
 
 def cards(board):
@@ -87,6 +105,8 @@ def sync(directory, dry_run=False):
         if name not in inventory:
             continue
         row = overrides.setdefault(name, {})
+        if row.get('status') == 'done' and str(row.get('existing_task')) == str(task):
+            continue  # already recorded as done: nothing to ask
         state = task_state(task)
         # a release-only build (bug fix, NMU: 6.0.2-alt1 -> 6.0.2-alt2) is in Sisyphus only with its release
         in_sisyphus = (sisyphus_version(name, release=True) == evr if '-alt' in evr
@@ -111,10 +131,11 @@ def sync(directory, dry_run=False):
     carded = {name for name, *_ in cards(board)}
     candidates = [p for p in inventory.values() if p.get('status') not in FINAL and p.get('target_version')
                   and p['name'] not in carded]
-    answers = rdb_many('get', [p['name'] for p in candidates], args=_versions_args)
-    versions = {name: _sisyphus(data) for name, data in answers.items()}
+    # hundreds of names every board refresh: an hour-old answer is enough to notice a publication
+    current_versions = {name: _sisyphus(data) for name, data in
+                        versions([p['name'] for p in candidates], ttl=cache.HOUR).items()}
     for package in candidates:
-        current = versions.get(package['name'])
+        current = current_versions.get(package['name'])
         if current and queue.compare_versions(current, package['target_version']) in (0, 1):
             row = overrides.setdefault(package['name'], {})
             for key in ('execution', 'build', 'review', 'user_hold'):

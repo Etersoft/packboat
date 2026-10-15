@@ -15,7 +15,13 @@ Rules, the same for every service:
     meanwhile the last good value is returned (stale beats nothing), without one the error is raised
     as Unavailable;
   - refresh=True (scripts' --refresh/--force) asks the service now, failure backoff included.
-Values are JSON. The file holds the value itself, so files under UPDATE_QUEUE/evidence keep their format.
+Values are JSON; text=True keeps a str as a plain text file (beehive lists and logs). The file holds the
+value itself, so files under UPDATE_QUEUE/evidence keep their format.
+
+Why not a ready module: requests-cache caches only `requests` (we use eget, aiohttp, ssh, git);
+cachetools is in-memory only; dogpile.cache and diskcache have TTLs and single-flight, but a failing
+creator raises to the caller - no stale value and no backoff, which is the point here; diskcache would also
+turn the evidence files others read into sqlite rows.
 """
 
 import fcntl
@@ -36,6 +42,9 @@ FAIL_TTL = 60  # first retry after a failure; doubles up to the namespace TTL
 TTL = {
     'taskoteka-tasks': 20,          # our task list (gita ls): changes with every action
     'taskoteka-task': 60,           # one task: state/try
+    'taskoteka-final': None,        # DONE/DELETED tasks never change
+    'taskoteka-full': 120,          # full record of a TESTED/EPERM task (approvals)
+    'girar-events': None,           # events.TRY.ITER.log of a run
     'girar-listing': 5 * 60,        # git.altlinux.org/tasks/N/build/ listings
     'girar-acl': DAY,               # ssh girar acl BRANCH NAME show
     'rdb-versions': 10 * 60,        # source_package_versions
@@ -43,6 +52,7 @@ TTL = {
     'rdb-bugs': 12 * HOUR,          # bugs of a package
     'rdb-my-bugs': HOUR,            # bugs by maintainer
     'rdb-misc': HOUR,
+    'bugzilla-comments': HOUR,      # bug texts through lavtomate
     'beehive': HOUR,                # FTBFS lists
     'beehive-log': None,            # build logs of an EVR never change
     'github-prs': HOUR,
@@ -63,8 +73,8 @@ def _safe(key):
     return name if name == key else f'{name}-{hashlib.sha1(key.encode()).hexdigest()[:8]}'
 
 
-def path_of(namespace, key):
-    return ROOT / namespace / f'{_safe(key)}.json'
+def path_of(namespace, key, text=False):
+    return ROOT / namespace / (_safe(key) + ('' if text else '.json'))
 
 
 def _ttl(namespace, ttl):
@@ -78,17 +88,18 @@ def _age(path):
         return None
 
 
-def _read(path):
+def _read(path, text=False):
     try:
-        return True, json.loads(path.read_text())
+        data = path.read_text(errors='replace')
+        return True, data if text else json.loads(data)
     except (OSError, ValueError):
         return False, None
 
 
-def _write(path, value):
+def _write(path, value, text=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=sorted) + '\n')
+    tmp.write_text(value if text else json.dumps(value, ensure_ascii=False, indent=1, default=sorted) + '\n')
     tmp.replace(path)
 
 
@@ -97,16 +108,21 @@ def _fail_state(path):
     return state if ok and isinstance(state, dict) else None
 
 
+def pending(namespace, key, path=None):
+    """Is a background refresh of KEY running (refresh_later)?"""
+    return (namespace, str(path or key)) in _pending
+
+
 def _backoff(state, ttl):
     wait = FAIL_TTL * 2 ** max(0, state.get('count', 1) - 1)
-    return min(wait, ttl) if ttl else wait
+    return min(wait, ttl or DAY)
 
 
-def status(namespace, key, *, path=None, ttl=...):
+def status(namespace, key, *, path=None, ttl=..., text=False):
     """(has_value, value, fresh, failing) without fetching."""
-    path = Path(path) if path else path_of(namespace, key)
+    path = Path(path) if path else path_of(namespace, key, text)
     ttl = _ttl(namespace, ttl)
-    has, value = _read(path)
+    has, value = _read(path, text)
     age = _age(path)
     fresh = has and (ttl is None or (age is not None and age < ttl))
     state = _fail_state(path)
@@ -114,22 +130,23 @@ def status(namespace, key, *, path=None, ttl=...):
     return has, value, fresh, failing
 
 
-def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False):
-    """The answer of FETCH() for KEY: from the cache while fresh, else fetched (see the module rules)."""
-    path = Path(path) if path else path_of(namespace, key)
+def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False, text=False, stale=True):
+    """The answer of FETCH() for KEY: from the cache while fresh, else fetched (see the module rules);
+    stale=False: a failure raises Unavailable even when an old answer exists (security checks)."""
+    path = Path(path) if path else path_of(namespace, key, text)
     ttl = _ttl(namespace, ttl)
-    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl)
+    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl, text=text)
     if fresh and not refresh:
         return value
     if failing and not refresh:
-        if has:
+        if has and stale:
             return value
         raise Unavailable(f'{namespace} {key}: {(_fail_state(path) or {}).get("error", "failed")} (retry later)')
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + '.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not refresh:  # another process may have fetched it while we waited
-            has, value, fresh, _ = status(namespace, key, path=path, ttl=ttl)
+            has, value, fresh, _ = status(namespace, key, path=path, ttl=ttl, text=text)
             if fresh:
                 return value
         fail = path.with_name(path.name + '.fail')
@@ -138,10 +155,10 @@ def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False):
         except Exception as error:  # noqa: BLE001 - any failure of the service is remembered the same way
             state = _fail_state(path) or {}
             _write(fail, {'at': time.time(), 'count': state.get('count', 0) + 1, 'error': f'{type(error).__name__}: {error}'[:500]})
-            if has:
+            if has and stale:
                 return value
             raise Unavailable(f'{namespace} {key}: {error}') from error
-        _write(path, value)
+        _write(path, value, text)
         fail.unlink(missing_ok=True)
         return value
 
@@ -150,11 +167,11 @@ _pending = set()
 _pending_lock = threading.Lock()
 
 
-def refresh_later(namespace, key, fetch, *, path=None, ttl=..., default=None):
+def refresh_later(namespace, key, fetch, *, path=None, ttl=..., default=None, text=False, force=False):
     """For a long-lived process (the board): return what is cached now (DEFAULT when nothing) and, when it is
-    stale and not failing, fetch it in a background thread. One thread per key at a time."""
-    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl)
-    if not fresh and not failing:
+    stale and not failing (or FORCE), fetch it in a background thread. One thread per key at a time."""
+    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl, text=text)
+    if force or (not fresh and not failing):
         token = (namespace, str(path or key))
         with _pending_lock:
             start = token not in _pending
@@ -162,7 +179,7 @@ def refresh_later(namespace, key, fetch, *, path=None, ttl=..., default=None):
         if start:
             def run():
                 try:
-                    cached(namespace, key, fetch, path=path, ttl=ttl)
+                    cached(namespace, key, fetch, path=path, ttl=ttl, refresh=force, text=text)
                 except Unavailable:
                     pass
                 finally:
@@ -208,3 +225,39 @@ def memo(namespace, ttl=...):
         wrapper.cache_clear = store.clear
         return wrapper
     return decorate
+
+
+def eget(url, timeout=600):
+    """Text of URL by eget; an error or an empty answer raises."""
+    import subprocess
+    result = subprocess.run(['eget', '-q', '-O-', url], capture_output=True, timeout=timeout)
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError(f'eget {url}: exit {result.returncode}, {len(result.stdout)} bytes')
+    return result.stdout.decode(errors='replace')
+
+
+def main():
+    """cache.py get NAMESPACE URL [--path FILE] [--refresh] - for shell scripts: the cached text of URL
+    (the same file other scripts use when --path is given), prints its path; exit 1 when unavailable."""
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('get')
+    p.add_argument('namespace', choices=sorted(TTL))
+    p.add_argument('url')
+    p.add_argument('--path', type=Path)
+    p.add_argument('--refresh', action='store_true')
+    args = parser.parse_args()
+    path = args.path or path_of(args.namespace, args.url, text=True)
+    try:
+        cached(args.namespace, args.url, lambda: eget(args.url), path=path, text=True, refresh=args.refresh)
+    except Unavailable as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(path)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

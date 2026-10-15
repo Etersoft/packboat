@@ -54,10 +54,11 @@ import urllib.request
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cache  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import full_tasks, task_rows  # noqa: E402
-from altrepo_sync import rdb, taskoteka  # noqa: E402
+from girar_tasks import build_subtasks, full_tasks, task_info, task_rows  # noqa: E402
+from altrepo_sync import rdb  # noqa: E402
 import upstream_prs  # noqa: E402
 import package_busy  # noqa: E402
 import settings  # noqa: E402
@@ -174,7 +175,9 @@ OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
 MAINTAINER_NICK = settings.nick()  # MAINTAINER of config.local.md, else %packager of ~/.rpmmacros
 UPDATE_ALSO_FOR = settings.update_also_for()  # maintainers whose packages are updated too
 ROOT = Path(__file__).resolve().parent.parent
-FTBFS_URL = 'https://git.altlinux.org/beehive/stats/Sisyphus-x86_64/ftbfs-joined'
+
+
+eget_text = cache.eget
 
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
@@ -184,57 +187,29 @@ def card_packages(item):
 class Board:
     def __init__(self, directory):
         self.directory = directory
-        self.rdeps_pending = set()
-        self.bugs_pending = set()
         self.sync_at = 0
         self.lock = threading.Lock()
         self.ls_at = 0
         self.ls_rows = []
         self.ls_error = None
-        self.subtasks_cache = {}
         self.cleaning = set()
 
     def rdeps(self, names):
-        """Cached reverse dependencies; missing or stale ones are fetched in the background."""
+        """Cached reverse dependencies; missing or stale ones are fetched in the background (scripts/cache.py)."""
         result = {}
         for name in names:
-            record = RDEPS.cached(self.directory, name, refresh=False)
+            record = cache.refresh_later('rdb-rdeps', name, lambda name=name: RDEPS.fetch(name),
+                                         path=self.directory / 'evidence/rdeps' / f'{name}.json')
             if record:
                 result[name] = record
-            path = self.directory / 'evidence/rdeps' / f'{name}.json'
-            stale = not record or time.time() - path.stat().st_mtime > RDEPS.MAX_AGE_HOURS * 3600
-            if stale and name not in self.rdeps_pending:
-                self.rdeps_pending.add(name)
-                threading.Thread(target=self.fetch_rdeps, args=(name,), daemon=True).start()
         return result
 
-    def fetch_rdeps(self, name):
-        try:
-            RDEPS.cached(self.directory, name, max_age=0)
-        except Exception as error:  # RDB is down or slow: keep the old record, retry on next refresh
-            print(f'rdeps {name}: {error}', flush=True)
-        finally:
-            self.rdeps_pending.discard(name)
-
     def ftbfs(self):
-        """Sisyphus FTBFS list of beehive: {name: {'evr', 'weeks'}}, cached 6 h in evidence/ftbfs-joined."""
-        path = self.directory / 'evidence/ftbfs-joined'
-        try:
-            stale = time.time() - path.stat().st_mtime > 6 * 3600
-        except OSError:
-            stale = True
-        if stale and not getattr(self, 'ftbfs_pending', False):
-            self.ftbfs_pending = True
-            def fetch():
-                try:
-                    text = subprocess.run(['eget', '-O-', FTBFS_URL], capture_output=True, text=True,
-                                          timeout=120).stdout
-                    if text.strip():
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_text(text)
-                finally:
-                    self.ftbfs_pending = False
-            threading.Thread(target=fetch, daemon=True).start()
+        """Sisyphus FTBFS list of beehive: {name: {'evr', 'weeks'}} - the ftbfs-joined of the FTBFS page
+        (scripts/cache.py 'beehive', refreshed in the background)."""
+        path = self.FTBFS_CACHE / 'ftbfs-joined'
+        cache.refresh_later('beehive', 'ftbfs-joined', lambda: eget_text(self.BEEHIVE_STATS + 'ftbfs-joined'),
+                            path=path, text=True)
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -252,28 +227,17 @@ class Board:
         """Open ALT Bugzilla bugs on the maintainer's packages (RDB bugzilla_by_maintainer, by ACL),
         cached 1 h in evidence/my-bugs.json and refreshed in the background."""
         path = self.directory / 'evidence/my-bugs.json'
-        try:
-            record = json.loads(path.read_text())
-            stale = time.time() - path.stat().st_mtime > 3600
-        except (OSError, ValueError):
-            record, stale = {'bugs': []}, True
-        if stale and MAINTAINER_NICK and not getattr(self, 'my_bugs_pending', False):
-            self.my_bugs_pending = True
-            def fetch():
-                try:
-                    data = rdb('get', '/bug/bugzilla_by_maintainer',
-                               {'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}, timeout=180) or {}
-                    bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
-                                                      'last_changed', 'assignee', 'reporter', 'product')}
-                            for bug in data.get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
-                    bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(json.dumps({'maintainer': MAINTAINER_NICK, 'bugs': bugs}, ensure_ascii=False))
-                except Exception as error:
-                    print(f'my bugs: {error}', flush=True)
-                finally:
-                    self.my_bugs_pending = False
-            threading.Thread(target=fetch, daemon=True).start()
+
+        def fetch():
+            data = rdb('get', '/bug/bugzilla_by_maintainer',
+                       {'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}, timeout=180) or {}
+            bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
+                                              'last_changed', 'assignee', 'reporter', 'product')}
+                    for bug in data.get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
+            bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
+            return {'maintainer': MAINTAINER_NICK, 'bugs': bugs}
+        record = dict((cache.refresh_later('rdb-my-bugs', MAINTAINER_NICK, fetch, path=path) if MAINTAINER_NICK
+                       else None) or {'bugs': []})
         try:
             record['at'] = datetime.fromtimestamp(path.stat().st_mtime).strftime('%d.%m %H:%M')
         except OSError:
@@ -358,18 +322,12 @@ class Board:
         refreshed in the background) and the ids the new changelog entry closes."""
         result = {}
         for name in card_packages(item):
-            path = self.directory / 'evidence/bugs' / f'{name}.json'
-            try:
-                record = json.loads(path.read_text())
-                stale = time.time() - path.stat().st_mtime > 12 * 3600
-            except (OSError, ValueError):
-                record, stale = None, True
+            record = cache.refresh_later('rdb-bugs', name, lambda name=name: {
+                'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'bugs': BUGS.open_bugs(name)},
+                path=self.directory / 'evidence/bugs' / f'{name}.json')
             if record is not None:
                 result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee', 'product')}
                                 for bug in record.get('bugs', [])]
-            if stale and name not in self.bugs_pending:
-                self.bugs_pending.add(name)
-                threading.Thread(target=self.fetch_bugs, args=(name,), daemon=True).start()
         # bugs closed by the changelog entries newer than the card's old version ("NAME OLD -> NEW")
         old = {m[1]: m[2] for m in (re.match(r'(\S+) (\S+) ->', line) for line in item.get('packages', [])) if m}
         closes = set()
@@ -390,18 +348,6 @@ class Board:
         ftbfs = self.ftbfs()
         return {'packages': result, 'closes': sorted(closes),
                 'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
-
-    def fetch_bugs(self, name):
-        try:
-            bugs = BUGS.open_bugs(name)
-            path = self.directory / 'evidence/bugs' / f'{name}.json'
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                                        'bugs': bugs}, indent=2, ensure_ascii=False) + '\n')
-        except Exception as error:  # RDB down: keep the old record
-            print(f'bugs {name}: {error}', flush=True)
-        finally:
-            self.bugs_pending.discard(name)
 
     def docker_tests(self, item):
         """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
@@ -439,17 +385,8 @@ class Board:
             return self.ls_rows, self.ls_error
 
     def subtask_ids(self, task):
-        """Subtask numbers from the girar build directory (cached 5 min) for log links."""
-        cached = self.subtasks_cache.get(task)
-        if cached and time.time() - cached[0] < 300:
-            return cached[1]
-        try:
-            with urllib.request.urlopen(f'{GIRAR}{task}/build/', timeout=10) as reply:
-                ids = sorted(set(re.findall(r'href="(\d+)/"', reply.read().decode())), key=int)
-        except (OSError, ValueError):
-            ids = []
-        self.subtasks_cache[task] = (time.time(), ids)
-        return ids
+        """Subtask numbers from the girar build directory (girar_tasks.build_subtasks, cached 5 min) for log links."""
+        return build_subtasks(task)
 
     RDEPS_TASK = ROOT / 'scripts/rdeps-task.py'
 
@@ -854,20 +791,11 @@ class Board:
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
     def task_info(self, task):
-        """Owner, state and dates of a girar task (tasks API, cached 5 min)."""
-        key = ('info', task)
-        cached = self.subtasks_cache.get(key)
-        if cached and time.time() - cached[0] < 300:
-            return cached[1]
-        try:
-            data = taskoteka('tasks', task_id=int(task)) or {}
-            # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
-            info = {'owner': data.get('owner'), 'state': data.get('state'), 'created': (data.get('created') or '')[:10],
-                    'updated': (data.get('build_time') or data.get('created') or '')[:10]} if data else {}
-        except Exception:  # network, API
-            info = {}
-        self.subtasks_cache[key] = (time.time(), info)
-        return info
+        """Owner, state and dates of a girar task (girar_tasks.task_info, cached a minute)."""
+        data = task_info(task)
+        # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
+        return {'owner': data.get('owner'), 'state': data.get('state'), 'created': (data.get('created') or '')[:10],
+                'updated': (data.get('build_time') or data.get('created') or '')[:10]} if data else {}
 
     @staticmethod
     def older(left, right):
@@ -1040,7 +968,6 @@ class Board:
     BEEHIVE_LOGS = 'https://git.altlinux.org/beehive/logs/Sisyphus/{arch}/latest/error/'
     FTBFS_ARCHES = ('x86_64', 'i586')
     FTBFS_CACHE = Path.home() / '.cache/alt-packaging-agents/beehive'
-    FTBFS_MAX_AGE = 3600
 
     def ftbfs_requests(self):
         try:
@@ -1065,31 +992,20 @@ class Board:
                                 r'installed \(but|bad exit status|cannot|unmet|conflicts|but it is not', line)]
         return '\n'.join(picked[-15:] or [line for line in lines[max(0, end - 20):end] if not noise.search(line)][-15:])[-3000:]
 
-    def cached_get(self, url, path, max_age):
-        """Download url into the cache unless a fresh enough copy is there; returns the path or None."""
-        try:  # eget keeps the server's mtime, so the age is checked against our own download time
-            fetched = path.with_name(path.name + '.fetched').stat().st_mtime if max_age else 0
-            if path.stat().st_size and (max_age is None or time.time() - fetched < max_age):
-                return path
-        except OSError:
-            pass
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + '.part')
-        result = subprocess.run(['eget', '-q', '-O', str(tmp), url], capture_output=True, timeout=600)
-        if result.returncode == 0 and tmp.exists() and tmp.stat().st_size:
-            tmp.replace(path)
-            path.with_name(path.name + '.fetched').touch()
-            return path
-        tmp.unlink(missing_ok=True)
+    def cached_get(self, url, path, namespace='beehive', force=False):
+        """URL into PATH through scripts/cache.py (NAMESPACE TTL, failure backoff); the path or None."""
+        try:
+            cache.cached(namespace, url, lambda: eget_text(url), path=path, text=True, refresh=force)
+        except cache.Unavailable as error:
+            print(f'beehive: {error}', flush=True)
         return path if path.exists() else None
 
     def ftbfs_fetch(self, force=False):
         """Refresh stats and error-log listings from beehive (at most hourly unless forced)."""
-        age = 0 if force else self.FTBFS_MAX_AGE
         for name in ('ftbfs-joined', 'ftbfs-since'):
-            self.cached_get(self.BEEHIVE_STATS + name, self.FTBFS_CACHE / name, age)
+            self.cached_get(self.BEEHIVE_STATS + name, self.FTBFS_CACHE / name, force=force)
         for arch in self.FTBFS_ARCHES:
-            self.cached_get(self.BEEHIVE_LOGS.format(arch=arch), self.FTBFS_CACHE / f'error-{arch}.html', age)
+            self.cached_get(self.BEEHIVE_LOGS.format(arch=arch), self.FTBFS_CACHE / f'error-{arch}.html', force=force)
 
     def ftbfs_background(self, force=False):
         if getattr(self, 'ftbfs_refreshing', False):
@@ -1112,7 +1028,7 @@ class Board:
         if arch not in self.FTBFS_ARCHES or '/' in name or name.startswith('.'):
             return None
         return self.cached_get(self.BEEHIVE_LOGS.format(arch=arch) + urllib.parse.quote(name),
-                               self.FTBFS_CACHE / 'logs' / arch / name, None)
+                               self.FTBFS_CACHE / 'logs' / arch / name, 'beehive-log')
 
     def ftbfs_reason(self, arch, name):
         path = self.ftbfs_log_path(arch, name)
@@ -1122,11 +1038,11 @@ class Board:
         """Sisyphus FTBFS from beehive (cached locally), with error logs per arch."""
         base = self.FTBFS_CACHE
         if fetch:
-            marker = base / 'ftbfs-joined.fetched'
-            if not (base / 'ftbfs-joined').exists():
+            has, _, fresh, failing = cache.status('beehive', 'ftbfs-joined', path=base / 'ftbfs-joined', text=True)
+            if not has and not failing:
                 self.ftbfs_fetch()
                 self.ftbfs_background()  # prefetch our logs
-            elif not marker.exists() or time.time() - marker.stat().st_mtime > self.FTBFS_MAX_AGE:
+            elif not fresh and not failing:
                 self.ftbfs_background()
         try:
             joined = (base / 'ftbfs-joined').read_text(errors='replace').splitlines()
@@ -1162,10 +1078,10 @@ class Board:
                 if log['cached']:
                     path = base / 'logs' / arch / log['file']
                     key = (str(path), path.stat().st_mtime)
-                    cache = self.__dict__.setdefault('reason_cache', {})
-                    if key not in cache:
-                        cache[key] = self.log_reason(path)
-                    reason = cache[key]
+                    reasons = self.__dict__.setdefault('reason_cache', {})
+                    if key not in reasons:
+                        reasons[key] = self.log_reason(path)
+                    reason = reasons[key]
                     break
             who = next((nick for nick in acl if nick in mine), None)
             tasks = [{'task': row['task'], 'state': row['state'], 'branch': row['branch']} for row in rows_ls

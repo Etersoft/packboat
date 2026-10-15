@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package_groups  # noqa: E402
+import netlog  # noqa: E402
 import settings  # noqa: E402
 
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
@@ -96,6 +97,7 @@ def _busy(names, directory=None, skip=(), rows=None):
 
 
 def main():
+    netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('names', nargs='+')
     parser.add_argument('--queue', type=Path)

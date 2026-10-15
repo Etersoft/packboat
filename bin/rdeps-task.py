@@ -26,6 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import netlog  # noqa: E402
 import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 from girar_tasks import task_info  # noqa: E402
@@ -182,6 +183,7 @@ def cleanup(directory):
 
 
 def main():
+    netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('create')

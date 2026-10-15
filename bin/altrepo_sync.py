@@ -185,3 +185,32 @@ def taskoteka(method, *args, timeout=60, **kwargs):
     """Call a taskoteka method ('tasks', 'owners', 'health'; 'get' with a route)."""
     _client()
     return _run(_repo.taskoteka, method, args, kwargs, timeout)
+
+
+def versions(names, ttl=...):
+    """{name: RDB source_package_versions answer (None for 404)} through scripts/cache.py ('rdb-versions',
+    10 min unless TTL): cached answers are reused, the missing ones fetched together; a name RDB fails on
+    keeps its last answer, or is left out."""
+    import cache
+    names = list(dict.fromkeys(names))
+    result, missing = {}, []
+    for name in names:
+        has, value, fresh, failing = cache.status('rdb-versions', name, ttl=ttl)
+        if fresh or (failing and has):
+            result[name] = value
+        elif not failing:
+            missing.append(name)
+    answers = rdb_many('get', missing, args=lambda name: (('/site/source_package_versions', {'name': name}), {}))
+    for name, answer in answers.items():
+        try:  # stores the answer, or remembers the failure (backoff) and gives the stale one
+            result[name] = cache.cached('rdb-versions', name, lambda answer=answer: _raise_or(answer), ttl=ttl,
+                                        refresh=True)
+        except cache.Unavailable:
+            pass
+    return result
+
+
+def _raise_or(answer):
+    if isinstance(answer, BaseException):
+        raise answer
+    return answer

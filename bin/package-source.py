@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 import settings  # noqa: E402
+import cache  # noqa: E402
 from altrepo_sync import rdb  # noqa: E402
 
 ME = settings.gitery_user()
@@ -33,11 +34,15 @@ def exists(kind, name):
         return subprocess.run(['git', 'ls-remote', '--heads', url], capture_output=True, timeout=60,
                               env={'GIT_TERMINAL_PROMPT': '0', 'PATH': '/usr/bin:/bin'}).returncode == 0
     except subprocess.TimeoutExpired:
-        return None
+        raise RuntimeError(f'git ls-remote {url}: timeout')  # not cached as an answer
 
 
-def package_source(name, me=ME):
-    """{'source': 'srpm'|'gear'|'none', 'evidence': text, 'history': [...]}"""
+def package_source(name, me=ME, fresh=False):
+    """{'source': 'srpm'|'gear'|'none', 'evidence': text, 'history': [...]}, cached a day (scripts/cache.py)."""
+    return cache.cached('package-source', f'{name}-{me}', lambda: _package_source(name, me), refresh=fresh)
+
+
+def _package_source(name, me):
     data = rdb('get', '/task/progress/find_tasks', {'input': name, 'branch': 'sisyphus', 'state': ['DONE'],
                                                     'tasks_limit': 30}) or {}
     history = []

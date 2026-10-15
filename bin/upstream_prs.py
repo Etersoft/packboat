@@ -23,38 +23,36 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import cache  # noqa: E402
 import settings  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
 GITHUB_USER = settings.github_user()  # empty: no PR lookups
-CACHE = Path.home() / '.cache/alt-packaging-agents/upstream-prs.json'
-CACHE_TTL = 3600
 RECENT_DAYS = 30
 HISTORY = settings.history_dir()
 
 
 def our_prs(force=False):
-    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first ([] without GITHUB_USER)."""
+    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first ([] without GITHUB_USER);
+    GitHub search is cached an hour (scripts/cache.py 'github-prs'), the old list while it fails."""
     if not GITHUB_USER:
         return []
     try:
-        cached = json.loads(CACHE.read_text())
-        if not force and time.time() - cached['at'] < CACHE_TTL:
-            return cached['prs']
-    except (OSError, ValueError, KeyError):
-        cached = None
+        return cache.cached('github-prs', GITHUB_USER, _search, refresh=force)
+    except cache.Unavailable:
+        return []
+
+
+def _search():
     prs = []
     for page in (1, 2, 3):
         url = (f'https://api.github.com/search/issues?q=is:pr+author:{GITHUB_USER}'
                f'&sort=created&order=desc&per_page=100&page={page}')
         request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
                                                        'User-Agent': 'alt-packaging-agents'})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                items = json.load(response).get('items', [])
-        except Exception:  # rate limit, network: keep the old list
-            return cached['prs'] if cached else []
+        with urllib.request.urlopen(request, timeout=30) as response:  # rate limit, network: raises
+            items = json.load(response).get('items', [])
         for item in items:
             repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
             merged = (item.get('pull_request') or {}).get('merged_at')
@@ -64,8 +62,6 @@ def our_prs(force=False):
                         'draft': item.get('draft', False)})
         if len(items) < 100:
             break
-    CACHE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE.write_text(json.dumps({'at': time.time(), 'prs': prs}, ensure_ascii=False))
     return prs
 
 
