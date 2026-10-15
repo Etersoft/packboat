@@ -1754,8 +1754,8 @@ PAGE = r'''<!doctype html>
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
 .layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
-@media (max-width:900px){.layout{grid-template-columns:1fr}}
-#queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 76px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+@media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
+#queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}#center{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;overscroll-behavior:contain;padding-right:4px}#queue,#mybugs{overscroll-behavior:contain}
 #queue h3{font-size:13px;margin:12px 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;cursor:pointer}
 #queue h3:first-child{margin-top:0}
 .qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
@@ -1825,7 +1825,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
-<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div>
+<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div id="center">
 <div id="work"></div>
 <div id="decisions"></div>
 <header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
