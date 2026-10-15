@@ -164,6 +164,7 @@ def load_module(name, filename):
 
 
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
+EVENTS = load_module('board_events', 'board-events.py')
 SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
 BRANCH = load_module('branch_watch', 'branch-watch.py')
 BUGS = load_module('package_bugs', 'package-bugs.py')
@@ -1470,6 +1471,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
+            self.send(200, EVENTS.summary(self.board.directory))
         elif self.path.startswith('/api/agents'):
             try:
                 agents = json.loads((self.board.directory / 'agents.json').read_text())
@@ -1728,7 +1731,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
-.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
+.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
@@ -2335,11 +2338,31 @@ def topbar(active, refresh_title):
                    f'{" aria-current=\"page\"" if path == active else ""}>{label}</a>'
                    for path, label, hint in NAV_TABS)
     return (f'<nav class="topbar" aria-label="Разделы доски"><a class="brand" href="/">Доска пакетов</a>'
-            f'<div class="tabs">{tabs}</div><span class="spacer"></span><span class="mute" id="upd"></span>'
+            f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
+            '<a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help">проверка входа…</span></span>'
             f'<button id="refresh" title="{refresh_title}">Обновить</button></nav>'
             # narrow screens: the tab row scrolls, keep the active tab in view
-            '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>')
+            '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>'
+            + WATCH_JS)
+
+
+# the session's watch over the events: not-taken count with the oldest age, watching or not, what it is busy with
+WATCH_JS = r'''<script>
+async function loadWatch(){const el=document.getElementById('watch');if(!el)return;let w;
+ try{const r=await fetch('/api/watch');if(!r.ok)return;w=await r.json()}catch(e){return}
+ const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-Date.parse(t))/60000);return m<60?m+' мин':Math.floor(m/60)+' ч '+(m%60)+' мин'};
+ const old=w.oldest?(Date.now()-Date.parse(w.oldest))/60000:0;
+ const parts=[];
+ parts.push(w.watching?'<span class="dot ok"></span>сессия следит':'<span class="dot bad"></span>сессия не следит'+(w.heartbeat?' '+ago(w.heartbeat):''));
+ if(w.status)parts.push('<span class="wst">'+w.status.replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;')+'</span>');
+ if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано, старейшее '+ago(w.oldest));
+ el.innerHTML=parts.join(' · ');el.hidden=false;
+ el.className='watch'+(!w.watching||old>10?' alarm':w.pending?' warn':'');
+ el.title=(w.watching?'Основная сессия ждёт события доски (сигнал '+ago(w.heartbeat)+' назад)':'Основная сессия сейчас не ждёт события доски: новые заказы и переделки лежат, пока она не вернётся')
+  +(w.pending?'\nНе разобраны: '+w.kinds.join(', '):'')+(w.status?'\nЗанята: '+w.status:'')}
+loadWatch();setInterval(loadWatch,30000);
+</script>'''
 
 
 for _name in ('PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
