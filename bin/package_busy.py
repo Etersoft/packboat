@@ -5,7 +5,9 @@ Reasons a package is busy:
   - our open girar task (not DONE) has it as a subtask (taskoteka, like `gita ls`);
   - an agent in «В работе» of the board (UPDATE_QUEUE/agents.json, not done) works on it;
   - the update queue follows a build of it (status in-progress/built/needs-review/tested/pending);
-  - an open build order (STATE_DIR/manifests/orders.json: requested/working).
+  - an open build order (STATE_DIR/manifests/orders.json: requested/working);
+  - a member of its package group (scripts/package-groups.json) is busy for one of these reasons:
+    the group is built in one task, so the work joins that task/agent.
 
   package_busy.py NAME... [--queue UPDATE_QUEUE] [--skip orders|agents|tasks|queue]
 Prints the reasons per package; exit code 1 when any package is busy, 0 when all are free.
@@ -18,6 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_groups  # noqa: E402
 import settings  # noqa: E402
 
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
@@ -47,7 +50,22 @@ def task_names(subtasks):
 
 
 def busy(names, directory=None, skip=(), rows=None):
-    """{name: [reason, ...]} for the busy ones among NAMES."""
+    """{name: [reason, ...]} for the busy ones among NAMES (a busy group member makes the package busy)."""
+    found = _busy(set(names) | {p for name in names for p in package_groups.partners(name, required=False)},
+                  directory, skip, rows)
+    result = {}
+    for name in names:
+        reasons = list(found.get(name, []))
+        for group in package_groups.of(name) if not reasons else ():  # the package's own work says enough
+            for partner in group['order']:
+                if partner != name and partner in found:
+                    reasons.append(f"группа {group['name']}: {partner} — {'; '.join(found[partner])}")
+        if reasons:
+            result[name] = reasons
+    return result
+
+
+def _busy(names, directory=None, skip=(), rows=None):
     directory = Path(directory) if directory else settings.latest_queue()
     reasons = {name: [] for name in names}
     if 'tasks' not in skip:

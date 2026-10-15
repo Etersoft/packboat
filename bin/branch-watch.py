@@ -7,7 +7,7 @@ Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
-the table in docs/package-groups.md ("Порядок в задаче"): a group is sent as one
+scripts/package-groups.json ("order"): a group is sent as one
 task in that order. For every package: our version (newest card or Sisyphus),
 Sisyphus/branch versions (RDB), changelog entries the branch lacks (from the
 package checkout, else the Sisyphus spec in SPECS_DIR), security marks
@@ -43,6 +43,7 @@ from girar_tasks import task_rows  # noqa: E402
 from altrepo_sync import rdb, rdb_many  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+import package_groups  # noqa: E402
 import settings  # noqa: E402
 # security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
 BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
@@ -63,19 +64,11 @@ def config(key, default=''):
 
 
 def groups():
-    """{package: (group, [packages in task order])} from docs/package-groups.md."""
+    """{package: (group, [packages in task order])} from scripts/package-groups.json."""
     result = {}
-    for line in (ROOT / 'docs/package-groups.md').read_text().splitlines():
-        cells = [c.strip() for c in line.strip().strip('|').split('|')]
-        if len(cells) < 2 or '→' not in cells[1]:
-            continue
-        order = []
-        for part in re.sub(r'\([^)]*\)', '', cells[1]).split('→'):
-            name = re.match(r'\s*`?([a-z0-9][\w.+-]*)', part)
-            if name:
-                order.append(name[1])
-        for name in order:
-            result.setdefault(name, (cells[0], order))
+    for group in package_groups.groups().values():
+        for name in group['order']:
+            result.setdefault(name, (group['name'], group['order']))
     return result
 
 
