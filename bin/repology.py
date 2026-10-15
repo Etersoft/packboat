@@ -1,0 +1,315 @@
+#!/usr/bin/python3
+"""Repology for scripts and agents: package names and versions across distributions (python3-module-repology-client).
+
+  repology.py names NAME... [--distro fedora,debian,...|--all] [--project P] [--json]
+      how our Sisyphus package NAME is called in other distributions (source package, version, repository);
+      not in ALT yet - --project with the Repology project name (usually the upstream name)
+  repology.py alt NAME... --repo fedora|debian|ubuntu|arch|aur|rosa|gentoo|opensuse|nix|REPO [--binary] [--json]
+      the Sisyphus source package for a package of another distribution (a BuildRequires of a Fedora
+      spec, a Debian Build-Depends, an Arch makedepends): python3-foo (fedora) -> python3-module-foo
+  repology.py newest NAME... [--json]       newest upstream versions known to Repology and ours in Sisyphus
+  repology.py outdated [--maintainer M] [--json]
+      our Sisyphus packages Repology considers outdated (M: NICK or NICK@altlinux.org, default - us)
+
+Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day in
+~/.cache/alt-packaging-agents/repology/ (--refresh skips the cache). Repology data is noisy: a project can
+join neighbouring packages (certbot + acme), so names are chosen by name match and a guess is flagged
+(exact: False). The client keeps Repology's rate limit (1 request / 1.25 s); requests go to the netlog.
+"""
+
+import argparse
+import asyncio
+import atexit
+import hashlib
+import json
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netlog  # noqa: E402
+
+CACHE = Path.home() / '.cache/alt-packaging-agents/repology'
+TTL = 86400
+ALT_REPO = 'altsisyphus'
+# distro families shown by default and their repository for `alt --repo FAMILY`
+DISTROS = ('fedora', 'aur', 'arch', 'rosa', 'ubuntu', 'debian')
+FAMILY_REPO = {'fedora': 'fedora_rawhide', 'debian': 'debian_unstable', 'ubuntu': 'debian_unstable',
+               'arch': 'arch', 'aur': 'aur', 'rosa': 'rosa_13', 'gentoo': 'gentoo',
+               'opensuse': 'opensuse_tumbleweed', 'nix': 'nix_unstable', 'alpine': 'alpine_edge',
+               'freebsd': 'freebsd', 'mageia': 'mageia_cauldron', 'openmandriva': 'openmandriva_cooker'}
+PREFIXES = ('python3-module-', 'python3-', 'python-', 'py3-', 'perl-', 'ruby-', 'rubygem-', 'node-', 'nodejs-',
+            'golang-', 'rust-', 'php-', 'php8-', 'lib')
+STALE = ('legacy', 'ignored', 'noscheme', 'incorrect', 'untrusted')
+refresh = False
+_loop = None
+_lock = threading.Lock()
+
+
+def _run(coroutine, timeout=600):
+    """Run COROUTINE in one background event loop: the client's rate limiter is bound to a single loop."""
+    global _loop
+    with _lock:
+        if _loop is None:
+            _loop = asyncio.new_event_loop()
+            threading.Thread(target=_loop.run_forever, daemon=True).start()
+            atexit.register(_loop.call_soon_threadsafe, _loop.stop)
+    return asyncio.run_coroutine_threadsafe(coroutine, _loop).result(timeout)
+
+
+async def _call(function, *args, **kwargs):
+    import aiohttp
+    from repology_client.constants import USER_AGENT
+
+    trace = aiohttp.TraceConfig()
+
+    async def start(session, context, params):
+        context.started = time.monotonic()
+
+    async def end(session, context, params):
+        netlog.record('repology', str(params.url), context.started, params.response.status)
+
+    trace.on_request_start.append(start)
+    trace.on_request_end.append(end)
+    async with aiohttp.ClientSession(headers={'user-agent': USER_AGENT}, timeout=aiohttp.ClientTimeout(total=60),
+                                     trace_configs=[trace]) as session:
+        return await function(*args, session=session, **kwargs)
+
+
+def _client():
+    try:
+        import repology_client
+        return repology_client
+    except ImportError:
+        sys.exit('needs python3-module-repology-client (epm install python3-module-repology-client)')
+
+
+def _cached(key, compute):
+    path = CACHE / (re.sub(r'[^\w.+-]', '_', key)[:120] + '-' + hashlib.sha1(key.encode()).hexdigest()[:8] + '.json')
+    if not refresh:
+        try:
+            if time.time() - path.stat().st_mtime < TTL:
+                return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+    value = compute()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, default=sorted, ensure_ascii=False))
+    return value
+
+
+def _dump(packages):
+    return [p.model_dump() for p in packages]
+
+
+def by_package(repo, name, binary=False):
+    """Packages of the Repology project that has NAME in REPO ([] when there is none)."""
+    client = _client()
+    from repology_client.exceptions.resolve import ProjectNotFound
+    from repology_client.types import ResolvePackageType
+
+    def compute():
+        try:
+            return _dump(_run(_call(client.resolve_package, repo, name,
+                                    ResolvePackageType.BINARY if binary else ResolvePackageType.SOURCE)))
+        except ProjectNotFound:
+            return []
+    return _cached(f'by-{repo}-{"bin" if binary else "src"}-{name}', compute)
+
+
+def by_project(project):
+    """Packages of the Repology PROJECT ([] when there is none)."""
+    client = _client()
+    import aiohttp
+    from repology_client.exceptions import EmptyResponse
+
+    def compute():
+        try:
+            return _dump(_run(_call(client.get_packages, project)))
+        except (EmptyResponse, aiohttp.ClientResponseError):
+            return []
+    return _cached(f'project-{project}', compute)
+
+
+def packages(name, project=None):
+    """(how, packages) for our package NAME: by its Sisyphus srcname, else NAME/PROJECT as the project name."""
+    if project:
+        return f'project {project}', by_project(project)
+    found = by_package(ALT_REPO, name)
+    if found:
+        return 'Sisyphus srcname', found
+    found = by_project(name.lower())
+    return (f'project {name.lower()}', found) if found else ('not found', [])
+
+
+def family(repo):
+    for name in (*DISTROS, *FAMILY_REPO):
+        if repo == name or repo.startswith(name + '_'):
+            return name
+    return repo.split('_')[0]
+
+
+def repo_rank(repo):
+    """Newer repositories rank higher: rawhide/unstable/devel, then by the numbers in the name."""
+    if repo.endswith(('_rawhide', '_unstable', '_devel', '_cauldron', '_cooker', '_tumbleweed', '_edge')):
+        return (2, ())
+    if repo.endswith(('_proposed', '_testing', '_backports', '_updates')) or '_testing_' in repo:
+        return (0, ())  # staging repositories: only when nothing else has the package
+    numbers = [int(n) for n in re.findall(r'\d+', repo)]
+    if repo.startswith('rosa_') and numbers and numbers[0] < 1000:  # ROSA 13 came after 2023.1
+        numbers[0] += 3000
+    return (1, tuple(numbers))
+
+
+def normalize(name):
+    name = name.lower()
+    for prefix in PREFIXES:
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return re.sub(r'[-_.+]+', '', name)
+
+
+def best(packages, wanted, families=None):
+    """{family: {srcname, version, repo, exact}} - per distro family the package matching WANTED names best."""
+    found = {}
+    for package in packages:
+        distro = family(package['repo'])
+        src = package.get('srcname') or package.get('binname')
+        if not src or (families and distro not in families):
+            continue
+        exact = normalize(src) in wanted or normalize(package.get('binname') or '') in wanted
+        score = (exact, not re.search(r'-(git|bin|svn|hg|nightly)$', src), repo_rank(package['repo']),
+                 package.get('status') not in STALE)
+        if distro not in found or score > found[distro][0]:
+            found[distro] = (score, {'srcname': src, 'version': package.get('origversion') or package['version'],
+                                     'repo': package['repo'], 'exact': exact})
+    return {distro: value for distro, (score, value) in found.items()}
+
+
+def names(name, project=None, families=DISTROS):
+    """(how, {family: {srcname, version, repo, exact}}) for our package NAME; families=None - all."""
+    how, found = packages(name, project)
+    return how, best(found, {normalize(name)}, families)
+
+
+def alt(name, repo, binary=False):
+    """Sisyphus source packages for package NAME of REPO (family name or Repology repo), best match first."""
+    def ours(found):
+        return sorted({p['srcname'] for p in found if p['repo'] == ALT_REPO and p.get('srcname')},
+                      key=lambda src: (normalize(src) != normalize(name), src))
+
+    found = ours(by_package(FAMILY_REPO.get(repo, repo), name, binary))
+    if found:
+        return found
+    # Repology may keep the other distro's package in a project without us (Debian yarl vs python:yarl):
+    # try the project names derived from NAME
+    base = re.sub(r'^(python3?-|py3-|perl-|ruby-|rubygem-|node-|nodejs-|golang-|rust-)', '', name.lower())
+    base = re.sub(r'(-dev|-devel|-perl|-doc)$', '', base)
+    kind = next((k for prefix, k in (('py', 'python'), ('perl', 'perl'), ('ruby', 'ruby'), ('rubygem', 'ruby'),
+                                     ('node', 'node'), ('golang', 'go'), ('rust', 'rust'))
+                 if name.lower().startswith(prefix)), None)
+    for project in dict.fromkeys([f'{kind}:{base}', base] if kind else [base, f'python:{base}']):
+        found = ours(by_project(project))
+        if found:
+            return found
+    return []
+
+
+def newest(name, project=None):
+    """{'how', 'newest': [versions], 'sisyphus': version|None, 'status'} for our package NAME."""
+    how, found = packages(name, project)
+    ours = [p for p in found if p['repo'] == ALT_REPO and p.get('srcname') == name] or \
+           [p for p in found if p['repo'] == ALT_REPO]
+    return {'how': how, 'newest': sorted({p['version'] for p in found if p.get('status') == 'newest'}),
+            'sisyphus': ours[0]['version'] if ours else None, 'status': ours[0]['status'] if ours else None}
+
+
+def outdated(maintainer):
+    """{srcname: {'sisyphus', 'newest'}} - our outdated Sisyphus packages by Repology."""
+    client = _client()
+
+    def compute():
+        projects = _run(_call(client.get_projects, count=5000, maintainer=maintainer, inrepo=ALT_REPO, outdated='1'))
+        return {project: _dump(found) for project, found in projects.items()}
+    result = {}
+    for project, found in _cached(f'outdated-{maintainer}', compute).items():
+        newest_versions = sorted({p['version'] for p in found if p.get('status') == 'newest'})
+        for p in found:
+            if p['repo'] == ALT_REPO and p.get('status') == 'outdated' and maintainer in (p.get('maintainers') or []):
+                result[p.get('srcname') or project] = {'sisyphus': p['version'], 'newest': newest_versions,
+                                                       'project': project}
+    return result
+
+
+def main():
+    global refresh
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--refresh', action='store_true', help='ask Repology again, ignoring the cache')
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('names')
+    p.add_argument('names', nargs='+')
+    p.add_argument('--project')
+    group = p.add_mutually_exclusive_group()
+    group.add_argument('--distro', help='comma-separated families (default: ' + ','.join(DISTROS) + ')')
+    group.add_argument('--all', action='store_true', help='every distribution Repology knows')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('alt')
+    p.add_argument('names', nargs='+')
+    p.add_argument('--repo', required=True)
+    p.add_argument('--binary', action='store_true', help='NAME is a binary package name')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('newest')
+    p.add_argument('names', nargs='+')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('outdated')
+    p.add_argument('--maintainer')
+    p.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    refresh = args.refresh
+
+    if args.command == 'names':
+        families = None if args.all else tuple(d.strip() for d in (args.distro or ','.join(DISTROS)).split(','))
+        result = {}
+        for name in args.names:
+            how, found = names(name, args.project, families)
+            result[name] = {'how': how, 'distros': found}
+            if args.json:
+                continue
+            print(f'{name}: Repology by {how}')
+            for distro in families or sorted(found):
+                d = found.get(distro)
+                print(f'  {distro:12} ' + (f"{d['srcname']} {d['version']} ({d['repo']})"
+                                           + ('' if d['exact'] else '  [same project, name differs: check]')
+                                           if d else '-'))
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == 'alt':
+        result = {name: alt(name, args.repo, args.binary) for name in args.names}
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        for name, found in result.items() if not args.json else ():
+            print(f"{name} ({args.repo}) -> " + (' '.join(found) if found else 'not in Sisyphus (by Repology)'))
+    elif args.command == 'newest':
+        result = {name: newest(name) for name in args.names}
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        for name, r in result.items() if not args.json else ():
+            print(f"{name}: Sisyphus {r['sisyphus'] or '-'} ({r['status'] or r['how']}), "
+                  f"newest {', '.join(r['newest']) or '-'}")
+    else:
+        import settings
+        maintainer = args.maintainer or settings.SETTINGS.nick()
+        maintainer = maintainer if '@' in maintainer else f'{maintainer}@altlinux.org'
+        result = outdated(maintainer)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        for name, r in sorted(result.items()) if not args.json else ():
+            print(f"{name} {r['sisyphus']} -> {', '.join(r['newest'])}")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
