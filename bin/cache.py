@@ -57,6 +57,7 @@ TTL = {
     'beehive-log': None,            # build logs of an EVR never change
     'github-prs': HOUR,
     'repology': DAY,
+    'repocop': 12 * HOUR,           # repocop findings through RDB
     'osv': DAY,
     'package-source': DAY,          # gear or src.rpm by DONE history
     'distro-git': DAY,              # clones of other distros' packaging
