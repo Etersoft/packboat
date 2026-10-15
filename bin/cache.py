@@ -1,0 +1,210 @@
+"""One cache for answers of external services (RDB, taskoteka, beehive, GitHub, Repology, OSV, girar...).
+
+    from cache import cached, refresh_later, memo, TTL
+    cached('repology', name, lambda: fetch(name))                  # file in ~/.cache/alt-packaging-agents/repology/
+    cached('rdb-rdeps', name, fetch, path=queue / 'evidence/rdeps/NAME.json')   # a file others read as is
+    value = refresh_later('beehive', 'ftbfs', fetch)              # long-lived process: stale now, fresh later
+    @memo('taskoteka-task')                                         # in memory, for a running board
+    def task(n): ...
+
+Rules, the same for every service:
+  - the age limit of an answer is TTL[namespace] (seconds; None - never expires), ttl= overrides;
+  - one fetch at a time per key (flock next to the file): parallel scripts wait and reuse the answer;
+  - a failed fetch is remembered in a .fail file next to the value: retries wait FAIL_TTL, doubling with
+    every failure up to the TTL, so a service that is down is not asked on every board poll;
+    meanwhile the last good value is returned (stale beats nothing), without one the error is raised
+    as Unavailable;
+  - refresh=True (scripts' --refresh/--force) asks the service now, failure backoff included.
+Values are JSON. The file holds the value itself, so files under UPDATE_QUEUE/evidence keep their format.
+"""
+
+import fcntl
+import functools
+import hashlib
+import json
+import re
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path.home() / '.cache/alt-packaging-agents'
+HOUR = 3600
+DAY = 24 * HOUR
+FAIL_TTL = 60  # first retry after a failure; doubles up to the namespace TTL
+
+# How long an answer stays good, per service/kind of data (seconds; None - never expires).
+TTL = {
+    'taskoteka-tasks': 20,          # our task list (gita ls): changes with every action
+    'taskoteka-task': 60,           # one task: state/try
+    'girar-listing': 5 * 60,        # git.altlinux.org/tasks/N/build/ listings
+    'girar-acl': DAY,               # ssh girar acl BRANCH NAME show
+    'rdb-versions': 10 * 60,        # source_package_versions
+    'rdb-rdeps': 12 * HOUR,         # what_depends_src
+    'rdb-bugs': 12 * HOUR,          # bugs of a package
+    'rdb-my-bugs': HOUR,            # bugs by maintainer
+    'rdb-misc': HOUR,
+    'beehive': HOUR,                # FTBFS lists
+    'beehive-log': None,            # build logs of an EVR never change
+    'github-prs': HOUR,
+    'repology': DAY,
+    'osv': DAY,
+    'package-source': DAY,          # gear or src.rpm by DONE history
+    'distro-git': DAY,              # clones of other distros' packaging
+}
+
+
+class Unavailable(Exception):
+    """The service failed (now or recently, see backoff) and there is no earlier answer."""
+
+
+def _safe(key):
+    key = str(key)
+    name = re.sub(r'[^\w.+-]', '_', key)[:100]
+    return name if name == key else f'{name}-{hashlib.sha1(key.encode()).hexdigest()[:8]}'
+
+
+def path_of(namespace, key):
+    return ROOT / namespace / f'{_safe(key)}.json'
+
+
+def _ttl(namespace, ttl):
+    return TTL.get(namespace, HOUR) if ttl is ... else ttl
+
+
+def _age(path):
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _read(path):
+    try:
+        return True, json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False, None
+
+
+def _write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=sorted) + '\n')
+    tmp.replace(path)
+
+
+def _fail_state(path):
+    ok, state = _read(path.with_name(path.name + '.fail'))
+    return state if ok and isinstance(state, dict) else None
+
+
+def _backoff(state, ttl):
+    wait = FAIL_TTL * 2 ** max(0, state.get('count', 1) - 1)
+    return min(wait, ttl) if ttl else wait
+
+
+def status(namespace, key, *, path=None, ttl=...):
+    """(has_value, value, fresh, failing) without fetching."""
+    path = Path(path) if path else path_of(namespace, key)
+    ttl = _ttl(namespace, ttl)
+    has, value = _read(path)
+    age = _age(path)
+    fresh = has and (ttl is None or (age is not None and age < ttl))
+    state = _fail_state(path)
+    failing = bool(state) and time.time() - state.get('at', 0) < _backoff(state, ttl)
+    return has, value, fresh, failing
+
+
+def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False):
+    """The answer of FETCH() for KEY: from the cache while fresh, else fetched (see the module rules)."""
+    path = Path(path) if path else path_of(namespace, key)
+    ttl = _ttl(namespace, ttl)
+    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl)
+    if fresh and not refresh:
+        return value
+    if failing and not refresh:
+        if has:
+            return value
+        raise Unavailable(f'{namespace} {key}: {(_fail_state(path) or {}).get("error", "failed")} (retry later)')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + '.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not refresh:  # another process may have fetched it while we waited
+            has, value, fresh, _ = status(namespace, key, path=path, ttl=ttl)
+            if fresh:
+                return value
+        fail = path.with_name(path.name + '.fail')
+        try:
+            value = fetch()
+        except Exception as error:  # noqa: BLE001 - any failure of the service is remembered the same way
+            state = _fail_state(path) or {}
+            _write(fail, {'at': time.time(), 'count': state.get('count', 0) + 1, 'error': f'{type(error).__name__}: {error}'[:500]})
+            if has:
+                return value
+            raise Unavailable(f'{namespace} {key}: {error}') from error
+        _write(path, value)
+        fail.unlink(missing_ok=True)
+        return value
+
+
+_pending = set()
+_pending_lock = threading.Lock()
+
+
+def refresh_later(namespace, key, fetch, *, path=None, ttl=..., default=None):
+    """For a long-lived process (the board): return what is cached now (DEFAULT when nothing) and, when it is
+    stale and not failing, fetch it in a background thread. One thread per key at a time."""
+    has, value, fresh, failing = status(namespace, key, path=path, ttl=ttl)
+    if not fresh and not failing:
+        token = (namespace, str(path or key))
+        with _pending_lock:
+            start = token not in _pending
+            _pending.add(token)
+        if start:
+            def run():
+                try:
+                    cached(namespace, key, fetch, path=path, ttl=ttl)
+                except Unavailable:
+                    pass
+                finally:
+                    with _pending_lock:
+                        _pending.discard(token)
+            threading.Thread(target=run, daemon=True).start()
+    return value if has else default
+
+
+def memo(namespace, ttl=...):
+    """In-memory cache of a function's answers by arguments, with the namespace TTL and failure backoff
+    (the last good answer is returned while failing). For processes that live long (the board)."""
+    def decorate(function):
+        store = {}
+        lock = threading.Lock()
+
+        @functools.wraps(function)
+        def wrapper(*args, refresh=False, **kwargs):
+            limit = _ttl(namespace, ttl)
+            key = (args, tuple(sorted(kwargs.items())))
+            now = time.monotonic()
+            with lock:
+                entry = store.get(key)
+            if entry and not refresh:
+                if entry.get('ok_at') is not None and (limit is None or now - entry['ok_at'] < limit):
+                    return entry['value']
+                if entry.get('fail_at') is not None and now - entry['fail_at'] < _backoff(entry, limit):
+                    if 'value' in entry:
+                        return entry['value']
+                    raise Unavailable(f'{namespace} {args}: {entry["error"]} (retry later)')
+            try:
+                value = function(*args, **kwargs)
+            except Exception as error:  # noqa: BLE001
+                with lock:
+                    entry = store.setdefault(key, {})
+                    entry.update(fail_at=now, count=entry.get('count', 0) + 1, error=str(error))
+                    if 'value' in entry:
+                        return entry['value']
+                raise Unavailable(f'{namespace} {args}: {error}') from error
+            with lock:
+                store[key] = {'value': value, 'ok_at': now}
+            return value
+        wrapper.cache_clear = store.clear
+        return wrapper
+    return decorate
