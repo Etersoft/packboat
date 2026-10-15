@@ -103,6 +103,10 @@ def update_card(board, args):
         card['packages'] = [line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
         card['dirs'] = list(dict.fromkeys(old.get('dirs', []) + card['dirs']))
         card['history'] = list(dict.fromkeys(old.get('history', []) + card['history']))
+        if old.get('comment') and card['comment'] not in old['comment']:  # each package adds its note
+            card['comment'] = old['comment'] + '\n\n' + card['comment']
+        elif old.get('comment'):
+            card['comment'] = old['comment']
         order = ('new', 'version', 'spec', 'rework')
         if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']):
             card['level'] = old['level']
