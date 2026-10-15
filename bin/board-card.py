@@ -17,6 +17,7 @@ and that must not show up as "Карточка не заведена": --hide (d
 """
 
 import argparse
+import re
 import json
 import sys
 from pathlib import Path
@@ -81,6 +82,10 @@ def main():
 
 
 def update_card(board, args):
+    # every package new ("NAME -> VER" without an old version, or "(new package)"): the card is a new package
+    if args.level in ('version', 'spec') and all(re.match(r'\S+ (->|\S+ \(new package\))', line) and
+                                                not re.match(r'\S+ \S+ ->', line) for line in args.package):
+        args.level = 'new'
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     if getattr(args, 'source_warnings', None):

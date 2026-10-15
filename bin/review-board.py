@@ -180,6 +180,19 @@ ROOT = Path(__file__).resolve().parent.parent
 
 eget_text = cache.eget
 
+
+def docker_test_description(name):
+    """What the docker test of NAME checks: its description file (service/gui/smoke), else the generic checks."""
+    for kind, path in (('service', ROOT / 'scripts/service-tests' / f'{name}.sh'),
+                       ('gui', ROOT / 'scripts/gui-tests' / f'{name}.py'),
+                       ('smoke', ROOT / 'scripts/smoke-tests' / f'{name}.sh')):
+        if path.exists():
+            return f'{kind}-тест {name}: {path.resolve()}\n\n' + path.read_text(errors='replace')
+    header = (ROOT / 'scripts/package-docker-test.sh').read_text().split('set -euo pipefail')[0]
+    return (f'Для {name} нет своего описания теста: общий (generic) smoke по содержимому пакета.\n'
+            'Своё описание: scripts/smoke-tests/NAME.sh (pkgs, deps, check) или service-tests / gui-tests.\n\n'
+            + '\n'.join(line.lstrip('# ') for line in header.splitlines()[1:]))
+
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
@@ -362,7 +375,8 @@ class Board:
             except (OSError, ValueError):
                 record = None
             if record:
-                target = words[3] if len(words) > 3 and words[2] == '->' else words[1] if len(words) > 1 else ''
+                # 'NAME OLD -> NEW', 'NAME -> NEW' (new package), 'NAME VER (new package)', 'NAME VER'
+                target = words[words.index('->') + 1] if '->' in words[:-1] else words[1] if len(words) > 1 else ''
                 record['stale'] = bool(target and record.get('version') and
                                        not record['version'].startswith(target + '-'))
             result[words[0]] = record
@@ -420,6 +434,9 @@ class Board:
                 upstream_prs.reconcile(self.directory)
             except Exception as error:  # GitHub API down or rate limited: next round
                 print(f'upstream PRs: {error}', flush=True)
+            stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
+            if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
+                subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
             if self.rdeps_tasks():  # test rebuild tasks: refresh results, remove them once the main task is DONE
                 for action in ('status', 'cleanup'):
                     subprocess.run([sys.executable, str(self.RDEPS_TASK), action, '--queue', str(self.directory)],
@@ -1451,6 +1468,21 @@ class Handler(BaseHTTPRequestHandler):
             if not path:
                 return self.send(404, {'error': 'нет лога'})
             self.send(200, path.read_bytes(), 'text/plain; charset=utf-8')
+        elif self.path.startswith('/docker-log/') or self.path.startswith('/docker-test/'):
+            name = urllib.parse.unquote(self.path.split('/', 2)[2].split('?')[0])
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(404, {'error': 'нет такого пакета'})
+            if self.path.startswith('/docker-log/'):
+                path = self.board.directory / 'evidence/docker-tests' / f'{name}.log'
+                if not path.exists():
+                    return self.send(404, {'error': 'нет лога'})
+                text = path.read_text(errors='replace')
+                if 'full=1' not in self.path:  # the steps and results; the full log by ?full=1
+                    keep = re.compile(r'^(=====|== |PASS:|FAIL:|WARN:|  ok: |    \| |# |@@summary|SKIP)')
+                    text = (f'Шаги и результаты docker-теста {name} (полный лог: /docker-log/{name}?full=1)\n\n'
+                            + '\n'.join(line for line in text.splitlines() if keep.match(line)) + '\n')
+                return self.send(200, text.encode(), 'text/plain; charset=utf-8')
+            return self.send(200, docker_test_description(name).encode(), 'text/plain; charset=utf-8')
         elif self.path == '/mentees':
             self.send(200, MENTEE_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/mentees'):
@@ -1836,7 +1868,7 @@ function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const 
  const run=m=>{const x=(r.runs||[]).find(x=>x.mode===m);if(!x)return `${m} —`;
   return x.result==='passed'?`<span class="ok">${m} ✓</span>`:x.result==='failed'?`<span class="bad">${m} ✗</span>`:`<span class="mute" title="${esc(x.details)}">${m} —</span>`};
  const failed=(r.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
- return `<div class="docker" title="${esc(r.details||'')}"><b>Docker-тест${Object.keys(d).length>1?' '+esc(n):''}:</b> ${esc(r.kind)} · ${run('clean')} · ${run('upgrade')} · ${esc((r.at||'').replace('T',' ').slice(0,16))}${r.version?' · '+esc(r.version):''}${r.stale?' <span class="bad">— другая версия</span>':''}${failed?`<div class="det">${esc(failed)}</div>`:''}</div>`}).join('')}
+ return `<div class="docker" title="${esc(r.details||'')}"><b>Docker-тест${Object.keys(d).length>1?' '+esc(n):''}:</b> ${esc(r.kind)} · ${run('clean')} · ${run('upgrade')} · ${esc((r.at||'').replace('T',' ').slice(0,16))}${r.version?' · '+esc(r.version):''}${r.stale?' <span class="bad" title="Тест прошёл на другой версии пакета, чем в карточке: нужен повторный тест">— другая версия</span>':''} · <a href="/docker-log/${encodeURIComponent(n)}" target="_blank" title="Шаги и результаты теста">лог</a> · <a href="/docker-test/${encodeURIComponent(n)}" target="_blank" title="Описание теста: что именно проверяется">что проверяет</a>${failed?`<div class="det">${esc(failed)}</div>`:''}</div>`}).join('')}
 // test rebuild of the consumers in girar: a copy of the task + rebuild subtasks, removed after the main task is DONE
 function rdepsTaskHtml(t){const x=t.rdeps_task,r=t.rdeps||{};const n=new Set(Object.values(r).flatMap(d=>[...(d.build||[]),...(d.runtime||[])])).size;
  if(x&&!x.removed)return `<div class="rdeps"><b>Тестовая пересборка зависимых:</b> <a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a> <span class="st ${esc(x.state||'')}">${esc(x.state||'')}</span> · ${(x.rebuilds||[]).length} пакетов${(x.failed||[]).length?` · <span class="bad">не собрались: ${x.failed.map(esc).join(', ')}</span>`:x.state==='TESTED'?' · <span class="ok">все собрались</span>':''}${(x.skipped||[]).length?' · <span class="mute">не скопированы: '+x.skipped.map(esc).join(', ')+'</span>':''} <span class="mute">(удалится после коммита основной задачи)</span></div>`;
