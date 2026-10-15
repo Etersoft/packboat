@@ -1960,7 +1960,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
-.card.hl{outline:3px solid var(--accent);outline-offset:2px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.card.hl{outline:3px solid var(--accent);outline-offset:2px}.deps{font-size:14px;margin:0 0 8px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -2181,10 +2181,17 @@ async function decide(id,answer,btn){const text=(document.getElementById('dt-'+i
  try{const r=await fetch('/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,answer,text})});const j=await r.json();
   toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));if(!r.ok){unlock();return}await load()}
  catch(e){toast('Ошибка сети: '+e);unlock()}}
+// what a POSTPONED task waits for (gita deps): the tasks with their states, links to their cards
+function taskStates(){const m={};const s=LASTS||{};[...(s.review||[]),...(s.committed||[])].forEach(x=>{if(x.live)m[x.task]=x.live.state});
+ (s.other||[]).forEach(x=>m[x.task]=x.state);return m}
+function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
+ const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>x.task));
+ return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a href="${cards.has(x)?'/review#card-'+x:TASKURL+x+'/'}"${cards.has(x)?` onclick="return goCard(${x})"`:' target="_blank"'}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
+  +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
-  <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  ${dependsHtml(t)}<div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${rdepsHtml(t)}${rdepsTaskHtml(t)}
   ${dockerHtml(t)}${distrosHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}

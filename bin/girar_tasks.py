@@ -76,8 +76,9 @@ def _read_denials(task):
 
 
 def _details(tasks, fresh=False):
-    """Full records and unmet approvals of TESTED/EPERM tasks, concurrently (cached, see FULL_TTL)."""
-    wanted = [t for t in tasks if t['state'] in ('TESTED', 'EPERM')]
+    """Full records (approvals; depends of POSTPONED ones) and unmet approvals of TESTED/EPERM/POSTPONED
+    tasks, concurrently (cached, see FULL_TTL)."""
+    wanted = [t for t in tasks if t['state'] in ('TESTED', 'EPERM', 'POSTPONED')]
 
     async def gather(repo):
         async def one(task):
@@ -133,7 +134,7 @@ def _row(task, full=None, unmet=None):
     return {'task': task['id'], 'state': task['state'], 'try': attempt, 'branch': task['repo'],
             'subtasks': ' '.join(words), 'owner': task.get('owner'), 'created': task.get('created'),
             'build_time': task.get('build_time'), 'message': task.get('message'),
-            'test_only': bool(task.get('test_only')), 'depends': (full or {}).get('depends', []), 'items': items}
+            'test_only': bool(task.get('test_only')), 'depends': (full or {}).get('depends') or task.get('depends') or [], 'items': items}
 
 
 def task_rows(user=USER, state=None, repo=None, fresh=False):
