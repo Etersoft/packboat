@@ -2,7 +2,7 @@
 """Tracked packages for stable branches (p11, c11f1, c10f2, c9f2): versions, changelog, branch tasks, send.
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
-       branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...]
+       branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...] [--commit]
        branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
        branch-watch.py links [UPDATE_QUEUE] [--json]
        branch-watch.py resync TASK [UPDATE_QUEUE] [--dry-run]
@@ -18,8 +18,12 @@ package checkout, else the Sisyphus spec in SPECS_DIR), security marks
 send: gita new BRANCH; gita add NEW build NAME.git=VERSION-RELEASE for every
 package (tag from the personal gitery repo; `copy NAME` when there is no tag and
 Sisyphus already has that version); `gita deps NEW add SISTASK` while the
-Sisyphus task is not in the repository yet (no need to wait for it);
-gita commit NEW -m REASON (branch tasks then wait for approval: EPERM).
+Sisyphus task is not in the repository yet (no need to wait for it); then
+gita run NEW -m REASON (test-only: the commit stays with the user), or with --commit
+gita commit NEW -m REASON (the board's "send" button: branch tasks then wait for approval, EPERM).
+The release sent is the newest of: our card/checkout, Sisyphus, and our open (not yet committed)
+Sisyphus task carrying the package - so a new version goes to the branch right after its Sisyphus
+task is sent, with gita deps on that task.
 --copy SRC: `gita add NEW copy SRC` before the packages (a dependency the branch lacks).
 
 links: our open branch tasks against Sisyphus - for every package of a branch task the release it
@@ -453,6 +457,26 @@ def unmet(output):
     return result
 
 
+def open_sisyphus(gita_rows):
+    """{name: [(evr, task)]} of the releases in our open Sisyphus tasks."""
+    result = {}
+    for row in gita_rows:
+        if row['branch'] == 'sisyphus' and row['state'] != 'DONE':
+            for name, evr, _ in _subtask_releases(row):
+                if evr:
+                    result.setdefault(name, []).append((evr, row['task']))
+    return result
+
+
+def with_open_sisyphus(row, sis_open):
+    """ROW with 'ours' raised to a newer release in our open Sisyphus task ('sisyphus_task' = that task)."""
+    queue = queue_module()
+    for evr, task in sis_open.get(row['name'], []):
+        if not row['ours'] or evr_cmp(queue, evr, row['ours']) > 0:
+            row = {**row, 'ours': evr, 'sisyphus_task': task}
+    return row
+
+
 def plain_row(name, branch):
     """Row for a package not tracked on the branches page: the Sisyphus version is what goes to the branch."""
     versions = rdb_versions(name)
@@ -473,8 +497,10 @@ def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=N
     data = data or {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
     queue = queue_module()
     report, todo = {}, []
+    sis_open = open_sisyphus(gita_rows)
     for name in names:
         row = data.get(name) or plain_row(name, branch)
+        row = row and with_open_sisyphus(row, sis_open)
         entry = report[name] = {'evr': row and row['ours'], 'build': [], 'runtime': [], 'notes': []}
         if not row or not row['ours']:
             entry['notes'].append('нет данных о версии')
@@ -610,13 +636,20 @@ def format_check(result):
     return '\n'.join(lines)
 
 
-def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=()):
+def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
+         commit=False):
     """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
-    branch lacks) go first as `copy` subtasks; returns (rc, new_task, log)."""
+    branch lacks) go first as `copy` subtasks; run test-only, or committed with COMMIT;
+    returns (rc, new_task, log)."""
     data = {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
     log, adds, deps = [], [['copy', name] for name in extra_copies], set()
+    sis_open = open_sisyphus(gita_rows)
     for name in names:
         row = data.get(name) or plain_row(name, branch)
+        if not row and sis_open.get(name):  # not in Sisyphus yet: only in our open task
+            row = {'name': name, 'ours': None, 'sisyphus': None, 'sisyphus_task': None, 'dir': '', 'group': None,
+                   'branches': {branch: {'version': rdb_versions(name).get(branch)}}}
+        row = row and with_open_sisyphus(row, sis_open)
         if not row or not row['ours']:
             return 1, None, [f'{name}: нет данных о версии']
         evr = row['ours']
@@ -634,9 +667,10 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             deps.add(row['sisyphus_task'])
     if not adds:
         return 1, None, log + ['nothing to send']
+    final = 'commit' if commit else 'run'
     if dry_run:
         return 0, None, log + [f'gita new {branch}'] + [f'gita add NEW {" ".join(a)}' for a in adds] + \
-            [f'gita deps NEW add {t}' for t in sorted(deps)] + [f'gita commit NEW -m {message!r}']
+            [f'gita deps NEW add {t}' for t in sorted(deps)] + [f'gita {final} NEW -m {message!r}']
     created = run(['gita', 'new', branch], log)
     match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
     if created.returncode or not match:
@@ -650,7 +684,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         result = run(['gita', 'deps', str(new), 'add', str(task)], log)
         if result.returncode:
             return result.returncode, new, log
-    result = run(['gita', 'commit', str(new), '-m', message], log)
+    result = run(['gita', final, str(new), '-m', message], log)
     return result.returncode, new, log
 
 
@@ -673,12 +707,7 @@ def _subtask_releases(row):
 def links(gita_rows):
     """[{task, branch, state, packages: [{name, evr, kind, source, newer}]}] for our open branch tasks."""
     queue = queue_module()
-    sis_open = {}  # name -> [(evr, task)] in our open Sisyphus tasks
-    for row in gita_rows:
-        if row['branch'] == 'sisyphus':
-            for name, evr, _ in _subtask_releases(row):
-                if evr:
-                    sis_open.setdefault(name, []).append((evr, row['task']))
+    sis_open = open_sisyphus(gita_rows)  # name -> [(evr, task)] in our open Sisyphus tasks
     result = []
     for row in gita_rows:
         if row['branch'] == 'sisyphus' or row['state'] == 'DONE':
@@ -746,6 +775,7 @@ def main():
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--copy', nargs='+', default=[], help='send: Sisyphus source packages to copy first')
+    parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
     args = parser.parse_args()
     words = list(args.args)
     if words[:1] in (['links'], ['resync']):
@@ -781,7 +811,7 @@ def main():
         if len(words) < 3 or not args.message:
             parser.error('send BRANCH PKG ... -m REASON')
         rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run,
-                            args.copy)
+                            args.copy, args.commit)
         print('\n\n'.join(log))
         print(f'task: {new}' if new else '')
         return rc

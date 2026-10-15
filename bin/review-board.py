@@ -783,7 +783,7 @@ class Board:
             return 400, {'error': 'нужны ветка, пакеты и причина (-m)'}
         rows, _ = self.gita_ls(force=True)
         rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows),
-                                   extra_copies=copies)
+                                   extra_copies=copies, commit=True)
         output = '\n\n'.join(log)
         self.event('branch-send', new, branch=branch, packages=list(copies) + names, message=message, user=user,
                    rc=rc, output=output[-3000:], copies=list(copies))
