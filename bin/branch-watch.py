@@ -370,7 +370,8 @@ def runtime_standin(out, header):
                 if not re.match(rf'{re.escape(name)}( |$)', p)]
     provides += [f for f in rpm_query(header, None, '-l').stdout.splitlines()
                  if re.match(r'/(usr/)?s?bin/[^/]+$', f)]
-    requires = [r for r in rpm_query(header, None, '--requires').stdout.splitlines()
+    # stand-ins carry no disttag: "= 8.6.2-alt1:sisyphus+436538.100.1.1" on a sibling would never match
+    requires = [re.sub(r'(-[^\s:-]+):\S+$', r'\1', r) for r in rpm_query(header, None, '--requires').stdout.splitlines()
                 if not ABI_DEP.search(r.split()[0]) and r.split()[0] != name]
     build_standin(out, name, requires, provides, None if epoch == '(none)' else epoch, version, release)
     return name
