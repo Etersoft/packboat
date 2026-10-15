@@ -574,7 +574,7 @@ class Board:
             d['card'] = card
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
-                'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
+                'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
     def ignore(self, name, text):
         """User: never check this package again (status ignored survives refreshes, no job takes it)."""
@@ -1437,6 +1437,7 @@ class Board:
 
 
 BOARD_CCACHE = 'MEMORY:review-board'
+BUILD = str(int(os.path.getmtime(__file__)))  # the page reloads itself when the board code changes
 
 
 def private_ccache():
@@ -2073,7 +2074,12 @@ function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=
 // /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
 let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
-async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
+let BUILD0=null;
+function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
+ const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog[open]');
+ if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>доска обновлена — перезагрузите страницу</b>';return}
+ location.reload()}
+async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
@@ -2084,7 +2090,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  tasksSummary(s);
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  patch($('#committed'),cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join(''));
- patch($('#other'),s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span></td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));}
+ patch($('#other'),s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${dependsHtml({live:t})}</td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));}
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
