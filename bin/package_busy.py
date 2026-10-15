@@ -6,7 +6,7 @@ Reasons a package is busy:
   - an agent in «В работе» of the board (UPDATE_QUEUE/agents.json, not done) works on it;
   - the update queue follows a build of it (status in-progress/built/needs-review/tested/pending);
   - an open build order (STATE_DIR/manifests/orders.json: requested/working);
-  - a member of its package group (scripts/package-groups.json) is busy for one of these reasons:
+  - a member of its package group (STATE_DIR/manifests/package-groups.json) is busy for one of these reasons:
     the group is built in one task, so the work joins that task/agent.
 
   package_busy.py NAME... [--queue UPDATE_QUEUE] [--skip orders|agents|tasks|queue]

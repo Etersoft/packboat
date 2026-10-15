@@ -1,5 +1,8 @@
 #!/usr/bin/python3
-"""Package groups built together (scripts/package-groups.json): one girar task, subtasks in group order.
+"""Package groups built together: one girar task, subtasks in group order.
+
+The groups are the maintainer's data: STATE_DIR/manifests/package-groups.json (settings PACKAGE_GROUPS;
+PACKAGE_GROUPS_FILE in the environment overrides it, for tests). No file - no groups.
 
   package_groups.py list            all groups: mode and task order
   package_groups.py show NAME...    groups of packages NAME (or group names), with tests and notes
@@ -13,17 +16,26 @@ A package may be in several groups (libsearpc: seadrive, seafile).
 
 import argparse
 import json
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
 
-FILE = Path(__file__).with_name('package-groups.json')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import settings  # noqa: E402
+
+
+def path():
+    return Path(os.environ.get('PACKAGE_GROUPS_FILE') or settings.SETTINGS.package_groups_file())
 
 
 @lru_cache(maxsize=1)
 def groups():
     """{group: {mode, order, optional, test, notes, script}}."""
-    data = json.loads(FILE.read_text())['groups']
+    try:
+        data = json.loads(path().read_text())['groups']
+    except FileNotFoundError:
+        return {}
     for name, group in data.items():
         group.setdefault('mode', 'ordered')
         group.setdefault('optional', [])

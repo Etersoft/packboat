@@ -7,7 +7,7 @@ Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
-scripts/package-groups.json ("order"): a group is sent as one
+STATE_DIR/manifests/package-groups.json ("order"): a group is sent as one
 task in that order. For every package: our version (newest card or Sisyphus),
 Sisyphus/branch versions (RDB), changelog entries the branch lacks (from the
 package checkout, else the Sisyphus spec in SPECS_DIR), security marks
@@ -64,7 +64,7 @@ def config(key, default=''):
 
 
 def groups():
-    """{package: (group, [packages in task order])} from scripts/package-groups.json."""
+    """{package: (group, [packages in task order])} from STATE_DIR/manifests/package-groups.json."""
     result = {}
     for group in package_groups.groups().values():
         for name in group['order']:
