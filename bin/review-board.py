@@ -365,6 +365,17 @@ class Board:
         return {'packages': result, 'closes': sorted(closes),
                 'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
 
+    def branch_copies(self, item):
+        """Our branch tasks carrying packages of this card: their release and whether this card makes them stale."""
+        names, result = set(card_packages(item)), []
+        for record in getattr(self, 'branch_links', {}).values():
+            for p in record['packages']:
+                if p['name'] in names:
+                    result.append({'task': record['task'], 'branch': record['branch'], 'state': record['state'],
+                                   'name': p['name'], 'evr': p['evr'],
+                                   'follow': bool(p['newer'] and str(p['newer']['task']) == str(item['task']))})
+        return result
+
     def distros(self, item):
         """Other distributions per card package: what the agent fetched (evidence/distro-sources/NAME.json by
         scripts/distro_sources.py) and, when it did not, the versions alone through Repology (cached a day)."""
@@ -451,6 +462,10 @@ class Board:
                 upstream_prs.reconcile(self.directory)
             except Exception as error:  # GitHub API down or rate limited: next round
                 print(f'upstream PRs: {error}', flush=True)
+            try:  # branch copies vs Sisyphus for the cards and the branches page
+                self.branch_links = {r['task']: r for r in BRANCH.links(self.gita_ls()[0])}
+            except Exception as error:
+                print(f'branch links: {error}', flush=True)
             stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
             if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
                 subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
@@ -521,6 +536,7 @@ class Board:
             item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
             item['docker'] = self.docker_tests(item)
             item['distros'] = self.distros(item)
+            item['branch_copies'] = self.branch_copies(item)
             item['bugs'] = self.bugs(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
@@ -701,6 +717,7 @@ class Board:
                         rows, _ = self.gita_ls(force=True)
                         committed = self.committed_tasks(rows)
                         self.branch_cache = (time.time(), BRANCH.rows(self.directory, rows, committed))
+                        self.branch_links = {r['task']: r for r in BRANCH.links(rows)}  # copies vs Sisyphus
                     except Exception as error:  # keep the old table, show the error
                         self.branch_error = str(error)
                     finally:
@@ -732,6 +749,9 @@ class Board:
                                  r'(\S+?)(?:\.git)?=\S+|\((delete \S+)\)|(copy \S+)', row['subtasks'])],
                              'message': None, 'at': None, 'user': None, 'state': row['state'], 'try': row['try'],
                              'subtasks': row['subtasks']})
+        links = getattr(self, 'branch_links', {})
+        for x in sent:
+            x['links'] = links.get(int(x['task']))
         sent.sort(key=lambda x: -int(x['task']))
         return {'rows': cached[1] if cached else [], 'sent': sent, 'allowed': {a: sorted(v) for a, v in ALLOWED.items()}, 'busy': getattr(self, 'branch_busy', False),
                 'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
@@ -1714,6 +1734,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/queue-refresh':
             self.board.refresh_manifest(force=True)
             return self.send(200, {'started': True})
+        if self.path == '/api/branch-resync':  # the branch copy follows the newer Sisyphus release
+            try:
+                task = int(body.get('task'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'bad task'})
+            rows, _ = self.board.gita_ls(force=True)
+            rc, log = BRANCH.resync(task, rows)
+            self.board.event('branch-resync', task, rc=rc, output='\n'.join(log)[-3000:], user=self.user)
+            self.board.branch_cache = None
+            return self.send(200 if rc == 0 else 500, {'rc': rc, 'output': '\n'.join(log)})
         if self.path == '/api/branch-send':
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             copies = [str(n) for n in body.get('copies', []) if re.fullmatch(r'[\w.+-]+', str(n))]
@@ -1923,6 +1953,8 @@ function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
 const DNAME={fedora:'Fedora',aur:'AUR',arch:'Arch',rosa:'ROSA',ubuntu:'Ubuntu',debian:'Debian'};
+function branchCopiesHtml(t){const b=t.branch_copies||[];if(!b.length)return '';
+ return `<div class="distros"><b>В ветках:</b> `+b.map(c=>`${esc(c.branch)} <a href="${TASKURL}${c.task}/" target="_blank">#${c.task}</a> <span class="st ${esc(c.state)}">${esc(c.state)}</span> ${esc(c.name)} ${esc(c.evr||'')}${c.follow?' <span class="warn" title="Ветка несёт старый релиз; после этой задачи обновить её (страница «Бранчи» → «Обновить из Сизифа»)">— обновить из этой задачи</span>':''}`).join(' · ')+'</div>'}
 function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
  return Object.entries(x.packages||{}).map(([n,r])=>{
   if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
@@ -2004,7 +2036,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${rdepsHtml(t)}${rdepsTaskHtml(t)}
-  ${dockerHtml(t)}${distrosHtml(t)}
+  ${dockerHtml(t)}${distrosHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
@@ -2157,8 +2189,15 @@ function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
 function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='';return}
  const GIR='https://git.altlinux.org/tasks/';
  $('#sent').innerHTML=`<h2 style="margin:8px 0">Задачи в ветках · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th><th></th></tr></thead><tbody>`+
-  s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${esc((x.packages||[]).join(', '))}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
+  s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${linksHtml(x)}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
   <td class="acts">${[['gcommit','Commit',''],stopBtn(DATA.allowed||{},x.state,'Remove')].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(x.state)}" ${ok?'':'disabled'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
+// which Sisyphus build each branch copy came from; a newer Sisyphus-side release (fix) makes it stale
+function linksHtml(x){const l=x.links;if(!l)return esc((x.packages||[]).join(', '));
+ const rows=l.packages.map(p=>`${esc(p.name)} <span class="mute">${esc(p.evr||'?')}${p.source?` ← <a href="${TASKURL}${p.source}/" target="_blank" title="Задача Сизифа, которая собрала этот релиз">#${p.source}</a>`:''}</span>${p.newer?` <span class="behind" title="В Сизифе (или в нашей задаче на Сизиф) уже новее: копию в ветке надо обновить">→ ${esc(p.newer.evr)} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/#card-${p.newer.task}">#${p.newer.task}</a>`}</span>`:''}`).join('<br>');
+ return rows+(l.stale.length?`<div class="bt"><button class="sm primary" onclick="branchResync(${x.task},this)" title="gita add ${x.task} с новым тегом, gita deps на задачу Сизифа, gita run; коммит — как обычно">Обновить из Сизифа (${l.stale.length})</button></div>`:'')}
+async function branchResync(task,btn){if(!await askConfirm('Обновить устаревшие пакеты задачи #'+task+' до релиза из Сизифа (gita add + deps + run)?'))return;
+ btn.disabled=true;btn.innerHTML='<span class="spin"></span>обновляю…';const r=await fetch('/api/branch-resync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
+ toast(r.ok?'Обновлено: #'+task:'Ошибка: '+(j.output||j.error||r.status),8000);btn.disabled=false;btn.textContent='Обновить из Сизифа';load(true)}
 async function branchAct(kind,task,branch,btn){let message='';
  if(kind==='rm'){if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return}
  else if(kind==='cancel'){if(!await askConfirm('gita cancel '+task+'? Сборка задачи будет остановлена.'))return}

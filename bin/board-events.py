@@ -28,7 +28,7 @@ from jsonstore import locked  # noqa: E402
 
 # kinds the board completes itself: logged for history, nothing for the session to do
 DONE_BY_BOARD = {'commit', 'gcommit', 'rm', 'run', 'cancel', 'ignore', 'hold', 'rdeps-task', 'group-commit',
-                 'group-cleanup', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh'}
+                 'group-cleanup', 'branch-resync', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh'}
 HEARTBEAT = 15
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
 

@@ -4,6 +4,8 @@
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...]
        branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
+       branch-watch.py links [UPDATE_QUEUE] [--json]
+       branch-watch.py resync TASK [UPDATE_QUEUE] [--dry-run]
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
@@ -19,6 +21,15 @@ Sisyphus already has that version); `gita deps NEW add SISTASK` while the
 Sisyphus task is not in the repository yet (no need to wait for it);
 gita commit NEW -m REASON (branch tasks then wait for approval: EPERM).
 --copy SRC: `gita add NEW copy SRC` before the packages (a dependency the branch lacks).
+
+links: our open branch tasks against Sisyphus - for every package of a branch task the release it
+carries (tag of the subtask), the Sisyphus task that built it (RDB) or our open Sisyphus task with it,
+and a NEWER release when there is one: in our open Sisyphus task (a fix in progress) or already in
+Sisyphus. A branch can't take a release Sisyphus does not have, and a fix found in a branch is made in
+Sisyphus first - links shows which branch copies have to follow.
+resync TASK: replace the stale packages of the branch task with the newer release (gita add TASK build
+NAME.git=TAG, or copy NAME when only Sisyphus has it), gita deps on the Sisyphus task while it is not in
+the repository, gita run TASK; the commit (approval) stays with the user.
 
 check: unmet build (BuildRequires of the src.rpm of the tag) and runtime (Requires of
 the binary packages from the Sisyphus build task) dependencies of the packages sent
@@ -44,6 +55,7 @@ from altrepo_sync import rdb, versions  # noqa: E402
 from girar_tasks import build_subtasks, listing  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+import cache  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
 # security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
@@ -265,7 +277,14 @@ def rpm_query(path, fmt=None, *options):
 
 
 def sisyphus_build_task(name, evr):
-    """girar task that built NAME-EVR in Sisyphus (RDB), or None."""
+    """girar task that built NAME-EVR in Sisyphus (RDB), or None; cached a day (scripts/cache.py)."""
+    try:
+        return cache.cached('rdb-build-task', f'{name}-{evr}', lambda: _sisyphus_build_task(name, evr), ttl=cache.DAY)
+    except cache.Unavailable:
+        return None
+
+
+def _sisyphus_build_task(name, evr):
     try:
         data = versions([name])[name]
         pkghash = next(v['pkghash'] for v in data['versions']
@@ -634,6 +653,91 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     return result.returncode, new, log
 
 
+def _subtask_releases(row):
+    """[(name, evr or None, kind)] of a gita ls row (tags of build subtasks, copies)."""
+    result = []
+    for item in row.get('items', []):
+        name = item.get('pkgname')
+        if not name or item.get('type') == 'delete':
+            continue
+        if item.get('tag'):
+            result.append((name, item['tag'], 'build'))
+        elif item.get('type') == 'copy' or item.get('copy_repo'):
+            result.append((name, None, 'copy'))
+        elif item.get('srpm'):
+            result.append((name, item['srpm'].removesuffix('.src.rpm')[len(name) + 1:], 'srpm'))
+    return result
+
+
+def links(gita_rows):
+    """[{task, branch, state, packages: [{name, evr, kind, source, newer}]}] for our open branch tasks."""
+    queue = queue_module()
+    sis_open = {}  # name -> [(evr, task)] in our open Sisyphus tasks
+    for row in gita_rows:
+        if row['branch'] == 'sisyphus':
+            for name, evr, _ in _subtask_releases(row):
+                if evr:
+                    sis_open.setdefault(name, []).append((evr, row['task']))
+    result = []
+    for row in gita_rows:
+        if row['branch'] == 'sisyphus' or row['state'] == 'DONE':
+            continue
+        names = [n for n, _, _ in _subtask_releases(row)]
+        versions = rdb_versions_many(names) if names else {}
+        packages = []
+        for name, evr, kind in _subtask_releases(row):
+            sisyphus = versions.get(name, {}).get('sisyphus')
+            evr = evr or sisyphus  # a copy carries what Sisyphus has
+            source = next((t for e, t in sis_open.get(name, []) if e == evr), None) or \
+                (sisyphus_build_task(name, evr) if evr and evr == sisyphus else None)
+            candidates = [(e, t) for e, t in sis_open.get(name, []) if evr and evr_cmp(queue, e, evr) > 0]
+            if sisyphus and evr and evr_cmp(queue, sisyphus, evr) > 0:
+                candidates.append((sisyphus, 'sisyphus'))
+            newer = candidates[0] if candidates else None
+            for c in candidates[1:]:  # the newest by rpm order
+                if evr_cmp(queue, c[0], newer[0]) > 0:
+                    newer = c
+            packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source,
+                             'newer': {'evr': newer[0], 'task': newer[1]} if newer else None})
+        result.append({'task': row['task'], 'branch': row['branch'], 'state': row['state'], 'packages': packages,
+                       'stale': [p['name'] for p in packages if p['newer']]})
+    return result
+
+
+def resync(task, gita_rows, dry_run=False):
+    """Bring the stale packages of branch TASK up to the newer Sisyphus-side release; (rc, log)."""
+    record = next((r for r in links(gita_rows) if r['task'] == int(task)), None)
+    if not record:
+        return 1, [f'#{task}: not an open branch task of ours']
+    log, deps = [], set()
+    for package in record['packages']:
+        newer = package['newer']
+        if not newer:
+            continue
+        name, evr = package['name'], newer['evr']
+        what = ['build', f'{name}.git={evr}'] if tag_exists(name, evr) else ['copy', name]
+        if what[0] == 'copy' and newer['task'] != 'sisyphus':
+            log.append(f'{name}: {evr} is only in our Sisyphus task #{newer["task"]} without a tag in gitery - skipped')
+            continue
+        if newer['task'] != 'sisyphus':
+            deps.add(newer['task'])
+        log.append(f"{name}: {package['evr']} -> {evr} ({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
+        if not dry_run:
+            result = run(['gita', 'add', str(task), *what], log)
+            if result.returncode:
+                return result.returncode, log
+    if not deps and not any(p['newer'] for p in record['packages']):
+        return 0, log + ['nothing stale']
+    for dep in sorted(deps):
+        if dry_run:
+            log.append(f'gita deps {task} add {dep}')
+        elif run(['gita', 'deps', str(task), 'add', str(dep)], log).returncode:
+            return 1, log
+    if dry_run:
+        return 0, log + [f'gita run {task}']
+    return run(['gita', 'run', str(task)], log).returncode, log
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('args', nargs='*')
@@ -643,6 +747,25 @@ def main():
     parser.add_argument('--copy', nargs='+', default=[], help='send: Sisyphus source packages to copy first')
     args = parser.parse_args()
     words = list(args.args)
+    if words[:1] in (['links'], ['resync']):
+        rows_ = task_rows()
+        if words[0] == 'links':
+            data = links(rows_)
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False, indent=1))
+                return 0
+            for r in data:
+                print(f"#{r['task']} {r['branch']} {r['state']}" + (f"  STALE: {' '.join(r['stale'])}" if r['stale'] else ''))
+                for p in r['packages']:
+                    print(f"   {p['name']} {p['evr'] or '?'} ({p['kind']})" + (f" from #{p['source']}" if p['source'] else '')
+                          + (f"  -> newer {p['newer']['evr']} in " + ('Sisyphus' if p['newer']['task'] == 'sisyphus'
+                                                                     else f"#{p['newer']['task']}") if p['newer'] else ''))
+            return 0
+        if len(words) < 2:
+            parser.error('resync TASK')
+        rc, log = resync(int(words[1]), rows_, args.dry_run)
+        print('\n'.join(log))
+        return rc
     sending = words[:1] == ['send']
     checking = words[:1] == ['check']
     directory = None
