@@ -35,7 +35,7 @@ ALT_REPO = 'altsisyphus'
 # distro families shown by default and their repository for `alt --repo FAMILY`
 import settings  # noqa: E402
 # the distributions we follow (settings DISTROS, comma-separated); names/fetch show these by default
-DISTROS = tuple(settings.get_list('DISTROS') or ('fedora', 'aur', 'arch', 'rosa', 'ubuntu', 'debian'))
+DISTROS = tuple(re.split(r'[\s,]+', (settings.get('DISTROS') or 'fedora aur arch rosa ubuntu debian').strip()))
 FAMILY_REPO = {'fedora': 'fedora_rawhide', 'debian': 'debian_unstable', 'ubuntu': 'debian_unstable',
                'arch': 'arch', 'aur': 'aur', 'rosa': 'rosa_13', 'gentoo': 'gentoo',
                'opensuse': 'opensuse_tumbleweed', 'nix': 'nix_unstable', 'alpine': 'alpine_edge',
