@@ -1566,6 +1566,8 @@ class Handler(BaseHTTPRequestHandler):
                                    'allowed': self.kerberos.allowed(principal), 'help': self.auth_help()})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/review':
+            self.send(200, REVIEW_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/ftbfs' or self.path.startswith('/api/ftbfs?'):
@@ -1876,7 +1878,7 @@ PAGE = r'''<!doctype html>
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
-.layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}
+.layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}[data-view=main] #reviewsec{display:none}[data-view=review] #queue,[data-view=review] #mybugs,[data-view=review] #work,[data-view=review] #decisions,[data-view=review] #othersec,[data-view=review] #reviewlink{display:none}[data-view=review] .layout{display:block}[data-view=review] #center{position:static;max-height:none;overflow:visible}#reviewlink{margin:8px 0 14px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
 #queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}#center{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;overscroll-behavior:contain;padding-right:4px}#queue,#mybugs{overscroll-behavior:contain}
@@ -1938,7 +1940,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
-.card.hl{outline:3px solid var(--accent);outline-offset:2px}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.card.hl{outline:3px solid var(--accent);outline-offset:2px}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -1952,13 +1954,15 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute">очередь…</span></div></aside><div id="center">
 <div id="work"></div>
 <div id="decisions"></div>
-<header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
+<div id="reviewlink"></div>
+<section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 <h2 id="committedh">Отправлены в Sisyphus (commit)<span id="ncommitted"></span></h2>
 <table id="committedt"><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th>Try</th><th></th></tr></thead><tbody id="committed"></tbody></table>
-<h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
-<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table>
+</section>
+<section id="othersec"><h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
+<table><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Try</th><th>Подзадачи</th><th></th></tr></thead><tbody id="other"></tbody></table></section>
 </div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute">баги…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
@@ -1993,8 +1997,18 @@ function renderReview(){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase
  $('#review').innerHTML=shown.length?shown.map(t=>reviewCard(t)).join('')
   :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
+ reviewSummary(s.review);
  const ok=new Set(shown.filter(t=>t.live.state==='TESTED').map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();jumpCard()}
-// /#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
+// the main page links to the review page with a summary; old /#card-TASK links move there
+const VIEW=document.body.dataset.view||'main';
+// cards scrolled to stop below the sticky top bar (its height changes with the window width)
+function topbarHeight(){const b=document.querySelector('.topbar');document.documentElement.style.setProperty('--tb',(b?b.offsetHeight:64)+'px')}
+topbarHeight();addEventListener('resize',topbarHeight);
+if(VIEW==='main'&&location.hash.startsWith('#card-'))location.replace('/review'+location.hash);
+function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=>list.filter(t=>(t.live||{}).state===s).length;
+ const rw=list.filter(t=>t.rework&&t.rework.status!=='done').length;
+ el.innerHTML=`<a class="big" href="/review">Задачи на проверку · ${list.length}</a>`+[['TESTED',by('TESTED')],['FAILED',by('FAILED')],['EPERM',by('EPERM')],['POSTPONED',by('POSTPONED')]].filter(x=>x[1]).map(x=>` · <span class="st ${x[0]}">${x[0]} ${x[1]}</span>`).join('')+(rw?` · переделка ${rw}`:'')}
+// /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
 let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();
@@ -2143,13 +2157,13 @@ let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.status)return {requested:'ответ отправляется',posted:'ответ в баге'}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
- return s.slice(0,-String(t).length-1)+`<a href="/#card-${t}" onclick="return goCard(${t})" title="карточка задачи на доске (нет карточки — задача в girar)">#${t}</a>`}
-function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){window.open(TASKURL+t+'/','_blank');return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
+ return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи на доске (нет карточки — задача в girar)">#${t}</a>`}
+function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
 function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его">Ответить и закрыть</button>`}</details>`}
 async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
  toast(x.ok?'Передано: ответ в #'+bug:'Ошибка: '+(j.error||x.status));loadMyBugs()}
-function revTask(n){const t=parseInt(((BDATA||{}).review||{})[n],10);return t>0?` <a class="badge" href="/#card-${t}" onclick="return goCard(${t})" title="пакет уже в «Задачах на проверку» (карточка): «Решить» доделает эту сборку">в #${t}</a>`:''}
+function revTask(n){const t=parseInt(((BDATA||{}).review||{})[n],10);return t>0?` <a class="badge" href="/review#card-${t}" onclick="return goCard(${t})" title="пакет уже в «Задачах на проверку» (карточка): «Решить» доделает эту сборку">в #${t}</a>`:''}
 function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+bugStateHtml(r)+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)" title="Решить баг: план (bug-fix-plan.py) → обновление или патч в отдельной задаче; если пакет уже на проверке — в той же сборке">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
@@ -2269,7 +2283,7 @@ function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='
   <td class="acts">${[['gcommit','Commit',''],stopBtn(DATA.allowed||{},x.state,'Remove')].map(([k,label,cls])=>{const ok=((DATA.allowed||{})[k==='gcommit'?'commit':k]||[]).includes(x.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(x.state)}" ${ok?'':'disabled'} onclick="branchAct('${k}',${x.task},'${esc(x.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join('')+'</tbody></table>'}
 // which Sisyphus build each branch copy came from; a newer Sisyphus-side release (fix) makes it stale
 function linksHtml(x){const l=x.links;if(!l)return esc((x.packages||[]).join(', '));
- const rows=l.packages.map(p=>`${esc(p.name)} <span class="mute">${esc(p.evr||'?')}${p.source?` ← <a href="${TASKURL}${p.source}/" target="_blank" title="Задача Сизифа, которая собрала этот релиз">#${p.source}</a>`:''}</span>${p.newer?` <span class="behind" title="В Сизифе (или в нашей задаче на Сизиф) уже новее: копию в ветке надо обновить">→ ${esc(p.newer.evr)} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/#card-${p.newer.task}">#${p.newer.task}</a>`}</span>`:''}`).join('<br>');
+ const rows=l.packages.map(p=>`${esc(p.name)} <span class="mute">${esc(p.evr||'?')}${p.source?` ← <a href="${TASKURL}${p.source}/" target="_blank" title="Задача Сизифа, которая собрала этот релиз">#${p.source}</a>`:''}</span>${p.newer?` <span class="behind" title="В Сизифе (или в нашей задаче на Сизиф) уже новее: копию в ветке надо обновить">→ ${esc(p.newer.evr)} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}</span>`:''}`).join('<br>');
  return rows+(l.stale.length?`<div class="bt"><button class="sm primary" onclick="branchResync(${x.task},this)" title="gita add ${x.task} с новым тегом, gita deps на задачу Сизифа, gita run; коммит — как обычно">Обновить из Сизифа (${l.stale.length})</button></div>`:'')}
 async function branchResync(task,btn){if(!await askConfirm('Обновить устаревшие пакеты задачи #'+task+' до релиза из Сизифа (gita add + deps + run)?'))return;
  btn.disabled=true;btn.innerHTML='<span class="spin"></span>обновляю…';const r=await fetch('/api/branch-resync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
@@ -2500,7 +2514,7 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
  $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td>${esc(p.created)}</td><td>${esc(p.updated)}</td>
-  <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
+  <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
   <td class="acts"><button class="sm" onclick='prRework(${JSON.stringify(p.url)},${JSON.stringify(p.title)})' title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick='prDep(${JSON.stringify(p.url)})' title="Этот PR требует другого PR (сначала тот)">+ зависимость</button></td></tr>`).join('')
   :`<tr><td colspan="6" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
@@ -2552,7 +2566,8 @@ load();setInterval(load,30000);
 </script></body></html>"""
 
 
-NAV_TABS = [('/', 'Проверка', 'Задачи на проверку и согласование, очередь обновлений, мои баги'),
+NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, остальные задачи, мои баги'),
+            ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
@@ -2593,7 +2608,10 @@ loadWatch();setInterval(loadWatch,30000);
 </script>'''
 
 
-for _name in ('PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
+REVIEW_PAGE = PAGE.replace('<body><main>', '<body data-view="review"><main>', 1).replace('@@NAV / ', '@@NAV /review ', 1)
+PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
+                                                                            '<title>Доска пакетов</title>', 1)
+for _name in ('PAGE', 'REVIEW_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
