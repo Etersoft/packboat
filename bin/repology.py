@@ -33,7 +33,9 @@ import netlog  # noqa: E402
 
 ALT_REPO = 'altsisyphus'
 # distro families shown by default and their repository for `alt --repo FAMILY`
-DISTROS = ('fedora', 'aur', 'arch', 'rosa', 'ubuntu', 'debian')
+import settings  # noqa: E402
+# the distributions we follow (settings DISTROS, comma-separated); names/fetch show these by default
+DISTROS = tuple(settings.get_list('DISTROS') or ('fedora', 'aur', 'arch', 'rosa', 'ubuntu', 'debian'))
 FAMILY_REPO = {'fedora': 'fedora_rawhide', 'debian': 'debian_unstable', 'ubuntu': 'debian_unstable',
                'arch': 'arch', 'aur': 'aur', 'rosa': 'rosa_13', 'gentoo': 'gentoo',
                'opensuse': 'opensuse_tumbleweed', 'nix': 'nix_unstable', 'alpine': 'alpine_edge',

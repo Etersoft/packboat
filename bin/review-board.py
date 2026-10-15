@@ -165,6 +165,8 @@ def load_module(name, filename):
 
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
 EVENTS = load_module('board_events', 'board-events.py')
+# python3-module-repology-client; without it only what distro_sources.py recorded is shown
+REPOLOGY = importlib.import_module('repology') if importlib.util.find_spec('repology_client') else None
 SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
 BRANCH = load_module('branch_watch', 'branch-watch.py')
 BUGS = load_module('package_bugs', 'package-bugs.py')
@@ -363,6 +365,21 @@ class Board:
         return {'packages': result, 'closes': sorted(closes),
                 'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
 
+    def distros(self, item):
+        """Other distributions per card package: what the agent fetched (evidence/distro-sources/NAME.json by
+        scripts/distro_sources.py) and, when it did not, the versions alone through Repology (cached a day)."""
+        result = {}
+        for name in card_packages(item):
+            try:
+                record = json.loads((self.directory / 'evidence/distro-sources' / f'{name}.json').read_text())
+            except (OSError, ValueError):
+                record = None
+            if not record and REPOLOGY:
+                versions = cache.refresh_later('repology', f'names-{name}', lambda name=name: REPOLOGY.names(name)[1])
+                record = {'versions': versions or {}, 'fetched': None} if versions is not None else None
+            result[name] = record
+        return {'watch': list(REPOLOGY.DISTROS) if REPOLOGY else [], 'packages': result}
+
     def docker_tests(self, item):
         """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
         result = {}
@@ -503,6 +520,7 @@ class Board:
             item['rdeps'] = self.rdeps(card_packages(item))
             item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
             item['docker'] = self.docker_tests(item)
+            item['distros'] = self.distros(item)
             item['bugs'] = self.bugs(item)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
@@ -1780,7 +1798,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
-.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -1863,6 +1881,18 @@ function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]
  const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
+// other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
+const DNAME={fedora:'Fedora',aur:'AUR',arch:'Arch',rosa:'ROSA',ubuntu:'Ubuntu',debian:'Debian'};
+function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
+ return Object.entries(x.packages||{}).map(([n,r])=>{
+  if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
+  const v=r.versions||{},f=r.fetched;
+  const ver=w.map(d=>{const e=v[d];const nm=DNAME[d]||d;if(!e)return `${nm} —`;
+   const fx=f&&f[d],seen=fx&&!fx.error;
+   const tip=(e.srcname||'')+' ('+(e.repo||'')+')'+(e.exact===false?', имя не совпадает: проверить':'')+(fx&&fx.error?', не скачано: '+fx.error:'')+(seen?', посмотрели: '+(fx.main||[]).join(' ')+(fx.patches||[]).length+' патчей':'');
+   return `<span title="${esc(tip)}"${seen?' class="seen"':''}>${esc(nm)} ${esc(String(e.version||'?').replace(/\.fc\d+$|\.mga\d+$/,''))}${e.exact===false?'?':''}${seen?` ✓${(fx.new||[]).length?` <span class="warn">NEW ${fx.new.length}</span>`:''}`:''}</span>`}).join(' · ');
+  const looked=f?'':' · <span class="bad">исходники не смотрели</span>';
+  return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> ${ver}${looked}${r.at?` <span class="mute">· ${esc(r.at.replace('T',' ').slice(0,16))}</span>`:''}</div>`}).join('')}
 function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const r=d[n];
  if(!r)return `<div class="docker none">${esc(n)}: нет docker-теста</div>`;
  const run=m=>{const x=(r.runs||[]).find(x=>x.mode===m);if(!x)return `${m} —`;
@@ -1934,7 +1964,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   <div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${rdepsHtml(t)}${rdepsTaskHtml(t)}
-  ${dockerHtml(t)}
+  ${dockerHtml(t)}${distrosHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
@@ -2032,7 +2062,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   <div class="comment">${esc(t.comment||'')}</div>
-  ${dockerHtml(t)}
+  ${dockerHtml(t)}${distrosHtml(t)}
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  $('#work').innerHTML=`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:'');}
