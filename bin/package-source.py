@@ -28,13 +28,21 @@ from altrepo_sync import rdb  # noqa: E402
 ME = settings.gitery_user()
 
 
-def exists(kind, name):
+def heads(kind, name):
+    """Branch names of the /gears or /srpms repository of NAME (None when there is no such repository)."""
     url = f'http://git.altlinux.org/{kind}/{name[0].lower()}/{name}.git'
     try:
-        return subprocess.run(['git', 'ls-remote', '--heads', url], capture_output=True, timeout=60,
-                              env={'GIT_TERMINAL_PROMPT': '0', 'PATH': '/usr/bin:/bin'}).returncode == 0
+        result = subprocess.run(['git', 'ls-remote', '--heads', url], capture_output=True, text=True, timeout=60,
+                                env={'GIT_TERMINAL_PROMPT': '0', 'PATH': '/usr/bin:/bin'})
     except subprocess.TimeoutExpired:
         raise RuntimeError(f'git ls-remote {url}: timeout')  # not cached as an answer
+    if result.returncode:
+        return None
+    return {line.split('refs/heads/', 1)[1] for line in result.stdout.splitlines() if 'refs/heads/' in line}
+
+
+def exists(kind, name):
+    return heads(kind, name) is not None
 
 
 def package_source(name, me=ME, fresh=False):
@@ -61,8 +69,15 @@ def _package_source(name, me):
     if other:
         return {'source': other['kind'], 'history': history[:6],
                 'evidence': f"last build by {other['owner']}: task {other['task']} {other['type']} {other['source']}"}
-    if exists('gears', name):
-        return {'source': 'gear', 'history': history[:6], 'evidence': '/gears repo, no foreign builds in history'}
+    gears, srpms = heads('gears', name), heads('srpms', name)
+    if history and gears is not None:  # only our own builds: keep what we did last
+        return {'source': history[0]['kind'], 'history': history[:6],
+                'evidence': f"our last build: task {history[0]['task']} {history[0]['type']} {history[0]['source']}"}
+    if gears is not None and ('sisyphus' in gears or srpms is None):
+        return {'source': 'gear', 'history': history[:6], 'evidence': '/gears repo with a sisyphus branch, no build history'}
+    if srpms is not None and gears is not None:  # a stale /gears (old branches only, e.g. p6/t6): src.rpm
+        return {'source': 'srpm', 'history': history[:6],
+                'evidence': f"/gears has no sisyphus branch ({', '.join(sorted(gears)[:4])}), /srpms has it"}
     if exists('srpms', name):
         return {'source': 'srpm', 'history': history[:6], 'evidence': 'only /srpms history'}
     return {'source': 'none', 'history': history[:6], 'evidence': 'no gear and no srpms: new package'}
