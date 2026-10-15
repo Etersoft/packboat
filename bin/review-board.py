@@ -1959,7 +1959,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .legend{display:flex;gap:8px;flex-wrap:wrap}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
-.card.hl{outline:3px solid var(--accent);outline-offset:2px}.deps{font-size:14px;margin:0 0 8px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
+.card.hl,tr.hl{outline:3px solid var(--accent);outline-offset:2px}.deps{font-size:14px;margin:0 0 8px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
@@ -2069,6 +2069,9 @@ function tasksSummary(s){const el=$('#taskslink');if(!el)return;const o=s.other|
 function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=>list.filter(t=>(t.live||{}).state===s).length;
  const rw=list.filter(t=>t.rework&&t.rework.status!=='done').length;
  el.innerHTML=`<a class="big" href="/review">Задачи на проверку · ${list.length}</a>`+[['TESTED',by('TESTED')],['FAILED',by('FAILED')],['EPERM',by('EPERM')],['POSTPONED',by('POSTPONED')]].filter(x=>x[1]).map(x=>` · <span class="st ${x[0]}">${x[0]} ${x[1]}</span>`).join('')+(rw?` · переделка ${rw}`:'')}
+// /tasks#ctask-TASK: the committed row of a task
+function jumpRow(){if(!location.hash.startsWith('#ctask-'))return;const el=document.getElementById(location.hash.slice(1));if(!el||el.dataset.j)return;
+ el.dataset.j=1;el.scrollIntoView({block:'center'});el.classList.add('hl')}
 // /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
 let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
@@ -2084,10 +2087,10 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  LASTS=s;renderReview();
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
- $('#ncommitted').textContent=' · '+(s.committed||[]).length;$('#nother').textContent=' · '+s.other.length;
+ $('#ncommitted').textContent=' · '+(s.committed||[]).length;setTimeout(jumpRow,0);$('#nother').textContent=' · '+s.other.length;
  tasksSummary(s);
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- patch($('#committed'),cm.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join(''));
+ patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details></td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span></td><td>${esc(t.live.try)}</td><td><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a>${(t.history||[]).length?` · <a href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td></tr>`).join(''));
  patch($('#other'),s.other.map(t=>`<tr><td><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${dependsHtml({live:t})}</td><td>${esc(t.branch)}</td><td>${esc(t.try)}</td><td class="sub">${esc(t.subtasks)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));}
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
@@ -2191,11 +2194,13 @@ async function decide(id,answer,btn){const text=((btn.closest('.decision')||docu
   toast(r.ok?'Решение передано: '+(answer||text):'Ошибка: '+(j.error||''));if(!r.ok){unlock();return}await load()}
  catch(e){toast('Ошибка сети: '+e);unlock()}}
 // what a POSTPONED task waits for (gita deps): the tasks with their states, links to their cards
-function taskStates(){const m={};const s=LASTS||{};[...(s.review||[]),...(s.committed||[])].forEach(x=>{if(x.live)m[x.task]=x.live.state});
+function taskStates(){const m={};const s=LASTS||{};[...(s.review||[]),...(s.committed||[])].forEach(x=>{if(x.live)m[parseInt(x.task,10)]=x.live.state});
  (s.other||[]).forEach(x=>m[x.task]=x.state);return m}
+function depLink(x,cards,sent){return cards.has(x)?`href="/review#card-${x}" onclick="return goCard(${x})" title="карточка задачи"`
+ :sent.has(x)?`href="/tasks#ctask-${x}" title="задача отправлена на коммит: «Задачи girar»"`:`href="${TASKURL}${x}/" target="_blank" title="задача в girar"`}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
- const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>x.task));
- return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a href="${cards.has(x)?'/review#card-'+x:TASKURL+x+'/'}"${cards.has(x)?` onclick="return goCard(${x})"`:' target="_blank"'}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
+ const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
+ return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
