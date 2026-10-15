@@ -1093,11 +1093,15 @@ class Board:
         """Sisyphus FTBFS from beehive (cached locally), with error logs per arch."""
         base = self.FTBFS_CACHE
         if fetch:
-            has, _, fresh, failing = cache.status('beehive', 'ftbfs-joined', path=base / 'ftbfs-joined', text=True)
-            if not has and not failing:
+            # the stats AND the error-log listings: scripts/ftbfs-list.sh keeps the stats fresh on its own, and
+            # checking only them left the listings a day old (new failures shown without logs)
+            states = [cache.status('beehive', url, path=path, text=True) for url, path in
+                      [(self.BEEHIVE_STATS + n, base / n) for n in ('ftbfs-joined', 'ftbfs-since')] +
+                      [(self.BEEHIVE_LOGS.format(arch=a), base / f'error-{a}.html') for a in self.FTBFS_ARCHES]]
+            if not states[0][0] and not states[0][3]:
                 self.ftbfs_fetch()
                 self.ftbfs_background()  # prefetch our logs
-            elif not fresh and not failing:
+            elif any(not fresh and not failing for _, _, fresh, failing in states):
                 self.ftbfs_background()
         try:
             joined = (base / 'ftbfs-joined').read_text(errors='replace').splitlines()
@@ -1128,6 +1132,8 @@ class Board:
             name, evr, weeks, acl = fields[0], fields[1], fields[2], fields[3].split(',')
             logs = {arch: {'file': f'{name}-{evr}', 'cached': (base / 'logs' / arch / f'{name}-{evr}').exists()}
                     for arch in self.FTBFS_ARCHES if f'{name}-{evr}' in listed[arch]}
+            if not logs:  # the stats are x86_64 ones: its log is there even when our copy of the listing is older
+                logs = {'x86_64': {'file': f'{name}-{evr}', 'cached': (base / 'logs/x86_64' / f'{name}-{evr}').exists()}}
             reason = ''
             for arch, log in logs.items():
                 if log['cached']:
@@ -2398,7 +2404,7 @@ function row(r){const q=r.request;const st={requested:'исправление з
  return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
- <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="/ftbfs-log/${a}/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} (с beehive, кешируется)">${a}</a>`).join(' · ')||'—'}</div></td>
+ <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${a}/latest/error/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} на beehive">${a}</a>`).join(' · ')||'—'}</div></td>
  <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}${q.task?' #'+esc(q.task):''}</span>`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Отправить FTBFS-пакет на исправление обычным путём: сначала новая версия, затем патч; своя задача girar">Исправить</button>`}</td></tr>`}
 function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  const cnt={mine:all.filter(r=>r.mine===DATA.me).length,also:all.filter(r=>r.mine&&r.mine!==DATA.me).length,all:all.length};
