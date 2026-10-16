@@ -527,8 +527,11 @@ class Board:
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
                 continue  # committed (DONE) or removed: no longer awaits review
-            # girar keeps [test-only] for a while after the commit: a later successful Commit counts too
-            recommitted = commits.get(int(item['task']), '') > (request or {}).get('at', '')
+            # girar keeps [test-only] for a while after the commit: a later successful Commit counts too,
+            # unless the task was run test-only again after it (build_time is UTC, like the event times)
+            commit_at = commits.get(int(item['task']), '')
+            recommitted = (commit_at > (request or {}).get('at', '')
+                           and commit_at[:19] >= ((live or {}).get('build_time') or '')[:19])
             if live and ('[test-only]' not in live.get('subtasks', '') or recommitted):
                 committed.append({**item, 'live': live})  # sent to commit: girar builds it for Sisyphus
                 continue
