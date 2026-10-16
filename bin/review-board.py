@@ -2438,11 +2438,11 @@ function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt(
 // «Требуется решение»: the filter field sits in the static header, the questions below are patched
 let DF='',DLIST=[];try{DF=localStorage.getItem('rbDecisionFilter')||''}catch(e){}
 function dmatch(d,f){return !f||[d.id,d.title,d.text,d.task,...(d.packages||[]),...(d.options||[])].some(x=>String(x||'').toLowerCase().includes(f))}
-function renderDecisions(all){DLIST=all||[];$('#decsec').hidden=!DLIST.length;if(!DLIST.length){$('#decisions').innerHTML='';return}
+function renderDecisions(all,plain){DLIST=all||[];const put=h=>plain?$('#decisions').innerHTML=h:patch($('#decisions'),h);$('#decsec').hidden=!DLIST.length;if(!DLIST.length){$('#decisions').innerHTML='';return}
  const f=DF.trim().toLowerCase(),list=DLIST.filter(d=>dmatch(d,f));
  $('#ndec').textContent=' · '+(f?list.length+' из '+DLIST.length:DLIST.length);
- if(!list.length){patch($('#decisions'),`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
- patch($('#decisions'),`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
+ if(!list.length){put(`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
+ put(`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>');
@@ -2577,7 +2577,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  patch($('#work'),`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
-$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
+$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
