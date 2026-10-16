@@ -2948,7 +2948,7 @@ load();setInterval(load,30000);
 </script></body></html>"""
 
 QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Очередь girar</title>') + r"""
-.q{width:100%}.q td{vertical-align:top;font-size:14px}.q .bg td{border-top:2px solid var(--line)}.q td.pg{width:140px}.q td.pg .bar{display:block;width:100%}.q td.tm{white-space:nowrap}.q td.qd{max-width:360px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
+.q{width:100%}.q td{vertical-align:top;font-size:14px}.q .bg td{border-top:2px solid var(--line)}.q td.pg{width:120px;min-width:90px}.q td.pg .bar{display:block;width:100%;min-width:80px;margin-top:6px}.q td.tm{white-space:nowrap}.q td.qd{max-width:360px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
 .q .run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}.q .bar{width:110px;height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:inline-block}
 .q .bar i{display:block;height:100%;background:var(--accent)}.q .bar.over i{background:var(--warn)}
 .q .chip{display:inline-block;margin:0 4px 3px 0;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
