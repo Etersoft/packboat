@@ -738,6 +738,7 @@ class Board:
                 if event.get('kind') == 'branch-send' and event.get('task'):
                     row = live.get(int(event['task']))
                     state = row['state'] if row else (self.task_info(int(event['task'])).get('state') or '?')
+                        self.branch_batches = BRANCH.batches(self.directory, rows, committed)  # multi-package tasks
                     sent.append({'task': event['task'], 'branch': event.get('branch'), 'packages': event.get('packages', []),
                                  'message': event.get('message'), 'at': event.get('at'), 'user': event.get('user'),
                                  'state': state, 'try': row['try'] if row else ''})
@@ -757,7 +758,8 @@ class Board:
         sent.sort(key=lambda x: -int(x['task']))
         return {'rows': cached[1] if cached else [], 'sent': sent, 'allowed': {a: sorted(v) for a, v in ALLOWED.items()}, 'busy': getattr(self, 'branch_busy', False),
                 'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
-                'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES}
+                'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES,
+                'batches': getattr(self, 'branch_batches', [])}
 
     def committed_tasks(self, rows):
         """Card tasks that went to Sisyphus: commit started (no [test-only]) or gone from gita ls."""
@@ -780,16 +782,16 @@ class Board:
             return 500, {'error': f'{type(error).__name__}: {error}'}
         return 200, {**result, 'text': BRANCH.format_check(result)}
 
-    def branch_send(self, branch, names, message, user=None, copies=()):
+    def branch_send(self, branch, names, message, user=None, copies=(), deletes=()):
         if branch not in BRANCH.BRANCHES or not names or not message:
             return 400, {'error': 'нужны ветка, пакеты и причина (-m)'}
         rows, _ = self.gita_ls(force=True)
         rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows),
-                                   extra_copies=copies, commit=True)
+                                   extra_copies=copies, commit=True, deletes=deletes)
         output = '\n\n'.join(log)
-        self.event('branch-send', new, branch=branch, packages=list(copies) + names, message=message, user=user,
-                   rc=rc, output=output[-3000:], copies=list(copies))
-        for name in names:
+        self.event('branch-send', new, branch=branch, packages=list(copies) + names + [f'delete {d}' for d in deletes],
+                   message=message, user=user, rc=rc, output=output[-3000:], copies=list(copies))
+        for name in list(names) + list(deletes):
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- В ветку {branch}{' (' + user + ')' if user else ''}: "
                              f"{'задача ' + str(new) if new else 'ошибка'} rc={rc}, причина: {message}\n")
@@ -1864,7 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             copies = [str(n) for n in body.get('copies', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             code, result = self.board.branch_send(str(body.get('branch', '')), names,
-                                                  str(body.get('message', '')).strip(), self.user, copies)
+                                                  str(body.get('message', '')).strip(), self.user, copies, deletes)
             return self.send(code, result)
         if self.path == '/api/branch-check':
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
@@ -1881,6 +1883,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'нужен вариант или комментарий'})
             code, result = self.board.answer_decision(ident, answer or 'свой ответ', text, self.user)
             return self.send(code, result)
+            deletes = [str(n) for n in body.get('deletes', []) if re.fullmatch(r'[\w.+-]+', str(n))]
         if self.path == '/api/group-commit':
             try:
                 tasks = [int(task) for task in body.get('tasks', [])]
@@ -2349,7 +2352,7 @@ dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--ba
 <header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены в Sisyphus») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
-<div id="sent"></div>
+<div id="batches"></div><div id="sent"></div>
 <div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для стабильных веток">Отслеживать</button></div>
 <table class="bw"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
@@ -2400,7 +2403,15 @@ async function branchAct(kind,task,branch,btn){let message='';
  else{message=await askPrompt('gita commit '+task+' ('+branch+')\nПричина (-m, обязательна для '+branch+'):','');if(message===null)return;if(!message.trim()){toast('Для '+branch+' нужна причина');return}}
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
  toast((r.ok?'gita '+({rm:'rm',cancel:'cancel'}[kind]||'commit')+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);load(true)}
-function render(){renderSent();const B=DATA.branches;$('#bwhead').innerHTML='<th>Пакет</th><th>Наша</th><th>Sisyphus</th>'+B.map(b=>'<th>'+esc(b)+'</th>').join('');
+// multi-package Sisyphus tasks (with the tasks they waited for): copy to a branch as one task, deletions included
+function renderBatches(){const s=DATA.batches||[];if(!s.length){$('#batches').innerHTML='';return}
+ $('#batches').innerHTML=`<h2 style="margin:8px 0">Пачки · ${s.length}</h2><table class="bw"><thead><tr><th>Задача Сизифа</th><th>Состав</th>${DATA.branches.map(b=>'<th>'+esc(b)+'</th>').join('')}</tr></thead><tbody>`+
+  s.map((x,i)=>`<tr><td>${x.tasks.map(t=>`<a href="/review#card-${t}" title="карточка задачи">#${t}</a>`).join(' + ')}<div class="grp mute">${esc(x.comment)}</div></td>
+  <td><details><summary>${x.packages.length} пакетов${x.deletes.length?' · удаление '+x.deletes.length:''}</summary><div class="mute">${x.packages.map(esc).join('<br>')}${x.deletes.length?'<br><b>удалить:</b><br>'+x.deletes.map(esc).join('<br>'):''}</div></details></td>
+  ${DATA.branches.map(b=>{const t=x.branches[b]||[];const open=t.some(y=>!['DONE','FAILED'].includes(y.state));
+   return `<td>${t.map(y=>`<a href="${TASKURL}${y.task}/" target="_blank">#${y.task}</a> <span class="st ${esc(y.state)}">${esc(y.state)}</span>`).join('<br>')}
+   ${open?'':`<div class="bt"><button class="sm" onclick="send('${b}',DATA.batches[${i}].packages,this,DATA.batches[${i}].deletes)" title="Одной задачей ветки: проверка зависимостей, gita new + build по тегам в порядке задачи Сизифа + удаления + gita commit с причиной">→ ${b} пачкой</button></div>`}</td>`}).join('')}</tr>`).join('')+'</tbody></table>'}
+function render(){renderSent();renderBatches();const B=DATA.branches;$('#bwhead').innerHTML='<th>Пакет</th><th>Наша</th><th>Sisyphus</th>'+B.map(b=>'<th>'+esc(b)+'</th>').join('');
  const rows=DATA.rows.filter(r=>(!$('#fb').checked||B.some(b=>(r.branches[b]||{}).missing?.length))&&(!$('#fs').checked||r.security));
  $('#n').textContent=' · '+rows.length+' из '+DATA.rows.length;
  $('#rows').innerHTML=rows.length?rows.map(r=>`<tr class="${r.security?'sec':''}"><td><a href="${PKGURL}${esc(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a>${r.security?' <span class="badge secb">security</span>':''}
@@ -2416,10 +2427,10 @@ function depItem(where,i,branch){const s=i.sisyphus||{};
   (s.package?`; Sisyphus: ${esc(s.package)} ${esc(s.version)} из <b>${esc(s.source||'?')}</b>${s.ok?'':' <span class="chk-bad">(не подходит)</span>'}`:'; в Sisyphus тоже нет')+
   (i.via&&i.via.length?`<div class="mute">${i.via.map(esc).join('<br>')}</div>`:'')+'</li>'}
 // dependency pre-check (POST /api/branch-check) before the send dialog; unmet deps -> send anyway or add `copy` subtasks
-async function send(branch,names,btn){const label=btn.innerHTML;btn.disabled=true;btn.innerHTML='<span class="spin"></span>проверка зависимостей…';
+async function send(branch,names,btn,deletes){deletes=deletes||[];const label=btn.innerHTML;btn.disabled=true;btn.innerHTML='<span class="spin"></span>проверка зависимостей…';
  let chk=null,err='';try{const r=await fetch('/api/branch-check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names})});const j=await r.json();if(r.ok)chk=j;else err=j.error||('HTTP '+r.status)}catch(e){err=String(e)}
  btn.disabled=false;btn.innerHTML=label;
- let html=`<div class="mute">gita new ${esc(branch)}; gita add build ${esc(names.join(' '))}; gita commit -m …</div>`,buttons;
+ let html=`<div class="mute">gita new ${esc(branch)}; gita add build ${esc(names.join(' '))}${deletes.length?'; gita add del '+esc(deletes.join(' ')):''}; gita commit -m …</div>`,buttons;
  const notes=chk?Object.entries(chk.packages).flatMap(([n,p])=>(p.notes||[]).map(x=>esc(n)+': '+esc(x))):[];
  if(!chk){html+=`<p class="chk-warn"><b>Проверка зависимостей не удалась:</b> ${esc(err)}</p>`;buttons=[['cancel','Отмена',''],['send','Отправить без проверки','danger']]}
  else if(chk.ok){html+=`<p class="chk-ok"><b>зависимости в ${esc(branch.toUpperCase())}: всё есть</b></p>`;buttons=[['cancel','Отмена',''],['send','Отправить','primary']]}
@@ -2431,7 +2442,7 @@ async function send(branch,names,btn){const label=btn.innerHTML;btn.disabled=tru
  html+=`<p>Причина (обязательна для ${esc(branch)}):</p>`;
  const ans=await ask('',true,'',false,{html,buttons});if(!ans)return;const reason=ans.text;if(!reason.trim()){toast('Нужна причина');return}
  const copies=ans.value==='copy'?chk.copies:[];
- btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,copies,message:reason})});const j=await r.json();
+ btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,copies,deletes,message:reason})});const j=await r.json();
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
