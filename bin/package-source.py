@@ -6,9 +6,10 @@ Usage: package-source.py NAME... [--json]
 Decided by the Sisyphus build history (RDB task/progress/find_tasks, DONE tasks), not by the
 existence of /gears/L/NAME.git: a stale gear repo stays after a package moved to src.rpm builds
 (perl-Gtk2, perl-DBD-InterBase: old gear, years of viy srpm builds and rebuilds of the .src.rpm).
-The newest DONE subtask of the package by another maintainer than me counts (my own git builds
-must not switch a srpm package to gear): a srpm subtask or a rebuild of a .src.rpm -> srpm;
-a gear subtask or a rebuild of /gears/... -> gear. Without such history: /gears exists -> gear,
+The newest DONE subtask of the package counts, whoever built it: a srpm subtask or a rebuild of a
+.src.rpm -> srpm; a gear subtask or a rebuild of /gears/... -> gear. Own builds count too: after a
+gear build girar refuses a src.rpm upload ("package update by srpm upload is not possible",
+perl-Mail-Box 2026-10-16), so a package once built from gear stays gear. Without such history: /gears exists -> gear,
 only /srpms -> srpm, nothing -> none (new package).
 Exit code: 0; prints "NAME srpm|gear|none  (evidence)".
 """
@@ -65,14 +66,15 @@ def _package_source(name, me):
             history.append({'task': task['task_id'], 'owner': task.get('task_owner'),
                             'type': sub.get('subtask_type'), 'source': source, 'kind': kind})
     history.sort(key=lambda row: -row['task'])
-    other = next((row for row in history if row['owner'] != me), None)
-    if other:
-        return {'source': other['kind'], 'history': history[:6],
-                'evidence': f"last build by {other['owner']}: task {other['task']} {other['type']} {other['source']}"}
+    # the newest DONE build decides, whoever made it: girar refuses a src.rpm upload over a newer gear build
+    # ("package update by srpm upload is not possible", perl-Mail-Box after our 3.012) and a gear send over
+    # a newer srpm build fails the gears inheritance check
+    if history:
+        last = history[0]
+        who = 'our last build' if last['owner'] == me else f"last build by {last['owner']}"
+        return {'source': last['kind'], 'history': history[:6],
+                'evidence': f"{who}: task {last['task']} {last['type']} {last['source']}"}
     gears, srpms = heads('gears', name), heads('srpms', name)
-    if history and gears is not None:  # only our own builds: keep what we did last
-        return {'source': history[0]['kind'], 'history': history[:6],
-                'evidence': f"our last build: task {history[0]['task']} {history[0]['type']} {history[0]['source']}"}
     if gears is not None and ('sisyphus' in gears or srpms is None):
         return {'source': 'gear', 'history': history[:6], 'evidence': '/gears repo with a sisyphus branch, no build history'}
     if srpms is not None and gears is not None:  # a stale /gears (old branches only, e.g. p6/t6): src.rpm
