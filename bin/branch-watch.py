@@ -790,7 +790,8 @@ def _subtask_releases(row):
     """[(name, evr or None, kind)] of a gita ls row (tags of build subtasks, copies)."""
     result = []
     for item in row.get('items', []):
-        name = item.get('pkgname')
+        # a subtask added (again) and not built yet has no pkgname: its repository dir names it
+        name = item.get('pkgname') or Path(item.get('dir') or '').name.removesuffix('.git')
         if not name or item.get('type') == 'delete':
             continue
         if item.get('tag'):
