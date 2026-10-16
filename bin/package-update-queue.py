@@ -405,6 +405,44 @@ def compare_versions(left, right):
         return None
 
 
+PERL_DOTTED = re.compile(r'\d+(?:\.\d{1,3}){2,}')
+
+
+def perl_dotted(version):
+    """CPAN decimal 1.3701 -> 1.370.100, the dotted form watch (Fedora) gives perl versions."""
+    match = re.fullmatch(r'(\d+)\.(\d+)', version)
+    if not match:
+        return version
+    fraction = match[2] + '0' * (-len(match[2]) % 3)
+    return '.'.join([match[1]] + [str(int(fraction[i:i + 3])) for i in range(0, len(fraction), 3)])
+
+
+def comparable(target, current, ecosystem=None):
+    """Bring a watch candidate and the Sisyphus version to one numbering scheme.
+
+    rpmvercmp alone calls perl 1.3701 newer than 1.410.0 (= CPAN 1.41) and a date 20200207
+    newer than 0.20201003, so such packages showed up as up to date."""
+    if ecosystem == 'perl':
+        head, _, tail = target.partition('.')
+        if f"{head}.{tail.replace('.', '')}" == current:  # watch splits 2.005003 as 2.0050.03
+            target = current
+        elif PERL_DOTTED.fullmatch(target):
+            current = perl_dotted(current)
+        elif PERL_DOTTED.fullmatch(current):
+            target = perl_dotted(target)
+    date = r'(?:19|20)\d{6}'
+    if re.fullmatch(r'0\.' + date, target) and re.fullmatch(date, current):
+        target = target[2:]
+    elif re.fullmatch(r'0\.' + date, current) and re.fullmatch(date, target):
+        current = current[2:]
+    return target, current
+
+
+def compare_target(target, current, ecosystem=None):
+    """compare_versions(target, current) across the numbering schemes of comparable()."""
+    return compare_versions(*comparable(target, current, ecosystem))
+
+
 def select_target(row):
     primary = primary_perl_version(row) if row['ecosystem'] == 'perl' else None
     if primary:
@@ -520,7 +558,7 @@ def render(directory, watch, specs):
             row['status'] = 'held' if row.get('version_constraint') or 'prerelease/development' in target_error else 'needs-disambiguation'
             row['target_error'] = target_error
         if target is not None and version is not None:
-            comparison = compare_versions(target, version)
+            comparison = compare_target(target, version, row.get('ecosystem'))
             if comparison is not None:
                 row['status'] = 'ready' if comparison > 0 else 'up-to-date'
             else:
@@ -592,7 +630,7 @@ def render(directory, watch, specs):
             row['history'] = history
             for key in ('execution', 'build', 'review', 'existing_task'):
                 row[key] = None
-            row['status'] = 'ready' if compare_versions(row['target_version'], version) == 1 else 'up-to-date'
+            row['status'] = 'ready' if compare_target(row['target_version'], version, row.get('ecosystem')) == 1 else 'up-to-date'
             patch = manual.setdefault(name, {})
             for key in ('status', 'execution', 'build', 'review', 'existing_task'):
                 patch.pop(key, None)
@@ -663,7 +701,7 @@ def reconcile_live(directory, row):
                            name, row.get('target_version'), version)
     row['rdb_tasks'] = tasks
     target = row.get('target_version')
-    comparison = compare_versions(target, version) if target and version else None
+    comparison = compare_target(target, version, row.get('ecosystem')) if target and version else None
     if row.get('status') == 'ignored':  # user: never check this package again
         return
     user_held = row.get('user_hold') or (row['status'] == 'held' and
@@ -682,7 +720,8 @@ def reconcile_live(directory, row):
         pass
     elif comparison is not None and comparison <= 0:
         row['status'] = 'done' if row.get('execution') else 'up-to-date'
-        row['reason'] = 'Target version is already present in Sisyphus according to RDB'
+        row['reason'] = ('Target version is already present in Sisyphus according to RDB' if comparison == 0 else
+                         f'Sisyphus {version} is newer than the watch candidate {target} according to RDB')
     elif row['status'] in ('tested', 'done') and row.get('existing_task'):
         pass  # queue-sync-tasks.py follows our girar task (DONE = done before RDB publishes it)
     elif tasks:

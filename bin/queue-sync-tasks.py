@@ -136,7 +136,7 @@ def sync(directory, dry_run=False):
                         versions([p['name'] for p in candidates], ttl=cache.HOUR).items()}
     for package in candidates:
         current = current_versions.get(package['name'])
-        if current and queue.compare_versions(current, package['target_version']) in (0, 1):
+        if current and queue.compare_target(package['target_version'], current, package.get('ecosystem')) in (0, -1):
             row = overrides.setdefault(package['name'], {})
             for key in ('execution', 'build', 'review', 'user_hold'):
                 row.pop(key, None)
