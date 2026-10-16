@@ -57,7 +57,7 @@ import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
 from altrepo_sync import rdb, versions  # noqa: E402
-from girar_tasks import build_subtasks, listing  # noqa: E402
+from girar_tasks import build_subtasks, listing, task_info  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 import cache  # noqa: E402
@@ -473,6 +473,56 @@ def unmet(output):
         if match:
             package = match[1] or package
             result.append((package, match[2], match[3], match[4], match[5], match[6]))
+    return result
+
+
+def batch_contents(task):
+    """(builds, deletes) of a Sisyphus task in subtask order: package names built or copied there, removed ones."""
+    builds, deletes = [], []
+    for item in sorted(task_info(task).get('items', []), key=lambda i: int(i.get('id') or 0)):
+        name = item.get('pkgname')
+        target = deletes if item.get('type') == 'delete' else builds
+        if name and name not in builds and name not in deletes:
+            target.append(name)
+    return builds, deletes
+
+
+def batches(directory, gita_rows, committed_tasks, branches=BRANCHES):
+    """Our multi-package Sisyphus tasks (board cards sent to Sisyphus), to copy to a branch the same way:
+    [{task, tasks, packages, deletes, comment, branches: {BRANCH: [{task, state}]}}]. The tasks this one
+    depended on (gita deps) come first: what the batch needs got in the same way (rpm-macros-* and so on)."""
+    board, _ = tracked(directory)
+    cards = {int(c['task']): c for c in board.get('tasks', [])}
+    carried = {}  # package -> our branch tasks carrying it
+    for row in gita_rows:
+        if row['branch'] in branches:
+            for name, _, _ in _subtask_releases(row):
+                carried.setdefault(name, []).append(row)
+            for item in row.get('items', []):
+                if item.get('type') == 'delete' and item.get('pkgname'):
+                    carried.setdefault(item['pkgname'], []).append(row)
+    result = []
+    for task, card in sorted(cards.items(), reverse=True):
+        if task not in committed_tasks or len([l for l in card.get('packages', []) if l.split()[0] != 'rebuild']) < 2:
+            continue
+        builds, deletes = batch_contents(task)
+        if len(builds) + len(deletes) < 2:
+            continue
+        before = [int(t) for t in task_info(task).get('depends') or [] if int(t) in cards]
+        packages = []
+        for dep in before:
+            packages += [n for n in batch_contents(dep)[0] if n not in packages and n not in builds]
+        packages += builds
+        per_branch = {}
+        for branch in branches:
+            seen = {}
+            for name in packages + deletes:
+                for row in carried.get(name, []):
+                    if row['branch'] == branch:
+                        seen[row['task']] = {'task': row['task'], 'state': row['state']}
+            per_branch[branch] = sorted(seen.values(), key=lambda x: -x['task'])
+        result.append({'task': task, 'tasks': before + [task], 'packages': packages, 'deletes': deletes,
+                       'comment': (card.get('comment') or '').split('\n')[0][:300], 'branches': per_branch})
     return result
 
 
