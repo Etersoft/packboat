@@ -238,8 +238,8 @@ def spec_epoch(directory):
     return 0
 
 
-def gitery_tag_id(name, evr):
-    """Object id of tag EVR in the personal gitery repo ('' without it; cached a few minutes)."""
+def gitery_tag_id(name, evr, fresh=False):
+    """Object id of tag EVR in the personal gitery repo ('' without it; cached a few minutes, FRESH asks gitery now)."""
     def fetch():
         for attempt in range(3):
             result = subprocess.run(['git', 'ls-remote', f'{settings.gitery_host()}:/people/{settings.gitery_user()}/packages/{name}.git',
@@ -249,7 +249,7 @@ def gitery_tag_id(name, evr):
             time.sleep(2 * (attempt + 1))
         raise cache.Unavailable(f'git ls-remote {name} failed')
     try:
-        return cache.cached('gitery-tag', f'{name}={evr}', fetch)
+        return cache.cached('gitery-tag', f'{name}={evr}', fetch, refresh=fresh)
     except cache.Unavailable:
         return None  # unknown: not a reason to call the copy stale
 
@@ -849,7 +849,7 @@ def _subtask_releases(row):
     return result
 
 
-def links(gita_rows):
+def links(gita_rows, fresh=False):
     """[{task, branch, state, packages: [{name, evr, kind, source, newer}]}] for our open branch tasks."""
     queue = queue_module()
     sis_open = open_sisyphus(gita_rows)  # name -> [(evr, task)] in our open Sisyphus tasks
@@ -880,7 +880,7 @@ def links(gita_rows):
                     newer = c
             newer = {'evr': newer[0], 'task': newer[1]} if newer else None
             if not newer and kind == 'build' and tag_ids.get(name):  # same release, but the tag was made again
-                current = gitery_tag_id(name, evr)
+                current = gitery_tag_id(name, evr, fresh)
                 if current and current != tag_ids[name]:
                     newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
                              'retagged': True}
@@ -892,7 +892,8 @@ def links(gita_rows):
 
 def resync(task, gita_rows, dry_run=False):
     """Bring the stale packages of branch TASK up to the newer Sisyphus-side release; (rc, log)."""
-    record = next((r for r in links(gita_rows) if r['task'] == int(task)), None)
+    # a re-made tag must be seen at once: ask gitery, not the few-minute cache
+    record = next((r for r in links(gita_rows, fresh=True) if r['task'] == int(task)), None)
     if not record:
         return 1, [f'#{task}: not an open branch task of ours']
     log, deps = [], set()
