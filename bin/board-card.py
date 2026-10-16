@@ -90,7 +90,31 @@ def task_packages(task):
                         if v.get('branch', '').lower() == branch.lower()), None)
             new = sub.get('tag_name') or (sub.get('srpm') or '').removesuffix('.src.rpm').removeprefix(name + '-')
             lines.append(f'{name} {old} -> {new}{suffix}' if old else f'{name} -> {new}{suffix}')
-    return lines, data.get('message') or ''
+    notes = [note for sub in subtasks if sub.get('type') not in ('delete', 'copy', 'rebuild')
+             for note in [changelog_since(name_of(sub), sub.get('tag_name'),
+                                          current.get(name_of(sub)), branch)] if note]
+    return lines, data.get('message') or '', notes
+
+
+def changelog_since(name, tag, current, branch):
+    """%changelog entries of the spec at TAG that are newer than the version in BRANCH: what the task
+    brings, for a card made after the fact (local checkout of the package; '' without one)."""
+    import subprocess
+    directory = settings.package_dir(name) if tag else None
+    if not directory:
+        return ''
+    spec = subprocess.run(['git', '-C', str(directory), 'show', f'{tag}:{name}.spec'], capture_output=True, text=True)
+    if spec.returncode or '%changelog' not in spec.stdout:
+        return ''
+    old = next((f"{v['version']}-{v['release']}" for v in (current or {}).get('versions', [])
+                if v.get('branch', '').lower() == branch.lower()), None)
+    entries = []
+    for entry in re.split(r'\n(?=\* )', spec.stdout.split('%changelog', 1)[1].strip()):
+        header = entry.splitlines()[0] if entry else ''
+        if old and re.search(rf'\s(\d+:)?{re.escape(old)}\s*$', header):
+            break
+        entries.append(entry.strip())
+    return f'{name}:\n' + '\n\n'.join(entries[:12]) if entries else ''
 
 
 def main():
@@ -112,11 +136,12 @@ def main():
     parser.add_argument('directory', nargs='?')
     args = parser.parse_args()
     if args.from_task:
-        packages, message = task_packages(args.task)
+        packages, message, notes = task_packages(args.task)
         args.package = (args.package or []) + packages
-        args.comment = args.comment or ((f'{message}. ' if message else '')
-                                        + 'Карточка по задаче girar (board-card.py --from-task): описание и проверки — '
-                                          'в истории пакетов и логах задачи.')
+        args.comment = ((args.comment or ((f'{message}. ' if message else '')
+                                         + 'Карточка по задаче girar (board-card.py --from-task): описание и проверки — '
+                                           'в истории пакетов и логах задачи.'))
+                        + ''.join(f'\n\nChangelog {note}' for note in notes))
         args.level = args.level or 'version'
     elif not args.hide and not (args.package and args.level and args.comment):
         parser.error('--package, --level and --comment are required (or --from-task)')
