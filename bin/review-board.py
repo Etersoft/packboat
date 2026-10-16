@@ -1967,6 +1967,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.archive())
         elif self.path == '/branches':
             self.send(200, BRANCH_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/branch-tasks':
+            self.send(200, BRANCH_TASKS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/branches'):
             self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
@@ -2758,14 +2760,15 @@ BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .bw .ok{color:var(--ok)}.bw .behind{color:var(--warn)}.bw .grp{font-size:12px}.bw .bt{margin-top:4px}
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
+body[data-bview=tasks] .pk-only,body:not([data-bview=tasks]) .bt-only{display:none}
 </style></head><body><main>
 @@NAV /branches Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
-<header><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
+<header class="pk-only"><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
-<p class="mute">Ушедшие в Сизиф пакеты (карточки «Отправлены на коммит») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
-<div id="batches"></div><div id="sent"></div>
-<div style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для стабильных веток">Отслеживать</button></div>
-<table class="bw"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
+<p class="mute pk-only">Ушедшие в Сизиф пакеты (карточки «Отправлены на коммит») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
+<div id="batches" class="pk-only"></div><div id="sent" class="bt-only"></div>
+<div class="pk-only" style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для стабильных веток">Отслеживать</button></div>
+<table class="bw pk-only"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -2796,7 +2799,7 @@ function cell(r,b){const i=r.branches[b]||{};const miss=i.missing||[];
  const can=miss.length&&!(i.tasks||[]).some(t=>!['DONE','FAILED'].includes(t.state));
  return `<div class="ver">${i.version?esc(i.version):'<span class="mute">нет в ветке</span>'}</div>${list}${tasks?'<div class="bt">'+tasks+'</div>':''}
   ${can?`<div class="bt"><button class="sm" onclick="send('${b}',${esc(JSON.stringify(grp))},this)" title="Отправить в ветку: проверка зависимостей, затем gita new + build по тегам + gita commit с причиной">→ ${b}${grp.length>1?' (группа '+grp.length+')':''}</button></div>`:''}`}
-function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML='';return}
+function renderSent(){const s=DATA.sent||[];if(!s.length){$('#sent').innerHTML=document.body.dataset.bview==='tasks'?'<h2>Задачи в ветках</h2><p class="mute">Открытых задач в ветках нет.</p>':'';return}
  const GIR='https://git.altlinux.org/tasks/';
  $('#sent').innerHTML=`<h2 style="margin:8px 0">Задачи в ветках · ${s.length}${s.some(x=>x.state==='FAILED')?' · <span class="bad">упало: '+s.filter(x=>x.state==='FAILED').length+'</span>':''}</h2><table class="bw"><thead><tr><th>Задача</th><th>Ветка</th><th>Пакеты</th><th>Состояние</th><th>Причина</th><th></th></tr></thead><tbody>`+
   s.map(x=>`<tr class="${x.state==='FAILED'?'sec':''}"><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a><br><a class="mute" href="${GIR}${x.task}/logs/" target="_blank">логи</a></td><td>${esc(x.branch)}</td><td>${linksHtml(x)}</td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span>${x.try?' · try '+esc(x.try):''}</td><td class="mute">${esc(x.message||'')}<br>${esc((x.at||'').replace('T',' ').slice(0,16))}</td>
@@ -3229,7 +3232,8 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
             ('/archive', 'Архив', 'Решённые задачи (DONE, удалённые) и неотправленные исправления для апстрима'),
             ('/queue', 'Очередь girar', 'Что собирается и ждёт сборки во всех ветках girar, оценка времени'),
-            ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
+            ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток: версии, отправка в ветки, пачки'),
+            ('/branch-tasks', 'Задачи веток', 'Наши задачи в ветках: какой релиз Сизифа несут, отставание, «Обновить из Сизифа»'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
@@ -3278,9 +3282,11 @@ loadWatch();setInterval(loadWatch,30000);
 REVIEW_PAGE = PAGE.replace('<body><main>', '<body data-view="review"><main>', 1).replace('@@NAV / ', '@@NAV /review ', 1)
 TASKS_PAGE = PAGE.replace('<body><main>', '<body data-view="tasks"><main>', 1).replace('@@NAV / ', '@@NAV /tasks ', 1).replace(
     '<title>Задачи на проверку</title>', '<title>Задачи girar</title>', 1)
+BRANCH_TASKS_PAGE = BRANCH_PAGE.replace('<body><main>', '<body data-bview="tasks"><main>', 1).replace(
+    '@@NAV /branches ', '@@NAV /branch-tasks ', 1).replace('<title>Бранчи</title>', '<title>Задачи веток</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Доска пакетов</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
               'ARCHIVE_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
