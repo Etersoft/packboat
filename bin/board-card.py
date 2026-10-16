@@ -2,6 +2,8 @@
 """Put a girar task on the review board ("Задачи на проверку").
 
 Usage:
+  board-card.py TASK --from-task [--comment TEXT] [--level L]   packages, versions and comment from girar:
+                for tasks sent without a card (branch backports, tasks made by hand or by scripts)
   board-card.py TASK --package "NAME OLD -> NEW" [--package ...] --dir PKGDIR [--dir ...]
                 --level new|version|spec|rework --comment TEXT [--history NAME ...] [--replace]
   Calling it again for the same task ADDS the given packages to the card (packages join a task one by one);
@@ -55,22 +57,70 @@ def source_warnings(task):
     return warnings
 
 
+def task_packages(task):
+    """Card lines of a girar task: "NAME OLD -> NEW" (old = the version in the task's repository now,
+    branch tasks end with " (BRANCH)"), plus copies, rebuilds and deletions; and the task message."""
+    from altrepo_sync import versions
+    from girar_tasks import task_full
+    data = task_full(task)
+    if not data:
+        raise SystemExit(f'task {task}: unknown to girar')
+    branch = data.get('repo') or 'sisyphus'
+    subtasks = [sub for _, sub in sorted((data.get('subtasks') or {}).items(), key=lambda item: int(item[0]))]
+
+    def name_of(sub):
+        return (sub.get('pkgname') or sub.get('package') or sub.get('copy_repo') or sub.get('rebuild_from')
+                or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git'))
+    current = versions([name_of(sub) for sub in subtasks if name_of(sub)])
+    suffix = '' if branch == 'sisyphus' else f' ({branch})'
+    lines = []
+    for sub in subtasks:
+        name = name_of(sub)
+        if not name:
+            continue
+        kind = sub.get('type')
+        if kind == 'delete':
+            lines.append(f'{name} (delete){suffix}')
+        elif kind == 'copy':
+            lines.append(f'{name} (copy from {sub.get("copy_repo") or "sisyphus"}){suffix}')
+        elif kind == 'rebuild':
+            lines.append(f'{name} (rebuild){suffix}')
+        else:
+            old = next((f"{v['version']}-{v['release']}" for v in (current.get(name) or {}).get('versions', [])
+                        if v.get('branch', '').lower() == branch.lower()), None)
+            new = sub.get('tag_name') or (sub.get('srpm') or '').removesuffix('.src.rpm').removeprefix(name + '-')
+            lines.append(f'{name} {old} -> {new}{suffix}' if old else f'{name} -> {new}{suffix}')
+    return lines, data.get('message') or ''
+
+
 def main():
     netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('task', type=int)
-    parser.add_argument('--package', action='append', required=True)
+    parser.add_argument('--package', action='append')
+    parser.add_argument('--from-task', action='store_true',
+                        help='packages (and the comment, unless given) from the girar task itself')
     parser.add_argument('--dir', action='append', default=[])
-    parser.add_argument('--level', required=True, choices=('new', 'version', 'spec', 'rework'))
+    parser.add_argument('--level', choices=('new', 'version', 'spec', 'rework'))
     parser.add_argument('--upstream', action='append',
                         help='"TITLE|PROJECT|BUG,..." fix made in the package that should go upstream as a PR')
-    parser.add_argument('--comment', required=True)
+    parser.add_argument('--comment')
     parser.add_argument('--history', action='append')
     parser.add_argument('--replace', action='store_true',
                         help='replace the card (by default packages are added to an existing card of the task)')
     parser.add_argument('--hide', action='store_true', help='user hold: remove the card, never show the task')
     parser.add_argument('directory', nargs='?')
     args = parser.parse_args()
+    if args.from_task:
+        packages, message = task_packages(args.task)
+        args.package = (args.package or []) + packages
+        args.comment = args.comment or ((f'{message}. ' if message else '')
+                                        + 'Карточка по задаче girar (board-card.py --from-task): описание и проверки — '
+                                          'в истории пакетов и логах задачи.')
+        args.level = args.level or 'version'
+    elif not args.hide and not (args.package and args.level and args.comment):
+        parser.error('--package, --level and --comment are required (or --from-task)')
+    args.package = args.package or []
     directory = Path(args.directory) if args.directory else settings.require_queue()
     path = directory / 'review-board.json'
     try:

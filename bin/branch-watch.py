@@ -783,7 +783,15 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         if result.returncode:
             return result.returncode, new, log
     result = run(['gita', final, str(new), '-m', message], log)
+    card(new, message, log)
     return result.returncode, new, log
+
+
+def card(task, message, log):
+    """A board card for the branch task (board-card.py --from-task): every task the agents send is on the board,
+    "Остальные задачи" keeps only what they have nothing to do with. A later call refreshes its package lines."""
+    run([sys.executable, str(Path(__file__).resolve().parent / 'board-card.py'), str(task), '--from-task',
+         '--comment', message], log)
 
 
 def _subtask_releases(row):
@@ -876,7 +884,9 @@ def resync(task, gita_rows, dry_run=False):
             return 1, log
     if dry_run:
         return 0, log + [f'gita run {task}']
-    return run(['gita', 'run', str(task)], log).returncode, log
+    result = run(['gita', 'run', str(task)], log)
+    card(task, 'Обновлено из Сизифа (branch-watch.py resync)', log)
+    return result.returncode, log
 
 
 def main():
