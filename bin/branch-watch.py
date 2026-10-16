@@ -43,6 +43,7 @@ together, resolved with `apt-get install -s` in a docker container of the branch
 """
 
 import argparse
+import functools
 import importlib.util
 import json
 import re
@@ -730,6 +731,29 @@ def format_check(result):
     return '\n'.join(lines)
 
 
+# p-branches must not get a newer release than the next one up: p10 <= p11 <= Sisyphus
+NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
+
+
+def above_newer_branch(name, evr, branch, gita_rows):
+    """(refusal, task): a p-branch must not get a release newer than the next branch has (RDB) or gets from
+    our open task there; refusal is why sending NAME EVR to BRANCH is refused (None when allowed), task is
+    that open task of the next branch when only it carries the release (the branch task must depend on it)."""
+    newer = NEWER_BRANCH.get(branch)
+    if not newer:
+        return None, None
+    queue = queue_module()
+    have = rdb_versions(name).get(newer)
+    if have and evr_cmp(queue, evr, have) <= 0:
+        return None, None
+    for r in gita_rows:
+        if r['branch'] == newer and r['state'] not in ('DONE', 'DELETED') and any(
+                n == name and e and evr_cmp(queue, evr, e) <= 0 for n, e, _ in _subtask_releases(r)):
+            return None, r['task']
+    return (f'{name} {evr}: в {newer} {have or "нет пакета"} — в {branch} нельзя отправлять версию новее, '
+            f'чем в {newer} (сначала {newer})'), None
+
+
 def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
          commit=False, into=None, deletes=()):
     """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
@@ -758,6 +782,11 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         if have and evr_cmp(queue_module(), f'{epoch}:{evr}' if epoch else evr, have) <= 0:
             log.append(f'{name}: {branch} already has {have}, skipped')
             continue
+        refused, waits = above_newer_branch(name, evr, branch, gita_rows)
+        if refused:
+            return 1, None, log + [refused]
+        if waits:
+            deps.add(waits)
         if (name, evr) in carried:
             log.append(f'{name}: #{into} already carries {evr}, skipped')
         elif tag_exists(name, evr):
@@ -872,6 +901,12 @@ def resync(task, gita_rows, dry_run=False):
         if not newer:
             continue
         name, evr = package['name'], newer['evr']
+        refused, waits = above_newer_branch(name, evr, record['branch'], gita_rows)
+        if refused:
+            log.append(refused + ' - skipped')
+            continue
+        if waits:
+            deps.add(waits)
         what = ['build', f'{name}.git={evr}'] if tag_exists(name, evr) else ['copy', name]
         if what[0] == 'copy' and newer['task'] != 'sisyphus':
             log.append(f'{name}: {evr} is only in our Sisyphus task #{newer["task"]} without a tag in gitery - skipped')
