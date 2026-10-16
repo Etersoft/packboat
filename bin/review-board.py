@@ -58,7 +58,7 @@ import cache  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
-from altrepo_sync import rdb  # noqa: E402
+from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import girar_queue  # noqa: E402
 import package_busy  # noqa: E402
@@ -70,6 +70,8 @@ GIRAR = 'https://git.altlinux.org/tasks/'
 # Build histories live per package, not per update queue: STATE_DIR/history.
 HISTORY = settings.history_dir()
 DONE_SHOWN, DONE_DAYS = 30, 3  # the queue lists done packages of the last days only, at most this many
+# upstream fixes of the cards that need nothing more: a PR exists or the fix is not needed upstream
+UPSTREAM_DONE = ('sent', 'merged', 'closed', 'already-fixed-upstream')
 # Task states in which each action of the second list makes sense.
 ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'commit': {'TESTED', 'EPERM'},
@@ -322,6 +324,123 @@ class Board:
                                project=fix.get('project'), title=fix.get('title'), pr=fix.get('pr'),
                                bugs=fix.get('bugs'), user=user)
 
+    def group_events(self):
+        """{group task: its successful group-commit event} from review-events.jsonl."""
+        groups = {}
+        try:
+            for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
+                event = json.loads(line)
+                if event.get('kind') == 'group-commit' and event.get('rc') == 0 and event.get('task'):
+                    groups[int(event['task'])] = event
+        except (OSError, ValueError):
+            pass
+        return groups
+
+    def archived_tasks(self, rows, error, groups=None):
+        """Card tasks that left girar's list (DONE or removed), {task: group task or None}; {} while
+        the task list is unknown (no rows or an error): nothing may be taken for archived then."""
+        if error or not rows:
+            return {}
+        live = {row['task'] for row in rows}
+        groups = self.group_events() if groups is None else groups
+        member_of = {int(task): new for new, event in groups.items() for task in event.get('tasks', [])}
+        result = {}
+        for item in self.review():
+            task = int(item['task'])
+            if task not in live and member_of.get(task) not in live:  # a member of a live group is on /tasks
+                result[task] = member_of.get(task)
+        return result
+
+    def final_infos(self, tasks):
+        """{task: {'state', 'date', 'branch'}} of archived tasks from the cache (taskoteka-final: DONE and DELETED
+        never change); the missing ones are fetched one by one in a background thread, the page never waits."""
+        result, missing = {}, []
+        for task in tasks:
+            has, value, _, failing = cache.status('taskoteka-final', f'info-{task}')
+            if has:
+                result[task] = value
+            elif not failing:
+                missing.append(task)
+        with self.lock:
+            start = bool(missing) and not getattr(self, 'final_fetching', False)
+            if start:
+                self.final_fetching = True
+        if start:
+            def work():
+                try:
+                    for task in missing:
+                        try:
+                            cache.cached('taskoteka-final', f'info-{task}', lambda task=task: self.final_info(task))
+                        except Exception:  # not final yet or taskoteka down: the cache backs off, asked later
+                            pass
+                finally:
+                    self.final_fetching = False
+            threading.Thread(target=work, daemon=True).start()
+        return result
+
+    @staticmethod
+    def final_info(task):
+        data = dump(taskoteka('tasks', task_id=int(task))) or {}
+        state = data.get('state') or 'DELETED'
+        if state not in ('DONE', 'DELETED'):
+            raise RuntimeError(f'#{task} is {state}: not final, not cached')
+        return {'state': state, 'date': (data.get('build_time') or data.get('created') or '')[:16],
+                'branch': data.get('repo') or ''}
+
+    def unsent_upstream(self, rows=None, archived=None):
+        """Upstream fixes of all cards (on review and archived) still without a PR and not settled
+        (UPSTREAM_DONE): they must not get lost when the task leaves the board."""
+        live = {row['task']: row for row in rows or []}
+        archived = archived or {}
+        questions = [d for d in self.review('decisions') if not d.get('answer')]
+        result = []
+        for card in self.review():
+            task, names = int(card['task']), card_packages(card)
+            for index, fix in enumerate(card.get('upstream') or []):
+                if fix.get('pr') or fix.get('status') in UPSTREAM_DONE:
+                    continue
+                text = f"{fix.get('title', '')} {fix.get('project', '')}".lower()
+                near = [d for d in questions if (d.get('task') and int(d['task']) == task)
+                        or set(d.get('packages') or []) & set(names)]
+                # several fixes on one card: the question about this one names its package in the title
+                own = [d for d in near if any(p.lower().rsplit('-', 1)[-1] in text for p in d.get('packages') or [])]
+                row = live.get(task)
+                result.append({'task': task, 'index': index, 'packages': names, 'history': card.get('history', []),
+                               'title': fix.get('title'), 'project': fix.get('project'), 'status': fix.get('status'),
+                               'bugs': fix.get('bugs') or [], 'note': fix.get('note'),
+                               'where': 'archive' if task in archived else
+                                        'tasks' if row and '[test-only]' not in row.get('subtasks', '') else 'review',
+                               'questions': [{'id': d['id'], 'title': d.get('title')} for d in own or near]})
+        return sorted(result, key=lambda x: -x['task'])
+
+    def archive(self):
+        """/archive: cards no longer in girar's list, newest first, with their result, upstream fixes and closed bugs."""
+        rows, error = self.gita_ls()
+        groups = self.group_events()
+        archived = self.archived_tasks(rows, error, groups)
+        infos = self.final_infos(sorted(archived))
+        memo = getattr(self, 'closes_memo', {})
+        self.closes_memo = memo
+        fixed = {}  # «Решить» bugs fixed in the task's build
+        for bug, entry in self.bug_requests().items():
+            if str(entry.get('task') or '').isdigit() and bug.isdigit():
+                fixed.setdefault(int(entry['task']), set()).add(int(bug))
+        cards = []
+        for item in self.review():
+            task = int(item['task'])
+            if task not in archived:
+                continue
+            at, closes = memo.get(task, (0, None))
+            if time.time() - at > 600:
+                closes = self.closes(item, released=True)
+                memo[task] = (time.time(), closes)
+            cards.append({k: item.get(k) for k in ('task', 'packages', 'level', 'comment', 'history', 'upstream')}
+                         | {'group': archived[task], 'final': infos.get(task), 'closes': sorted(set(closes) | fixed.get(task, set()))})
+        cards.sort(key=lambda card: -int(card['task']))
+        return {'cards': cards, 'unsent': self.unsent_upstream(rows, archived), 'error': error,
+                'known': bool(rows) and not error, 'loading': getattr(self, 'final_fetching', False),
+                'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
+
     def bug_reply(self, name, bug, text, close, user):
         """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate."""
         with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
@@ -358,8 +477,17 @@ class Board:
             if record is not None:
                 result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee', 'product')}
                                 for bug in record.get('bugs', [])]
-        # bugs closed by the changelog entries newer than the card's old version ("NAME OLD -> NEW")
+        ftbfs = self.ftbfs()
+        return {'packages': result, 'closes': self.closes(item),
+                'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
+
+    @staticmethod
+    def closes(item, released=False):
+        """Bug ids the card's changelog entries close: those newer than its old version ("NAME OLD -> NEW").
+        RELEASED (an archived card): start at its NEW version, later releases of the package are not its own."""
         old = {m[1]: m[2] for m in (re.match(r'(\S+) (\S+) ->', line) for line in item.get('packages', [])) if m}
+        new = {m[1]: m[2].split(':', 1)[-1] for m in (re.match(r'(\S+) .*?->\s*(\S+)', line)
+                                                      for line in item.get('packages', [])) if m}
         closes = set()
         for directory in item.get('dirs', []):
             for spec in list(Path(directory).glob('*.spec')) + list(Path(directory).glob('.gear/*.spec')):
@@ -367,17 +495,20 @@ class Board:
                     log = spec.read_text(errors='replace').split('\n%changelog\n', 1)[1]
                 except (OSError, IndexError):
                     continue
-                since = old.get(Path(directory).name)
-                for entry in log.split('\n* ')[:20]:
+                since, until = old.get(Path(directory).name), new.get(Path(directory).name)
+                entries = log.split('\n* ')[:40 if released else 20]
+                if released and until:
+                    start = next((i for i, entry in enumerate(entries) if re.search(
+                        rf'(^|[\s:]){re.escape(until)}(-alt|$)', entry.split('\n', 1)[0].strip())), 0)
+                    entries = entries[start:start + 20]
+                for entry in entries:
                     head = entry.split('\n', 1)[0]
                     if since and re.search(rf'(^|[\s:]){re.escape(since)}(-alt|$)', head):
                         break  # reached the version that is already in Sisyphus
                     closes |= {int(n) for n in re.findall(r'closes:?\s*#?(\d+)', entry, re.I)}
                     if not since:
                         break  # no old version known: only the newest entry
-        ftbfs = self.ftbfs()
-        return {'packages': result, 'closes': sorted(closes),
-                'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
+        return sorted(closes)
 
     def branch_copies(self, item):
         """Our branch tasks carrying packages of this card: their release and whether this card makes them stale."""
@@ -592,7 +723,9 @@ class Board:
                 card['docker'] = self.docker_tests(card)
                 card['bugs'] = self.bugs(card)
             d['card'] = card
+        archived = self.archived_tasks(rows, error, groups)
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
+                'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
@@ -1680,7 +1813,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
             self.send(200, {'prs': upstream_prs.pr_list(self.board.directory, force='force=1' in self.path),
-                            'user': upstream_prs.GITHUB_USER})
+                            'user': upstream_prs.GITHUB_USER, 'unsent': len(self.board.unsent_upstream())})
+        elif self.path == '/archive':
+            self.send(200, ARCHIVE_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/archive'):
+            self.send(200, self.board.archive())
         elif self.path == '/branches':
             self.send(200, BRANCH_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/branches'):
@@ -2121,7 +2258,8 @@ topbarHeight();addEventListener('resize',topbarHeight);
 if(VIEW==='main'&&location.hash.startsWith('#card-'))location.replace('/review'+location.hash);
 function tasksSummary(s){const el=$('#taskslink');if(!el)return;const o=s.other||[],c=s.committed||[];
  const by=st=>o.filter(t=>t.state===st).length;
- el.innerHTML=`<a class="big" href="/tasks">Задачи girar · ${o.length+c.length}</a> · отправлены в Sisyphus ${c.length} · остальные ${o.length}`+['FAILED','EPERM','TESTED'].filter(st=>by(st)).map(st=>` · <span class="st ${st}">${st} ${by(st)}</span>`).join('')}
+ el.innerHTML=`<a class="big" href="/tasks">Задачи girar · ${o.length+c.length}</a> · отправлены в Sisyphus ${c.length} · остальные ${o.length}`+['FAILED','EPERM','TESTED'].filter(st=>by(st)).map(st=>` · <span class="st ${st}">${st} ${by(st)}</span>`).join('')
+  +` · <a href="/archive">архив · ${(s.archived||[]).length}</a>`+(s.unsent_upstream?` · <a href="/archive#upstream" title="Исправления для апстрима без PR (в том числе у задач, уже ушедших в архив)"><b>Не отправлено в апстрим: ${s.unsent_upstream} →</b></a>`:'')}
 function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=>list.filter(t=>(t.live||{}).state===s).length;
  const rw=list.filter(t=>t.rework&&t.rework.status!=='done').length;
  el.innerHTML=`<a class="big" href="/review">Задачи на проверку · ${list.length}</a>`+[['TESTED',by('TESTED')],['FAILED',by('FAILED')],['EPERM',by('EPERM')],['POSTPONED',by('POSTPONED')]].filter(x=>x[1]).map(x=>` · <span class="st ${x[0]}">${x[0]} ${x[1]}</span>`).join('')+(rw?` · переделка ${rw}`:'')}
@@ -2130,6 +2268,7 @@ function jumpRow(){if(!location.hash.startsWith('#ctask-'))return;const el=docum
  el.dataset.j=1;el.scrollIntoView({block:'center'});el.classList.add('hl')}
 // /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
 let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
+ if(!el&&ARCH().has(parseInt(location.hash.slice(6),10))){JUMPED=true;location.replace('/archive'+location.hash);return}
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 let BUILD0=null;
 function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
@@ -2157,7 +2296,7 @@ function approvalsHtml(x){return [...new Set(String(x||'').match(/\[need approve
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
- const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'PR подготовлен',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
+ const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
  return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
@@ -2300,7 +2439,9 @@ function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';ret
  patch($('#decisions'),`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${questionHtml(d)}
-  <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>')}
+  <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>');
+ const q=location.hash.startsWith('#dq-')&&!DQJUMPED&&document.getElementById(decodeURIComponent(location.hash.slice(1)));if(q){DQJUMPED=true;q.scrollIntoView({block:'center'});q.classList.add('hl')}}
+let DQJUMPED=false;
 // the question block stays dimmed and locked (spinner on the pressed button) until the page data is reloaded
 async function decide(id,answer,btn){const text=((btn.closest('.decision')||document).querySelector('textarea')||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
  const box=btn.closest('.decision'),ctl=[...box.querySelectorAll('button,textarea')],was=ctl.map(x=>x.disabled),label=btn.innerHTML;
@@ -2313,7 +2454,7 @@ async function decide(id,answer,btn){const text=((btn.closest('.decision')||docu
 function taskStates(){const m={};const s=LASTS||{};[...(s.review||[]),...(s.committed||[])].forEach(x=>{if(x.live)m[parseInt(x.task,10)]=x.live.state});
  (s.other||[]).forEach(x=>m[x.task]=x.state);return m}
 function depLink(x,cards,sent){return cards.has(x)?`href="/review#card-${x}" onclick="return goCard(${x})" title="карточка задачи"`
- :sent.has(x)?`href="/tasks#ctask-${x}" title="задача отправлена на коммит: «Задачи girar»"`:`href="${TASKURL}${x}/" target="_blank" title="задача в girar"`}
+ :ARCH().has(x)?`href="/archive#card-${x}" title="задача уже не в girar: карточка в архиве"`:sent.has(x)?`href="/tasks#ctask-${x}" title="задача отправлена на коммит: «Задачи girar»"`:`href="${TASKURL}${x}/" target="_blank" title="задача в girar"`}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
  const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
@@ -2358,7 +2499,9 @@ function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.st
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
  return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи на доске (нет карточки — задача в girar)">#${t}</a>`}
-function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
+// the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
+const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
+function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
 function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его">Ответить и закрыть</button>`}</details>`}
 async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
@@ -2691,7 +2834,7 @@ PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на пр�
 dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
-<header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
+<header><h1>Мои PR в апстрим<span id="n"></span></h1><a id="unsent" href="/archive#upstream" hidden title="Исправления для апстрима из карточек задач, по которым PR ещё нет"></a><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
 <p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки доски и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
 <div class="chips" id="chips"></div>
 <table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
@@ -2728,7 +2871,8 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
   <td class="acts"><button class="sm" onclick='prRework(${JSON.stringify(p.url)},${JSON.stringify(p.title)})' title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick='prDep(${JSON.stringify(p.url)})' title="Этот PR требует другого PR (сначала тот)">+ зависимость</button></td></tr>`).join('')
   :`<tr><td colspan="6" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
-async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
+async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';
+ const u=$('#unsent');u.hidden=!DATA.unsent;u.textContent='Не отправлено в апстрим: '+DATA.unsent+' →';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
@@ -2823,9 +2967,82 @@ load();setInterval(load,60000);
 </script></body></html>"""
 
 
+ARCHIVE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Архив задач</title>') + r"""
+#af{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
+.arch td{vertical-align:top}.arch .upstream,.arch .bugs{margin:6px 0 0}.arch tr{scroll-margin-top:calc(var(--tb,64px) + 12px)}
+#upstream{margin-bottom:8px}#upstream table td{vertical-align:top}#upstream .q{display:block;font-size:13px}#more{margin:10px 0}
+dialog#ask{width:min(760px,96vw)}dialog#hist{width:min(1000px,96vw)}
+</style></head><body><main>
+@@NAV /archive Перечитать архив (карточки, итоги задач в girar)@@
+<header><h1>Архив задач<span id="n"></span></h1><span class="spacer"></span><input id="af" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off"></header>
+<p class="mute">Карточки задач, которых больше нет в girar: ушли в Sisyphus (DONE) или удалены. Новые сверху. Исправления для апстрима остаются при карточке: всё, что ещё не отправлено, — в блоке ниже, со всех карточек, в том числе живых.</p>
+<section id="upstream"></section>
+<h2>Решённые задачи<span id="na"></span></h2>
+<table class="tt arch"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Задача</th><th>Пакеты, исправления для апстрима, баги</th><th>Итог</th></tr></thead>
+<tbody id="rows"><tr><td colspan="3" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+<div id="more"></div>
+</main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+""" + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
+                       'function pkgEntry', 'function pkgsHead', 'async function showHist')) + r"""
+const GIRAR='https://git.altlinux.org/tasks/';
+let DATA=null,AF='',LIMIT=100,JUMPED=false,TIMER=null;try{AF=localStorage.getItem('rbArchFilter')||''}catch(e){}
+const target=()=>location.hash.startsWith('#card-')?parseInt(location.hash.slice(6),10):0;
+function amatch(c,f){return !f||[String(c.task),...(c.packages||[]),...(c.history||[]),...(c.upstream||[]).map(u=>(u.title||'')+' '+(u.project||''))].join(' ').toLowerCase().includes(f)}
+function histLinks(h){return (h||[]).map(n=>`<a href="#" onclick="showHist('${esc(n)}');return false" title="история сборки пакета">${h.length>1?esc(n):'история'}</a>`).join(', ')}
+function finalHtml(c){const f=c.final;
+ if(!f)return DATA.known?'<span class="mute"><span class="spin"></span> узнаю итог в girar…</span>':'<span class="mute">—</span>';
+ return (f.state==='DONE'?'<span class="st TESTED" title="задача собрана в репозиторий">DONE</span>':'<span class="st" title="задачи нет в girar: удалена">удалена</span>')
+  +(f.date?` <span class="mute">${esc(f.date.replace('T',' '))}</span>`:'')
+  +(c.group?`<div class="mute">вошла в групповой коммит <a href="${TASKURL}${parseInt(c.group,10)}/" target="_blank">#${parseInt(c.group,10)}</a></div>`:'')}
+function closesHtml(c){const b=c.closes||[];return b.length?`<div class="bugs"><b>Закрыты баги:</b> ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${x}" target="_blank">#${x}</a>`).join(', ')}</div>`:''}
+function row(c){const t=parseInt(c.task,10),h=c.history||[],p=c.packages||[];
+ return `<tr id="card-${t}"${target()===t?' class="hl"':''}><td><a href="${TASKURL}${t}/" target="_blank">#${t}</a>${branchBadge((c.final||{}).branch)}<br><a class="mute" href="${GIRAR}${t}/logs/" target="_blank">логи</a></td>
+  <td><details class="cmd" data-k="${t}"><summary>${pkgsHead(c)}${c.level?` <span class="badge lv-${esc(c.level)}">${esc(LV[c.level]||c.level)}</span>`:''}</summary><div class="comment">${esc(c.comment||'')}</div>${p.length>3?'<div class="mute">'+p.map(esc).join('<br>')+'</div>':''}${h.length>1?'<div class="mute">история: '+histLinks(h)+'</div>':''}</details>${h.length===1?histLinks(h):''}${upstreamHtml(c)}${closesHtml(c)}</td>
+  <td>${finalHtml(c)}</td></tr>`}
+// the unsent fixes: the package the fix is about (its name in the title), where the task is now, the open question
+const UST={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение','link-requested':'ссылка отправляется в баг',linked:'ссылка в баге'};
+function fixPkg(x){const n=x.packages||[],t=((x.title||'')+' '+(x.project||'')).toLowerCase();
+ return n.find(p=>t.includes(p.toLowerCase().split('-').pop()))||(n.length>1?n[0]+' и ещё '+(n.length-1):n[0]||'')}
+function taskLink(x){const t=parseInt(x.task,10);
+ return x.where==='archive'?`<a href="#card-${t}" onclick="return jumpTo(${t})" title="карточка в архиве (задачи нет в girar)">#${t}</a> <span class="mute">архив</span>`
+  :x.where==='tasks'?`<a href="/tasks#ctask-${t}" title="задача отправлена на коммит: «Задачи girar»">#${t}</a> <span class="mute">на коммите</span>`
+  :`<a href="/review#card-${t}" title="карточка в «Задачах на проверку»">#${t}</a> <span class="mute">на проверке</span>`}
+function renderUnsent(){const u=DATA.unsent||[];
+ $('#upstream').innerHTML=`<h2>Не отправлено в апстрим · ${u.length}</h2>`+(u.length?`<table class="tt"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
+  +u.map(x=>`<tr><td><b>${esc(fixPkg(x))}</b><br>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}</td>
+  <td><span class="badge">${esc(UST[x.status]||x.status||'предлагается PR')}</span>${!x.status||x.status==='proposed'?` <button class="sm fix" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`).join('')+'</tbody></table>'
+  :'<p class="mute">Все исправления для апстрима из карточек отправлены или не нужны.</p>');
+ if(location.hash==='#upstream'&&!JUMPED){JUMPED=true;$('#upstream').scrollIntoView({block:'start'})}}
+function render(){if(!DATA)return;renderUnsent();const f=AF.trim().toLowerCase(),all=DATA.cards||[],list=all.filter(c=>amatch(c,f));
+ const k=list.findIndex(c=>parseInt(c.task,10)===target()),shown=list.slice(0,Math.max(LIMIT,k+1));
+ const open=new Set([...document.querySelectorAll('#rows details[open]')].map(d=>d.dataset.k));
+ $('#na').textContent=' · '+(f?list.length+' из ':'')+all.length;$('#n').textContent=' · '+all.length;
+ $('#rows').innerHTML=shown.length?shown.map(row).join(''):`<tr><td colspan="3" class="mute">${DATA.known?(f?'Ничего не найдено по «'+esc(AF)+'».':'Архив пуст.'):'Список задач girar недоступен'+(DATA.error?': '+esc(DATA.error):'')+' — архив покажется, когда он загрузится.'}</td></tr>`;
+ document.querySelectorAll('#rows details').forEach(d=>{if(open.has(d.dataset.k))d.open=true});
+ $('#more').innerHTML=list.length>shown.length?`<button onclick="LIMIT+=100;render()">ещё… (показано ${shown.length} из ${list.length})</button>`:'';
+ const t=target();if(t&&!JUMPED){const el=document.getElementById('card-'+t);if(el){JUMPED=true;el.scrollIntoView({block:'center'})}}}
+// a card of this page: show it even if the filter or the limit hides it, mark it
+function jumpTo(t){const el0=document.getElementById('card-'+t);if(!el0&&AF){AF='';$('#af').value=''}history.replaceState(null,'','#card-'+t);JUMPED=false;render();
+ const el=document.getElementById('card-'+t);if(el){el.classList.add('hl');el.scrollIntoView({behavior:'smooth',block:'center'})}return false}
+async function load(){const r=await fetch('/api/archive');DATA=await r.json();$('#upd').textContent='обновлено '+(DATA.updated||'')+(DATA.error?' · ошибка gita ls: '+DATA.error:'');render();
+ clearTimeout(TIMER);if(DATA.known&&(DATA.cards||[]).some(c=>!c.final))TIMER=setTimeout(load,5000)}  // results of girar arrive in the background
+$('#af').value=AF;$('#af').oninput=e=>{AF=e.target.value;try{localStorage.setItem('rbArchFilter',AF)}catch(x){}render()};
+addEventListener('hashchange',()=>{JUMPED=false;render()});
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,60000);
+</script></body></html>"""
+
+
+
 NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, мои баги, сводки задач'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
             ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
+            ('/archive', 'Архив', 'Решённые задачи (DONE, удалённые) и неотправленные исправления для апстрима'),
             ('/queue', 'Очередь girar', 'Что собирается и ждёт сборки во всех ветках girar, оценка времени'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток и задачи в ветках'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
@@ -2872,7 +3089,8 @@ TASKS_PAGE = PAGE.replace('<body><main>', '<body data-view="tasks"><main>', 1).r
     '<title>Задачи на проверку</title>', '<title>Задачи girar</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Доска пакетов</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE'):
+for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+              'ARCHIVE_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
 
 
