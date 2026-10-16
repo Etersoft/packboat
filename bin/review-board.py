@@ -1615,12 +1615,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, TASKS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/queue':
             self.send(200, QUEUE_PAGE.encode(), 'text/html; charset=utf-8')
-        elif self.path == '/api/queue':
+        elif self.path == '/api/girar-queue':
             try:
                 self.send(200, girar_queue.queue())
             except Exception as error:
                 self.send(200, {'repos': [], 'at': '', 'error': f'{type(error).__name__}: {error}'})
-        elif self.path == '/api/queue-stats':
+        elif self.path == '/api/girar-queue-stats':
             self.send(200, girar_queue.stats())
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
@@ -2795,9 +2795,9 @@ function render(){const list=(DATA.repos||[]).filter(r=>ALL||r.active.length||r.
   return `<tr><td class="br">${esc(r.repo)}<div class="m">слотов ${r.slots||1}${st?' · медиана '+hm(st.median):''}</div></td><td>${runs}</td><td>${r.queued.length?'<b>'+r.queued.length+'</b> ':''}${qs}</td><td>${r.postponed||'<span class="idle">—</span>'}</td>
    <td class="free">${r.active.length||r.queued.length?(r.free_in!=null?'~'+hm(r.free_in):'?'):'<span class="idle">сейчас</span>'}${r.queued.length&&r.slot_free_in!=null?'<div class="m">слот — ~'+hm(r.slot_free_in)+'</div>':''}</td></tr>`}).join('')
   :'<tr><td colspan="5" class="mute">Очередь пуста: ничего не собирается.</td></tr>'}
-async function showStats(){const r=await fetch('/api/queue-stats');const s=await r.json();
+async function showStats(){const r=await fetch('/api/girar-queue-stats');const s=await r.json();
  showInfo(Object.entries(s).sort((a,b)=>b[1].builds-a[1].builds).map(([k,v])=>`${k}: ${v.builds} сборок · медиана ${hm(v.median)} · на подзадачу ${hm(v.per_subtask)} · p90 ${hm(v.p90)}${v.median_wait!=null?' · ожидание '+hm(v.median_wait):''}`).join('\n')||'статистики пока нет')}
-async function load(){const r=await fetch('/api/queue');DATA=await r.json();render()}
+async function load(){const r=await fetch('/api/girar-queue');DATA=await r.json();render()}
 $('#all').checked=ALL;$('#all').onchange=e=>{ALL=e.target.checked;try{localStorage.setItem('rbQueueAll',ALL?'1':'0')}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 const ME=""" + json.dumps(settings.gitery_user()) + r""";
