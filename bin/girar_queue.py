@@ -46,24 +46,40 @@ def state_file():
     return settings.state_dir() / 'manifests/girar-queue-state.json'
 
 
+def packages(task):
+    """Package names of TASK's subtasks in their order (built, copied, removed: '-name')."""
+    subs = task.get('subtasks') or {}
+    items = sorted(subs.items(), key=lambda x: int(x[0])) if isinstance(subs, dict) else enumerate(subs)
+    names = []
+    for _, sub in items:
+        name = sub.get('pkgname') or Path(sub.get('dir') or sub.get('srpm') or '').name.removesuffix('.git')
+        if sub.get('type') == 'delete' and name:
+            name = '-' + name
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def row(task):
     return {'task': task['id'], 'repo': task['repo'], 'state': task['state'], 'owner': task.get('owner'),
             'try': task.get('try'), 'iter': task.get('iter'), 'since': task.get('build_time') or task.get('created'),
             'subtasks': len(task.get('subtasks') or {}), 'test_only': bool(task.get('test_only')),
-            'message': task.get('message') or ''}
+            'message': task.get('message') or '', 'packages': packages(task),
+            'depends': [int(t) for t in task.get('depends') or []]}
 
 
 def snapshot():
     """{'tasks': [rows of BUILDING/COMMITTING/PENDING/AWAITING], 'postponed': {repo: n}} of all users."""
     def fetch():
-        tasks, postponed = [], {}
+        tasks, postponed, waiting = [], {}, []
         for state in ACTIVE + QUEUED + ('POSTPONED',):
             for task in taskoteka('get', '/tasks', {'state': state}) or []:
                 if state == 'POSTPONED':
                     postponed[task['repo']] = postponed.get(task['repo'], 0) + 1
+                    waiting.append(row(task))
                 else:
                     tasks.append(row(task))
-        return {'tasks': tasks, 'postponed': postponed}
+        return {'tasks': tasks, 'postponed': postponed, 'postponed_tasks': waiting}
     return cache.cached('girar-queue', 'all', fetch, ttl=50)
 
 
@@ -220,6 +236,8 @@ def queue():
             entry['queued'].append({**task, 'waiting': int(moment - since) if since else None, 'expected': est})
     for repo, entry in repos.items():
         entry['postponed'] = now['postponed'].get(repo, 0)
+        # POSTPONED: not in the build queue at all, waits for the tasks it depends on (gita deps) to be done
+        entry['postponed_tasks'] = [t for t in now.get('postponed_tasks', []) if t['repo'] == repo]
         entry['stat'] = stat.get(repo)
         # girar runs several builds of a branch at once: as many slots as were seen busy together lately;
         # every queued task takes the slot that frees first
