@@ -426,16 +426,54 @@ def comparable(target, current, ecosystem=None):
         head, _, tail = target.partition('.')
         if f"{head}.{tail.replace('.', '')}" == current:  # watch splits 2.005003 as 2.0050.03
             target = current
-        elif PERL_DOTTED.fullmatch(target):
-            current = perl_dotted(current)
-        elif PERL_DOTTED.fullmatch(current):
-            target = perl_dotted(target)
+        elif PERL_DOTTED.fullmatch(target) or PERL_DOTTED.fullmatch(current):
+            # 1.600.0 and 1.60 are the same perl version: trailing zero parts do not count
+            target, current = (re.sub(r'(?:\.0+)+$', '', perl_dotted(v)) for v in (target, current))
     date = r'(?:19|20)\d{6}'
     if re.fullmatch(r'0\.' + date, target) and re.fullmatch(date, current):
         target = target[2:]
     elif re.fullmatch(r'0\.' + date, current) and re.fullmatch(date, target):
         current = current[2:]
     return target, current
+
+
+def cpan_version(name):
+    """The version string of the latest CPAN release of perl-NAME, None when unknown."""
+    import cache
+    distribution = name.removeprefix('perl-')
+
+    def fetch():
+        result = subprocess.run(['eget', '-q', '-O-', 'https://fastapi.metacpan.org/v1/release/' +
+                                 quote(distribution, safe='')], capture_output=True, text=True, timeout=60, check=True)
+        return json.loads(result.stdout)
+    try:
+        data = cache.cached('metacpan', distribution, fetch)
+    except (cache.Unavailable, ValueError):
+        return None
+    version = data.get('version') if data.get('distribution') == distribution else None
+    return version.removeprefix('v') if isinstance(version, str) else None
+
+
+def rpm_downgrade(target, current, ecosystem=None, name=None):
+    """The Version: the update gets when rpm/apt would order it below Sisyphus (rpmevrcmp, same epoch).
+
+    Upstream is newer (compare_target) but its version sorts lower for rpm, e.g. perl 1.41 after
+    1.3701: the update needs Epoch raised by one, else rpm and apt never install it. A perl version
+    in dotted form (1.410.0) does not say how CPAN writes it (1.41 or 1.410), so the CPAN release
+    decides; without it nothing is claimed."""
+    if (compare_target(target, current, ecosystem) or 0) <= 0:
+        return None
+    version = comparable(target, current)[0]
+    if ecosystem == 'perl' and PERL_DOTTED.fullmatch(target):
+        version = cpan_version(name) if name else None
+        if not version or compare_target(target, version, 'perl') != 0:
+            return None
+    try:
+        result = subprocess.run(['rpmevrcmp', f'0:{version}', f'0:{current}'], capture_output=True,
+                                text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return version if int(result.stdout.strip()) < 0 else None
 
 
 def compare_target(target, current, ecosystem=None):
@@ -600,8 +638,12 @@ def render(directory, watch, specs):
             row['evidence'].append(str(evidence_path.relative_to(directory)))
         # Generated status is recalculated as evidence improves. Explicit work
         # state (building/tested/failed/etc.) survives a stale task snapshot.
-        if old.get(name, {}).get('status') not in GENERATED_STATUSES | {None}:
-            row['status'] = old[name]['status']
+        # «done» with neither a job nor a task is only an earlier version comparison
+        # (queue-sync-tasks: Sisyphus already has it): compare again
+        carried = old.get(name, {})
+        if carried.get('status') not in GENERATED_STATUSES | {None} and not (
+                carried['status'] == 'done' and not carried.get('execution') and not carried.get('existing_task')):
+            row['status'] = carried['status']
         if row.get('manual_override'):
             row.update(row['manual_override'])
         row.update(manual.get(name, {}))
@@ -744,6 +786,10 @@ def reconcile_live(directory, row):
             row['status'] = 'held'
             row['reason'] = (f'Foreign package: ACL leader {(acl.get("members") or ["?"])[0]}, recent releases by others '
                              f'(access only through a group). Mark maintainer_note in overrides to update.')
+    row['rpm_downgrade'] = rpm_downgrade(target, version, row.get('ecosystem'), name) if target and version else None
+    if row['rpm_downgrade'] and 'Epoch' not in (row.get('reason') or ''):
+        row['reason'] = (f"{row.get('reason') or ''} rpm/apt order {row['rpm_downgrade']} below Sisyphus {version}: "
+                         f"raise Epoch by one").strip()
     # Mentees' packages (UPDATE_ALSO_FOR) are never taken automatically: only after the user pressed
     # «Обновить» on the board's «Подопечные» page (manual override mentee_requested).
     if row.get('update_for'):
