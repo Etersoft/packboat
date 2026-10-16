@@ -175,6 +175,19 @@ REFRESH = load_module('queue_refresh', 'queue-refresh.py')
 SYNC_EVERY = 600  # seconds between syncing review tasks into the queue manifest
 
 
+def distro_url(distro, name):
+    """Web page of the packaging of source package NAME in DISTRO (spec, PKGBUILD, debian/), '' when unknown."""
+    if not name:
+        return ''
+    q = urllib.parse.quote(name, safe='')
+    return {'fedora': f'https://src.fedoraproject.org/rpms/{q}/blob/rawhide/f/{q}.spec',
+            'aur': f'https://aur.archlinux.org/cgit/aur.git/tree/PKGBUILD?h={q}',
+            'arch': f'https://gitlab.archlinux.org/archlinux/packaging/packages/{q}/-/blob/main/PKGBUILD',
+            'rosa': f'https://abf.io/import/{q}',
+            'ubuntu': f'https://launchpad.net/ubuntu/+source/{q}',
+            'debian': f'https://sources.debian.org/src/{q}/unstable/debian/'}.get(distro, '')
+
+
 OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
 MAINTAINER_NICK = settings.nick()  # MAINTAINER of config.local.md, else %packager of ~/.rpmmacros
 UPDATE_ALSO_FOR = settings.update_also_for()  # maintainers whose packages are updated too
@@ -389,6 +402,9 @@ class Board:
             if not record and REPOLOGY:
                 versions = cache.refresh_later('repology', f'names-{name}', lambda name=name: REPOLOGY.names(name)[1])
                 record = {'versions': versions or {}, 'fetched': None} if versions is not None else None
+            if record:  # a link to the packaging of each version (a copy: the record may be a shared cache value)
+                record = {**record, 'versions': {d: {**e, 'url': distro_url(d, e.get('srcname'))}
+                                                 for d, e in (record.get('versions') or {}).items()}}
             result[name] = record
         return {'watch': list(REPOLOGY.DISTROS) if REPOLOGY else [], 'packages': result}
 
@@ -406,7 +422,9 @@ class Board:
             if record:
                 # 'NAME OLD -> NEW', 'NAME -> NEW' (new package), 'NAME VER (new package)', 'NAME VER'
                 target = words[words.index('->') + 1] if '->' in words[:-1] else words[1] if len(words) > 1 else ''
-                record['stale'] = bool(target and record.get('version') and
+                # the target is VERSION or VERSION-RELEASE, maybe with an epoch the test record does not carry
+                target = target.split(':', 1)[-1]
+                record['stale'] = bool(target and record.get('version') and record['version'] != target and
                                        not record['version'].startswith(target + '-'))
             result[words[0]] = record
         return result
@@ -720,6 +738,7 @@ class Board:
                         committed = self.committed_tasks(rows)
                         self.branch_cache = (time.time(), BRANCH.rows(self.directory, rows, committed))
                         self.branch_links = {r['task']: r for r in BRANCH.links(rows)}  # copies vs Sisyphus
+                        self.branch_batches = BRANCH.batches(self.directory, rows, committed)  # multi-package tasks
                     except Exception as error:  # keep the old table, show the error
                         self.branch_error = str(error)
                     finally:
@@ -738,7 +757,6 @@ class Board:
                 if event.get('kind') == 'branch-send' and event.get('task'):
                     row = live.get(int(event['task']))
                     state = row['state'] if row else (self.task_info(int(event['task'])).get('state') or '?')
-                        self.branch_batches = BRANCH.batches(self.directory, rows, committed)  # multi-package tasks
                     sent.append({'task': event['task'], 'branch': event.get('branch'), 'packages': event.get('packages', []),
                                  'message': event.get('message'), 'at': event.get('at'), 'user': event.get('user'),
                                  'state': state, 'try': row['try'] if row else ''})
@@ -1865,6 +1883,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/branch-send':
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             copies = [str(n) for n in body.get('copies', []) if re.fullmatch(r'[\w.+-]+', str(n))]
+            deletes = [str(n) for n in body.get('deletes', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             code, result = self.board.branch_send(str(body.get('branch', '')), names,
                                                   str(body.get('message', '')).strip(), self.user, copies, deletes)
             return self.send(code, result)
@@ -1883,7 +1902,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'нужен вариант или комментарий'})
             code, result = self.board.answer_decision(ident, answer or 'свой ответ', text, self.user)
             return self.send(code, result)
-            deletes = [str(n) for n in body.get('deletes', []) if re.fullmatch(r'[\w.+-]+', str(n))]
         if self.path == '/api/group-commit':
             try:
                 tasks = [int(task) for task in body.get('tasks', [])]
@@ -1986,6 +2004,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
 .card.hl,tr.hl{outline:3px solid var(--accent);outline-offset:2px}.deps{font-size:14px;margin:0 0 8px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
 .docker{font-size:13px;margin:-4px 0 12px}.docker .ok{color:var(--ok)}.docker .bad,.docker.none{color:var(--bad)}.docker .det{color:var(--mute);font-size:12px;word-break:break-word}
+.cards>.card{min-width:0}.pkts{font-size:13px;margin:-4px 0 12px}.pkts>summary{cursor:pointer}.pkts .ok{color:var(--ok)}.pkts .bad{color:var(--bad)}.pkts .warn{color:var(--warn)}.pkt{overflow-x:auto;margin-top:6px;border:1px solid var(--line);border-radius:8px;max-width:100%}.pkt table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}.pkt td,.pkt th{padding:3px 8px;font-size:13px;white-space:nowrap;vertical-align:top}.pkt tbody th{font-weight:600;color:var(--ink)}.pkt td.c{text-align:center}.pkt tr.pbad{background:var(--l3)}.pkt tr.pwarn{background:var(--l2)}.pkt .seen a{font-weight:600}.pkt .det{white-space:normal;color:var(--mute);font-size:12px;max-width:360px}.pkt .rdl>summary{cursor:pointer}.pkt .rdl>div{white-space:normal;min-width:260px;max-width:480px;color:var(--mute)}.pkt .rdl b{color:var(--ink);font-weight:600}.comment details.more{margin-top:4px}.comment details.more>summary{cursor:pointer;color:var(--accent);font-size:13px}
 .work{margin:0 0 14px}.work table{margin:0}.work td{padding:3px 8px 3px 0;vertical-align:top}.work td.sub{font-size:12px;word-break:break-all}.work .st{white-space:nowrap}
 @media (max-width:640px){td:nth-child(4),th:nth-child(4){display:none}}
 @media (max-width:900px){#queue,#mybugs{position:static;max-height:none;overflow:visible}}
@@ -2045,7 +2064,10 @@ function carry(o,n){// user state of the old block into its new version
  const f=x=>[...x.querySelectorAll('textarea,input,select')];const of=f(o),nf=f(n);
  of.forEach((e,i)=>{const t=(e.id&&n.querySelector('#'+CSS.escape(e.id)))||nf[i];if(!t||t.tagName!==e.tagName)return;
   if(e.type==='checkbox'||e.type==='radio')t.checked=e.checked;else if(e.value!==e.defaultValue)t.value=e.value});
- const od=[...o.querySelectorAll('details')],nd=[...n.querySelectorAll('details')];od.forEach((d,i)=>{if(nd[i])nd[i].open=d.open})}
+ // details with data-dk match by that key (their number may change), the rest by position
+ const od=[...o.querySelectorAll('details')],nd=[...n.querySelectorAll('details')],byk=new Map(nd.filter(d=>d.dataset.dk).map(d=>[d.dataset.dk,d]));
+ od.filter(d=>d.dataset.dk).forEach(d=>{const x=byk.get(d.dataset.dk);if(x)x.open=d.open});
+ const nu=nd.filter(d=>!d.dataset.dk);od.filter(d=>!d.dataset.dk).forEach((d,i)=>{if(nu[i])nu[i].open=d.open})}
 function markGone(o){if(o.classList.contains('gone'))return;o.classList.add('gone');o.dataset.goneAt=Date.now();
  o.querySelectorAll('button,input,textarea,select').forEach(x=>x.disabled=true);
  o.insertAdjacentHTML('afterbegin','<div class="gonebadge">уже нет в списке</div>');
@@ -2135,8 +2157,10 @@ function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
 const DNAME={fedora:'Fedora',aur:'AUR',arch:'Arch',rosa:'ROSA',ubuntu:'Ubuntu',debian:'Debian'};
-function branchCopiesHtml(t){const b=t.branch_copies||[];if(!b.length)return '';
- return `<div class="distros"><b>В ветках:</b> `+b.map(c=>`${esc(c.branch)} <a href="${TASKURL}${c.task}/" target="_blank">#${c.task}</a> <span class="st ${esc(c.state)}">${esc(c.state)}</span> ${esc(c.name)} ${esc(c.evr||'')}${c.follow?' <span class="warn" title="Ветка несёт старый релиз; после этой задачи обновить её (страница «Бранчи» → «Обновить из Сизифа»)">— обновить из этой задачи</span>':''}`).join(' · ')+'</div>'}
+function branchCopiesHtml(t){const b=t.branch_copies||[];if(!b.length)return '';const g=new Map();b.forEach(c=>{const k=c.branch+' '+c.task;if(!g.has(k))g.set(k,[]);g.get(k).push(c)});
+ const one=c=>`${esc(c.name)} ${esc(c.evr||'')}${c.follow?' <span class="warn" title="Ветка несёт старый релиз; после этой задачи обновить её (страница «Бранчи» → «Обновить из Сизифа»)">— обновить из этой задачи</span>':''}`;
+ return `<div class="distros"><b>В ветках:</b> `+[...g.values()].map(l=>{const c=l[0],fol=l.filter(x=>x.follow);
+  return `${esc(c.branch)} <a href="${TASKURL}${c.task}/" target="_blank">#${c.task}</a> <span class="st ${esc(c.state)}">${esc(c.state)}</span> `+(l.length>3?`<span title="${esc(l.map(x=>x.name+' '+(x.evr||'')).join('\n'))}">${plural(l.length,'пакет','пакета','пакетов')}</span>${fol.length?' · '+fol.map(one).join(', '):''}`:l.map(one).join(', '))}).join(' · ')+'</div>'}
 function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
  return Object.entries(x.packages||{}).map(([n,r])=>{
   if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
@@ -2153,6 +2177,58 @@ function dockerHtml(t){const d=t.docker||{};return Object.keys(d).map(n=>{const 
   return x.result==='passed'?`<span class="ok">${m} ✓</span>`:x.result==='failed'?`<span class="bad">${m} ✗</span>`:`<span class="mute" title="${esc(x.details)}">${m} —</span>`};
  const failed=(r.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
  return `<div class="docker" title="${esc(r.details||'')}"><b>Docker-тест${Object.keys(d).length>1?' '+esc(n):''}:</b> ${esc(r.kind)} · ${run('clean')} · ${run('upgrade')} · ${esc((r.at||'').replace('T',' ').slice(0,16))}${r.version?' · '+esc(r.version):''}${r.stale?' <span class="bad" title="Тест прошёл на другой версии пакета, чем в карточке: нужен повторный тест">— другая версия</span>':''} · <a href="/docker-log/${encodeURIComponent(n)}" target="_blank" title="Шаги и результаты теста">лог</a> · <a href="/docker-test/${encodeURIComponent(n)}" target="_blank" title="Описание теста: что именно проверяется">что проверяет</a>${failed?`<div class="det">${esc(failed)}</div>`:''}</div>`}).join('')}
+// open/closed state of details marked data-dk="KEY": kept across refreshes (carry) and reloads (localStorage)
+let DOPEN={};try{DOPEN=JSON.parse(localStorage.getItem('rbOpen')||'{}')||{}}catch(e){}
+function dk(k){return ` data-dk="${esc(k)}" ontoggle="dkToggle(this)"${DOPEN[k]?' open':''}`}
+function dkToggle(d){const k=d.dataset.dk;if(!k||!!DOPEN[k]===d.open)return;if(d.open)DOPEN[k]=1;else delete DOPEN[k];
+ const ks=Object.keys(DOPEN);ks.slice(0,Math.max(0,ks.length-300)).forEach(x=>delete DOPEN[x]);
+ try{localStorage.setItem('rbOpen',JSON.stringify(DOPEN))}catch(e){}}
+function plural(n,a,b,c){const m=n%10,h=n%100;return n+' '+(m===1&&h!==11?a:m>=2&&m<=4&&(h<10||h>=20)?b:c)}
+// a long comment: the first paragraph, the rest under "ещё…"
+function commentHtml(c,key){const s=String(c||''),i=s.search(/\n[ \t]*\n/);if(i<0)return `<div class="comment">${esc(s)}</div>`;
+ const rest=s.slice(i).replace(/^\s+/,'');return `<div class="comment">${esc(s.slice(0,i))}<details class="more"${dk(key+':cm')}><summary>ещё ${plural(rest.split(/\n[ \t]*\n/).length,'абзац','абзаца','абзацев')}…</summary>${esc(rest)}</details></div>`}
+// "NAME OLD -> NEW", "NAME -> NEW", "NAME new -> VER", "NAME VER (new package)", "NAME VER"
+function pkgEntry(e){const w=String(e).split(' '),a=w.indexOf('->');
+ return a>0?{name:w[0],old:w.slice(1,a).join(' '),nw:w.slice(a+1).join(' ')}:{name:w[0],old:'',nw:w.slice(1).join(' ')}}
+// one row per package of a card: version, docker test, dependants, other distributions (links to their packaging)
+function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros||{}).packages||{})[n],bad=[],warn=[];
+ const run=m=>{const x=d&&(d.runs||[]).find(x=>x.mode===m);if(!x)return '<td class="c mute">—</td>';
+  if(x.result==='failed'){bad.push('docker '+m+' ✗');return `<td class="c bad" title="${esc(x.details||'')}">✗</td>`}
+  return x.result==='passed'?`<td class="c ok" title="${esc(x.details||'')}">✓</td>`:`<td class="c mute" title="${esc(x.details||'')}">—</td>`};
+ let dock;if(d){const c=run('clean'),u=run('upgrade');if(d.stale)warn.push('другая версия');
+  const failed=(d.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
+  dock=c+u+`<td title="${esc(d.details||'')}">${esc(d.kind||'')} <span class="mute">${esc((d.at||'').replace('T',' ').slice(5,16))}</span>${d.stale?` <span class="warn" title="Тест прошёл на другой версии пакета (${esc(d.version||'')}), чем в карточке: нужен повторный тест">другая версия</span>`:''} · <a href="/docker-log/${encodeURIComponent(n)}" target="_blank" title="Шаги и результаты теста">лог</a> · <a href="/docker-test/${encodeURIComponent(n)}" target="_blank" title="Описание теста: что именно проверяется">что</a>${failed?`<div class="det">${esc(failed)}</div>`:''}</td>`}
+ else if(n in dd){bad.push('нет docker-теста');dock='<td colspan="3" class="bad">нет docker-теста</td>'}else dock='<td colspan="3" class="mute">—</td>';
+ let rdc;if(!t.rdeps)rdc='<td class="mute"><span class="spin"></span></td>';else{const r=t.rdeps[n]||{},rt=r.runtime||[],bd=r.build||[];
+  if(!rt.length&&!bd.length)rdc='<td class="c mute">—</td>';else{warn.push('зависимые');
+   const l=(h,x)=>`<div><b>${h} · ${x.length}:</b> ${x.length?x.map(esc).join(', '):'нет'}</div>`;
+   rdc=`<td><details class="rdl"${dk(key+':rd:'+n)}><summary title="бинарные (Requires) / сборочные (BuildRequires)">${rt.length} / ${bd.length}</summary>${l('бинарные (Requires)',rt)}${l('сборочные (BuildRequires)',bd)}</details></td>`}}
+ let dist;if(!ds){warn.push('исходники не смотрели');dist=`<td colspan="${w.length+1}" class="bad">не смотрели <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></td>`}
+ else{const v=ds.versions||{},f=ds.fetched;let news=0;
+  dist=w.map(dn=>{const x=v[dn];if(!x)return '<td class="c mute">—</td>';const fx=f&&f[dn],seen=fx&&!fx.error,nw=seen?(fx.new||[]):[];news+=nw.length;
+   const tip=(x.srcname||'')+' ('+(x.repo||'')+')'+(x.exact===false?', имя не совпадает: проверить':'')+(fx&&fx.error?', не скачано: '+fx.error:'')+(seen?', посмотрели: '+(fx.main||[]).join(' ')+' · '+(fx.patches||[]).length+' патчей':'');
+   const ver=esc(String(x.version||'?').replace(/\.fc\d+$|\.mga\d+$/,''));
+   return `<td${seen?' class="seen"':''}>${x.url?`<a href="${esc(x.url)}" target="_blank" title="${esc(tip)}">${ver}</a>`:`<span title="${esc(tip)}">${ver}</span>`}${x.exact===false?'<span class="warn" title="имя не совпадает: проверить">?</span>':''}${seen?' ✓':''}${nw.length?` <span class="warn" title="${esc(nw.join('\n'))}">NEW ${nw.length}</span>`:''}</td>`}).join('');
+  if(news)warn.push('NEW-патчи');if(!f)warn.push('исходники не смотрели');
+  dist+=f?`<td class="mute">${esc((ds.at||'').replace('T',' ').slice(0,10))||'да'}</td>`:'<td class="bad">нет</td>'}
+ const it=((t.live||{}).items||[]).find(x=>x.pkgname===n&&x.type!=='delete');
+ const ver=e.old&&e.old!=='new'?`<span class="mute">${esc(e.old)}</span> → ${esc(e.nw)}`:`${esc(e.nw)} <span class="badge">новый</span>`;
+ return {name:n,bad,warn,rd:t.rdeps&&t.rdeps[n]?new Set([...(t.rdeps[n].runtime||[]),...(t.rdeps[n].build||[])]).size:0,docker:d,
+  html:`<tr class="${bad.length?'pbad':warn.length?'pwarn':''}"><th scope="row">${(t.history||[]).includes(n)?`<a href="#" onclick="showHist('${esc(n)}');return false" title="история сборки пакета">${esc(n)}</a>`:esc(n)}${it&&typeof GIRAR!=='undefined'?` <a class="mute" href="${GIRAR}${t.task}/build/${it.id}/x86_64/log" target="_blank" title="лог сборки подзадачи ${it.id}">лог</a>`:''}</th><td>${ver}</td>${dock}${rdc}${dist}</tr>`}}
+function pkgTableHtml(t,key){const seen=new Set(),ents=[];
+ (t.packages||[]).forEach(p=>{const e=pkgEntry(p);if(e.name&&e.name!=='rebuild'&&!seen.has(e.name)){seen.add(e.name);ents.push(e)}});
+ [...Object.keys(t.docker||{}),...Object.keys(t.rdeps||{}),...Object.keys((t.distros||{}).packages||{})].forEach(n=>{if(!seen.has(n)){seen.add(n);ents.push({name:n,old:'',nw:''})}});
+ if(!ents.length)return '';
+ const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME),rows=ents.map(e=>pkgRow(t,e,key,w));
+ const table=`<div class="pkt"><table><thead><tr><th>Пакет</th><th>Версия</th><th title="docker: чистая установка">clean</th><th title="docker: обновление с версии Sisyphus">upgrade</th><th>Docker-тест</th><th title="зависимые пакеты: бинарные (Requires) / сборочные (BuildRequires)">Зависимые</th>${w.map(d=>`<th>${esc(DNAME[d]||d)}</th>`).join('')}<th title="когда агент смотрел спеки и патчи других дистрибутивов (scripts/distro_sources.py)">Исходники</th></tr></thead><tbody>${rows.map(r=>r.html).join('')}</tbody></table></div>`;
+ if(ents.length<=3)return `<div class="pkts">${table}</div>`;
+ const runs=m=>rows.filter(r=>r.docker&&(r.docker.runs||[]).some(x=>x.mode===m&&x.result==='passed')).length,fails=m=>rows.filter(r=>r.docker&&(r.docker.runs||[]).some(x=>x.mode===m&&x.result==='failed')).length;
+ const fl=m=>fails(m)?` <span class="bad">${fails(m)} ✗</span>`:'';
+ const cnt={};rows.forEach(r=>[...r.bad,...r.warn].filter(p=>p!=='зависимые').forEach(p=>cnt[p]=(cnt[p]||0)+1));
+ const probs=Object.entries(cnt).map(([p,k])=>`<span class="${rows.some(r=>r.bad.includes(p))?'bad':'warn'}">${k} ${esc(p)}</span>`).join(', ');
+ const rd=rows.filter(r=>r.rd).map(r=>esc(r.name)+' '+r.rd);
+ const sum=`<b>${plural(ents.length,'пакет','пакета','пакетов')}</b> · docker ${runs('clean')}/${ents.length} clean ✓${fl('clean')}, upgrade ${runs('upgrade')}${fl('upgrade')} · зависимых: ${t.rdeps?(rd.length?`<span class="warn">${rd.join(', ')}</span>`:'нет'):'<span class="spin"></span>'}${probs?' · проблемы: '+probs:''}`;
+ return `<details class="pkts"${dk(key+':pk')}><summary>${sum}</summary>${table}</details>`}
 // test rebuild of the consumers in girar: a copy of the task + rebuild subtasks, removed after the main task is DONE
 function rdepsTaskHtml(t){const x=t.rdeps_task,r=t.rdeps||{};const n=new Set(Object.values(r).flatMap(d=>[...(d.build||[]),...(d.runtime||[])])).size;
  if(x&&!x.removed)return `<div class="rdeps"><b>Тестовая пересборка зависимых:</b> <a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a> <span class="st ${esc(x.state||'')}">${esc(x.state||'')}</span> · ${(x.rebuilds||[]).length} пакетов${(x.failed||[]).length?` · <span class="bad">не собрались: ${x.failed.map(esc).join(', ')}</span>`:x.state==='TESTED'?' · <span class="ok">все собрались</span>':''}${(x.skipped||[]).length?' · <span class="mute">не скопированы: '+x.skipped.map(esc).join(', ')+'</span>':''} <span class="mute">(удалится после коммита основной задачи)</span></div>`;
@@ -2208,7 +2284,7 @@ function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt(
 function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
  patch($('#decisions'),`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
-  ${d.card?rdepsHtml(d.card)+dockerHtml(d.card)+bugsHtml(d.card):''}${questionHtml(d)}
+  ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>')}
 // the question block stays dimmed and locked (spinner on the pressed button) until the page data is reloaded
 async function decide(id,answer,btn){const text=((btn.closest('.decision')||document).querySelector('textarea')||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
@@ -2227,16 +2303,16 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
  const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
+function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
-  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>
+  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a><span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
-  ${dependsHtml(t)}<div class="comment">${esc(t.comment)}</div>${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${rdepsHtml(t)}${rdepsTaskHtml(t)}
-  ${dockerHtml(t)}${distrosHtml(t)}${branchCopiesHtml(t)}
+  ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (последняя сборка другого сопровождающего — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  ${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
-  ${q||cardQuestions(t)}<div class="actions">${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}
+  ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
   <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
@@ -2332,8 +2408,8 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
-  <div class="comment">${esc(t.comment||'')}</div>
-  ${dockerHtml(t)}${distrosHtml(t)}
+  ${commentHtml(t.comment,'w:'+pkgOf(t))}
+  ${pkgTableHtml(t,'w:'+pkgOf(t))}
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  patch($('#work'),`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
