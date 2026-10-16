@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 from altrepo_sync import rdb, rdb_many  # noqa: E402
 import settings  # noqa: E402
+import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -482,7 +483,10 @@ def render(directory, watch, specs):
     manual_changed = False
     task_text = (directory / 'evidence/girar.txt').read_text() if (directory / 'evidence/girar.txt').exists() else ''
     packages = []
+    mismatches = watch_mismatches.load()
     for name, candidates in watch.items():
+        # Candidates recorded as false (another project, a distro's own numbering) never become a target.
+        candidates, dropped = watch_mismatches.split(name, candidates, mismatches)
         current, version, error = current_version(directory, name)
         path, spec, scheme = spec_evidence(specs, name)
         ecosystem, category, policy, risk, reason = initial_category(name, spec)
@@ -524,6 +528,13 @@ def render(directory, watch, specs):
                 row['target_error'] = 'Target/current RPM version comparison unavailable'
         if row['category'] in ('watch-mismatch', 'prerelease'):
             row['status'] = 'held'
+        if dropped:
+            row['mismatches'] = [{**record, 'candidate_url': candidate['url']} for candidate, record in dropped]
+            if not candidates and target is None:
+                row['status'] = 'held'
+                row['target_error'] = row['reason'] = '; '.join(
+                    f"ложный кандидат {candidate['version']} ({candidate['url']}): {record.get('reason', '')} (watch-mismatches)"
+                    for candidate, record in dropped)
         if error:
             row['status'] = 'current-version-unavailable'
         for key in PRESERVED:

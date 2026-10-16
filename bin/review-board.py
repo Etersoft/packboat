@@ -63,6 +63,7 @@ import upstream_prs  # noqa: E402
 import girar_queue  # noqa: E402
 import package_busy  # noqa: E402
 import settings  # noqa: E402
+import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
 CACHE_SECONDS = 20
@@ -743,6 +744,16 @@ class Board:
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def watch_mismatch(self, name, version, url, reason, user):
+        """«Ложная версия»: record the watcher candidate as false, re-render the queue without it."""
+        record = watch_mismatches.add(name, version, reason, url=url, user=user or '')
+        with open(HISTORY / f'{name}.md', 'a') as stream:
+            stream.write(f"- Ложная версия watch {version} ({url or 'любой URL'}) отмечена{' ' + user if user else ''} "
+                         f"на доске ({record['at']}): {' '.join(reason.split())} — scripts/watch-mismatch.py\n")
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return record
+
     def hold(self, name, text):
         """User hold from the board: the queue manifest keeps it across refreshes, pending card goes away."""
         with locked(self.directory / 'manual-overrides.json', {}) as overrides:
@@ -1124,7 +1135,11 @@ class Board:
                           'level': (row.get('execution') or {}).get('review_level') or build.get('review_level'),
                           'reason': row.get('reason') or row.get('current_error') if row.get('status') in ('held', 'blocked', 'needs-disambiguation', 'current-version-unavailable') else None,
                           'history': (HISTORY / f"{row['name']}.md").is_file(), 'newer': row.get('newer_upstream'),
-                          'ftbfs': ftbfs.get(row['name']), 'for': row.get('update_for')})
+                          'ftbfs': ftbfs.get(row['name']), 'for': row.get('update_for'),
+                          # «Ложная версия»: a watcher target can be recorded as false (watch-mismatches)
+                          'watch_url': (row.get('target_urls') or [''])[0] if row.get('target_source') == 'watcher' else None,
+                          'mismatches': [{key: m.get(key) for key in ('version', 'candidate_url', 'source', 'reason', 'reported')}
+                                         for m in row.get('mismatches') or []]})
             items[-1]['tasks'] = self.open_tasks(row['name'], row.get('current_version'), row.get('target_version'))
             if items[-1]['task']:
                 try:
@@ -1939,6 +1954,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(*self.board.add_order(name, text[:4000], self.user,
                                                    source if source in ('form', 'queue', 'api') else 'api',
                                                    attach=bool(body.get('attach'))))
+        if self.path == '/api/watch-mismatch':  # queue «Ложная версия»: the watcher candidate is not our package's
+            name, version = str(body.get('package', '')), str(body.get('version', '')).strip()
+            url, reason = str(body.get('url', '') or '').strip(), str(body.get('reason', '')).strip()
+            if not re.fullmatch(r'[\w.+-]+', name) or not re.fullmatch(r'[\w.+~*?-]+', version) or not reason:
+                return self.send(400, {'error': 'нужны пакет, версия и причина'})
+            return self.send(200, self.board.watch_mismatch(name, version, url[:1000], reason[:2000], self.user))
         if self.path == '/api/mentee-update':
             name = str(body.get('package', ''))
             if not re.fullmatch(r'[\w.+-]+', name):
@@ -2576,7 +2597,7 @@ function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
- patch($('#qlist'),(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}${i.order&&i.order.status==='needs-user'?` <a class="badge" href="/orders" title="${esc(i.order.note||'')}">заказ #${i.order.id}: нужен ответ</a>`:''}${QORD.has(i.status)&&!i.order?` <button class="sm fix" onclick="orderPkg('${esc(i.name)}',this)" title="Заказ на сборку: агент обновит пакет обычным путём (сборка, тесты, ревью, отправка); статус — на вкладке «Заказы»">В сборку</button>`:''}</div>`).join('')}</div></div>`).join(''))}
+ patch($('#qlist'),(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` <a class="r" href="${TASKURL}${esc(i.task)}/" target="_blank">#${esc(i.task)}</a>`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача <a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}${i.order&&i.order.status==='needs-user'?` <a class="badge" href="/orders" title="${esc(i.order.note||'')}">заказ #${i.order.id}: нужен ответ</a>`:''}${(i.mismatches||[]).map(m=>` <span class="badge" title="${esc((m.reason||'')+(m.candidate_url?'\n'+m.candidate_url:'')+(m.reported?'\nсообщено: '+m.reported:''))}">ложная ${esc(m.version)}</span>`).join('')}${i.watch_url&&i.target&&QORD.has(i.status)?` <button class="sm" onclick="falseVersion('${esc(i.name)}','${esc(i.target)}','${esc(i.watch_url)}')" title="Версия от watch не этого пакета (другой проект, нумерация дистрибутива): записать в watch-mismatches, очередь её больше не предложит">Ложная версия</button>`:''}${QORD.has(i.status)&&!i.order?` <button class="sm fix" onclick="orderPkg('${esc(i.name)}',this)" title="Заказ на сборку: агент обновит пакет обычным путём (сборка, тесты, ревью, отправка); статус — на вкладке «Заказы»">В сборку</button>`:''}</div>`).join('')}</div></div>`).join(''))}
 const QRW=new Set(['pending','held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
@@ -2591,6 +2612,9 @@ async function orderPkg(n,btn){const text=await askPrompt('Заказ на сб�
  btn.disabled=true;if(!await submitOrder(n,text,'queue'))btn.disabled=false}
 async function refreshManifest(btn){if(!await askConfirm('Обновить манифест очереди сейчас (watch из RDB, версии, задачи)? Это займёт несколько минут.'))return;btn.disabled=true;
  const r=await fetch('/api/queue-refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(r.ok?'Обновление манифеста запущено':'Ошибка');setTimeout(loadQueue,3000)}
+async function falseVersion(n,v,url){const reason=await askPrompt('Ложная версия '+v+' для '+n+'\n'+url+'\nПочему (другой проект, своя нумерация дистрибутива…)?','');if(!reason)return;
+ const r=await fetch('/api/watch-mismatch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,version:v,url,reason})});
+ const j=await r.json().catch(()=>({}));toast(r.ok?'Записано: '+n+' '+v+' — ложная версия':'Ошибка: '+(j.error||r.status));setTimeout(loadQueue,3000)}
 async function ignorePkg(n){const text=await askPrompt('Не проверять '+n+'?\nКомментарий (необязательно):','');if(text===null)return;
  const r=await fetch('/api/package-ignore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text})});
  toast(r.ok?'Больше не проверяется: '+n:'Ошибка');loadQueue()}
