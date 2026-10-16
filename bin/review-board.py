@@ -2086,7 +2086,7 @@ body:not([data-view=main]){--side:300px}
 body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
 body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}
-.layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decisions,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decsec,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
 #queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}#center{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;overscroll-behavior:contain;padding-right:4px}#queue,#mybugs{overscroll-behavior:contain}
@@ -2135,7 +2135,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
-#rf{margin-left:auto;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:240px}
+#rf,#df{margin-left:auto;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:240px}
 #qf,#bf{display:block;width:100%;box-sizing:border-box;margin:8px 0 4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
 .qi mark{background:var(--l2);color:inherit;border-radius:3px}
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
@@ -2162,7 +2162,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
 <div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
-<div id="decisions"></div>
+<section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
@@ -2435,8 +2435,14 @@ function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).st
   ${questionHtml(d)}<div class="actions"><a href="/review#card-${t}" onclick="return goCard(${t})">карточка задачи #${t} →</a>${(c.history||[]).map(h=>` · <a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join('')}<span class="spacer"></span></div></div>`}
 // open questions of a task are shown (and answerable) on its card too
 function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt((d.card||{}).task||d.task,10)===parseInt(t.task,10)).map(d=>questionHtml(d,true)).join('')}
-function renderDecisions(list){if(!list.length){$('#decisions').innerHTML='';return}
- patch($('#decisions'),`<header><h1>Требуется решение · ${list.length}</h1></header><div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
+// «Требуется решение»: the filter field sits in the static header, the questions below are patched
+let DF='',DLIST=[];try{DF=localStorage.getItem('rbDecisionFilter')||''}catch(e){}
+function dmatch(d,f){return !f||[d.id,d.title,d.text,d.task,...(d.packages||[]),...(d.options||[])].some(x=>String(x||'').toLowerCase().includes(f))}
+function renderDecisions(all){DLIST=all||[];$('#decsec').hidden=!DLIST.length;if(!DLIST.length){$('#decisions').innerHTML='';return}
+ const f=DF.trim().toLowerCase(),list=DLIST.filter(d=>dmatch(d,f));
+ $('#ndec').textContent=' · '+(f?list.length+' из '+DLIST.length:DLIST.length);
+ if(!list.length){patch($('#decisions'),`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
+ patch($('#decisions'),`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top"><span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>');
@@ -2571,7 +2577,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  patch($('#work'),`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
-$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
+$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
