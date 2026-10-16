@@ -61,7 +61,7 @@ def _search():
             repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
             merged = (item.get('pull_request') or {}).get('merged_at')
             prs.append({'repo': repo, 'number': item['number'], 'title': item['title'], 'url': item['html_url'],
-                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:10],
+                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:16].replace('T', ' '),
                         'updated': item['updated_at'][:16].replace('T', ' '), 'comments': item.get('comments', 0),
                         'draft': item.get('draft', False)})
         if len(items) < 100:
