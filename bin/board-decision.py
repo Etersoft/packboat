@@ -60,11 +60,16 @@ def main():
     add.add_argument('--option', action='append', default=[])
     add.add_argument('--package', action='append', default=[])
     add.add_argument('--task', type=int)
+    add.add_argument('--branch', default='sisyphus', help='the repository the question is about (p11, c11f1...; default sisyphus)')
     add.add_argument('--id')
     add.add_argument('directory', nargs='?')
     show = sub.add_parser('list')
     show.add_argument('--all', action='store_true', help='answered ones too')
     show.add_argument('directory', nargs='?')
+    branch = sub.add_parser('branch', help='set the repository an existing question is for')
+    branch.add_argument('id')
+    branch.add_argument('branch')
+    branch.add_argument('directory', nargs='?')
     close = sub.add_parser('close')
     close.add_argument('id')
     close.add_argument('directory', nargs='?')
@@ -82,7 +87,7 @@ def main():
             sys.exit(f'open question {ident} already exists')
         decisions[:] = [d for d in decisions if d['id'] != ident]
         decisions.append({'id': ident, 'title': args.title, 'text': args.text, 'options': args.option,
-                          'packages': args.package, 'task': args.task,
+                          'packages': args.package, 'task': args.task, 'branch': args.branch,
                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         save(path, board)
         print(ident)
@@ -104,6 +109,12 @@ def main():
                 text = event.get('text', '')
         card['rework'] = {'status': 'done', 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                           'text': text, 'note': args.note}
+        save(path, board)
+    elif args.command == 'branch':
+        question = next((d for d in decisions if d['id'] == args.id), None)
+        if not question:
+            sys.exit(f'no question {args.id}')
+        question['branch'] = args.branch
         save(path, board)
     else:
         before = len(decisions)
