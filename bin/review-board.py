@@ -33,7 +33,7 @@ Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/d
 Second list: own girar tasks (taskoteka via girar_tasks.py, as `gita ls`) not on the review list,
 with run / commit / remove buttons.
 Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes (config.local.md):
-service keytab REVIEW_BOARD_KEYTAB (HTTP/<host> principal), allowed users REVIEW_BOARD_PRINCIPALS
+sign-ins accepted through gssproxy (no keytab of its own), allowed users REVIEW_BOARD_PRINCIPALS
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
 import argparse
@@ -1667,28 +1667,39 @@ def private_ccache():
 
 
 class Kerberos:
-    """SPNEGO acceptor: returns the client principal or None."""
-    def __init__(self, keytab, principals):
+    """SPNEGO acceptor through gssproxy: returns the client principal or None.
+
+    The HTTP/ keys stay with gssproxy (GSS_USE_PROXY=yes, a [service/...] section for this user in
+    /etc/gssproxy); the board never holds a keytab (Etersoft #19686). Accepting puts gssproxy's service
+    credentials into the process ccache, so the board keeps them in a private MEMORY cache and the
+    user's TGT stays as it is (private_ccache)."""
+    RETRY = 60  # seconds between attempts while gssproxy has no section for us
+
+    def __init__(self, principals):
         import gssapi  # python3-module-gssapi; only needed when enabled
         self.gssapi = gssapi
-        # our own keytab only when configured and present; otherwise gssproxy accepts the sign-in
-        # (GSS_USE_PROXY=yes, a [service/...] section for this user in /etc/gssproxy): the HTTP/ keys of
-        # the machine account stay unreadable for the board (Etersoft #19686)
-        if keytab and os.path.exists(keytab):
-            os.environ['KRB5_KTNAME'] = keytab
-        else:
-            os.environ.setdefault('GSS_USE_PROXY', 'yes')
-            private_ccache()
-        self.error = None
-        try:
-            self.credentials = gssapi.Credentials(usage='accept')
-        except gssapi.exceptions.GSSError as error:  # no keytab and no gssproxy service for us: read-only
-            self.credentials, self.error = None, str(error)
+        os.environ['GSS_USE_PROXY'] = 'yes'
+        private_ccache()
+        self.credentials, self.error, self.tried = None, None, 0
+        self.acquire()
         self.principals = set(principals)  # extra allowed principals (REVIEW_BOARD_PRINCIPALS)
         self.owner = pwd.getpwuid(os.getuid()).pw_name  # the user the board runs as
 
+    def acquire(self):
+        """Accepting credentials from gssproxy; retried later instead of staying read-only for good,
+        so a section added to gssproxy after the start works without a restart."""
+        self.tried = time.time()
+        try:
+            self.credentials = self.gssapi.Credentials(usage='accept')
+            self.error = None
+        except self.gssapi.exceptions.GSSError as error:
+            self.credentials, self.error = None, str(error)
+        return self.credentials
+
     def accept(self, header):
-        if not header or not header.startswith('Negotiate ') or self.credentials is None:
+        if not header or not header.startswith('Negotiate '):
+            return None, None
+        if self.credentials is None and (time.time() - self.tried < self.RETRY or not self.acquire()):
             return None, None
         try:
             context = self.gssapi.SecurityContext(creds=self.credentials, usage='accept')
@@ -3199,12 +3210,11 @@ def main():
     Handler.fqdn = settings.get('REVIEW_BOARD_FQDN') or None
     principals = settings.get_list('REVIEW_BOARD_PRINCIPALS')
     if settings.flag('REVIEW_BOARD_KERBEROS'):
-        keytab = settings.path('REVIEW_BOARD_KEYTAB')
-        Handler.kerberos = Kerberos(str(keytab) if keytab else '', principals)
+        Handler.kerberos = Kerberos(principals)
         if Handler.kerberos.error:
-            print(f'kerberos: NO credentials to accept sign-ins ({Handler.kerberos.error[:200]}): read-only, '
-                  'buttons refuse; set REVIEW_BOARD_KEYTAB or a gssproxy service for this user', flush=True)
-        print('kerberos: on' + (' via gssproxy' if os.environ.get('GSS_USE_PROXY') == 'yes' else '')
+            print(f'kerberos: NO credentials to accept sign-ins ({Handler.kerberos.error[:200]}): read-only '
+                  f'until gssproxy has a service section for this user (retried every {Kerberos.RETRY} s)', flush=True)
+        print('kerberos: on via gssproxy'
               + f', write access: {Handler.kerberos.owner}@*'
               + (f' + {" ".join(principals)}' if principals else ''), flush=True)
     else:
