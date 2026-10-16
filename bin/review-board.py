@@ -1731,6 +1731,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.redirect_to_fqdn():
             return
+        if self.path in ('/favicon.ico', '/favicon.png') or self.path.startswith('/static/'):
+            # the board's own images (logo, icons): fixed names from scripts/board-static only
+            name = 'icon-32.png' if self.path.startswith('/favicon') else self.path[len('/static/'):]
+            if name not in STATIC_FILES:
+                return self.send(404, {'error': 'нет такого файла'})
+            return self.send(200, (STATIC_DIR / name).read_bytes(), 'image/png')
         if self.path.startswith('/api/whoami'):
             # The page calls this to make the browser negotiate; viewing stays open.
             if not self.kerberos:
@@ -2070,7 +2076,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 PAGE = r'''<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/icon-32.png">
 <title>Задачи на проверку</title>
 <style>
 :root{--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
@@ -2130,6 +2136,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.topbar .brand{display:inline-flex;align-items:center;gap:8px}.topbar .brand img{border-radius:6px;display:block}
 .topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
@@ -3057,16 +3064,21 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/orders', 'Заказы', 'Заказы на сборку пакетов: форма и статусы')]
 
 
+STATIC_DIR = Path(__file__).resolve().parent / 'board-static'
+STATIC_FILES = {'logo.png', 'icon-64.png', 'icon-32.png'}
+
+
 def topbar(active, refresh_title):
     """The shared top bar of all pages: board name, section tabs (the active one marked), status, sign-in, refresh."""
     tabs = ''.join(f'<a class="tab{" on" if path == active else ""}" href="{path}" title="{hint}"'
                    f'{" aria-current=\"page\"" if path == active else ""}>{label}</a>'
                    for path, label, hint in NAV_TABS)
-    return (f'<nav class="topbar" aria-label="Разделы доски"><a class="brand" href="/">Доска пакетов</a>'
+    return (f'<nav class="topbar" aria-label="Разделы доски"><a class="brand" href="/" title="Доска пакетов: управление сборками в ALT Linux"><img src="/static/icon-64.png" alt="" width="32" height="32">Доска пакетов</a>'
             f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
             '<a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
-            f'<button id="refresh" title="{refresh_title}">Обновить</button></nav>'
+            # the pages refresh themselves; the button stays in the DOM (hidden) for the pages' scripts that wire it
+            f'<button id="refresh" hidden title="{refresh_title}">Обновить</button></nav>'
             # narrow screens: the tab row scrolls, keep the active tab in view
             '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>'
             + WATCH_JS)
