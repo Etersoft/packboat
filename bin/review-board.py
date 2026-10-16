@@ -1943,9 +1943,11 @@ PAGE = r'''<!doctype html>
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
 /* every page but the main one: the working area as wide as the main page's centre column (its side columns 340px + 20px gap, 300px + 20px below 1400px) */
-body:not([data-view=main]) main>:not(.topbar){margin-inline:360px}
-@media (max-width:1400px){body:not([data-view=main]) main>:not(.topbar){margin-inline:160px}}
-@media (max-width:900px){body:not([data-view=main]) main>:not(.topbar){margin-inline:0}}
+body:not([data-view=main]){--side:360px}
+@media (max-width:1400px){body:not([data-view=main]){--side:160px}}
+@media (max-width:900px){body:not([data-view=main]){--side:0px}}
+body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
+body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}
 .layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decisions,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
@@ -2431,7 +2433,7 @@ $('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerH
 
 
 BRANCH_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Бранчи</title>') + r"""
-.bw td{vertical-align:top;font-size:14px}.bw .ver{white-space:nowrap}.bw tr.sec td:first-child{border-left:4px solid var(--bad)}
+.bw td{vertical-align:top;font-size:14px}.bw td{overflow-wrap:anywhere}.bw .ver{overflow-wrap:anywhere;min-width:6em}.bw tr.sec td:first-child{border-left:4px solid var(--bad)}
 .bw .secb{background:var(--l3);color:var(--l3i)}.bw li.sec{color:var(--bad)}.bw ul{margin:4px 0 0;padding-left:18px}.bw details summary{cursor:pointer}
 .bw .ok{color:var(--ok)}.bw .behind{color:var(--warn)}.bw .grp{font-size:12px}.bw .bt{margin-top:4px}
 dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--bad)}.chk-warn{color:var(--warn)}
