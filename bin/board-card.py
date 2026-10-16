@@ -146,6 +146,8 @@ def main():
     elif not args.hide and not (args.package and args.level and args.comment):
         parser.error('--package, --level and --comment are required (or --from-task)')
     args.package = args.package or []
+    if args.hide:  # the card is dropped: nothing of it is needed
+        args.comment, args.level = args.comment or '', args.level or 'version'
     directory = Path(args.directory) if args.directory else settings.require_queue()
     path = directory / 'review-board.json'
     try:
