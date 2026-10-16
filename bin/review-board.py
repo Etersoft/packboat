@@ -797,9 +797,11 @@ class Board:
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
+        review.sort(key=lambda item: int(item['task']), reverse=True)  # newest tasks first
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item),
                     'ahead': repo_ahead(card_releases(item), 'sisyphus')} for item in self.review('pending')]
+        pending.reverse()  # newest first (cards are appended as work goes)
         decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
         for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
@@ -1984,11 +1986,13 @@ class Handler(BaseHTTPRequestHandler):
             rows = ([a for a in agents if not a.get('done')]
                     + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued')} | {'waiting': True,
                        'limit': limit} for q in queued])
+            # newest first: working agents, then the queue
+            rows.sort(key=lambda row: (not row.get('waiting'), row.get('queued') or row.get('started') or ''), reverse=True)
             for row in rows:  # the checkout's release is already in Sisyphus (or older than there): late or needless
                 row['ahead'] = repo_ahead([(name, checkout_release(name)) for name in row.get('packages') or []], 'sisyphus')
             self.send(200, rows)
         elif self.path.startswith('/api/work'):
-            work = local_work()
+            work = sorted(local_work(), key=lambda item: item.get('start') or 0, reverse=True)  # newest first
             for item in work:  # a build of a release Sisyphus already has (or newer): late or needless
                 item['ahead'] = repo_ahead([(item['package'], checkout_release(item['package']))], 'sisyphus')
             self.send(200, {'work': work, 'at': datetime.now().strftime('%H:%M:%S')})
