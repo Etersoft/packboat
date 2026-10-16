@@ -2212,7 +2212,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 </div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
-<p class="mute" style="margin:0 0 10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
+<p class="mute" style="margin-top:0;margin-bottom:10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary" title="Отправить комментарий агенту (Ctrl+Enter)">Отправить</button></div></form></dialog>
 <dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
@@ -2974,15 +2974,15 @@ load();setInterval(load,30000);
 </script></body></html>"""
 
 QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Очередь girar</title>') + r"""
-.q{width:100%}.q td{vertical-align:top;font-size:14px}.q .bg td{border-top:2px solid var(--line)}.q td.pg{width:120px;min-width:90px}.q td.pg .bar{display:block;width:100%;min-width:80px;margin-top:6px}.q td.tm{white-space:nowrap}.q td.qd{max-width:360px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
+.q{width:100%}.q td{vertical-align:top;font-size:14px}.q .bg td{border-top:2px solid var(--line)}.q td.pg{width:120px;min-width:90px}.q td.pg .bar{display:block;width:100%;min-width:80px;margin-top:6px}.q td.tm{white-space:nowrap}.q td.qd{max-width:300px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
 .q .run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}.q .bar{width:110px;height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:inline-block}
 .q .bar i{display:block;height:100%;background:var(--accent)}.q .bar.over i{background:var(--warn)}
 .q .chip{display:inline-block;margin:0 4px 3px 0;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
-.q .chip.mine{border-color:var(--accent)}.chip .pk{color:var(--mute);margin-left:5px}.chip.pp{border-style:dashed;background:var(--l2);color:var(--mute)}.chip.pp.mine{border-color:var(--accent)}.q .free{white-space:nowrap}.q .idle{color:var(--mute)}
+.q .chip.mine{border-color:var(--accent)}.chip .pk{color:var(--mute);margin-left:5px;display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}.q .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis}.chip.pp{border-style:dashed;background:var(--l2);color:var(--mute)}.chip.pp.mine{border-color:var(--accent)}.q .free{white-space:nowrap}.q .idle{color:var(--mute)}
 </style></head><body><main>
 @@NAV /queue Перечитать очередь girar@@
 <header><h1>Очередь girar<span id="n"></span></h1><span class="spacer"></span><label class="mute"><input type="checkbox" id="all"> все ветки</label></header>
-<p class="mute" style="margin:0 0 10px">Сборки и очередь всех пользователей по веткам (taskoteka, раз в минуту). Оценки — по медиане времени сборки
+<p class="mute" style="margin-top:0;margin-bottom:10px">Сборки и очередь всех пользователей по веткам (taskoteka, раз в минуту). Оценки — по медиане времени сборки
 в ветке на подзадачу (последние сборки, <a href="#" onclick="showStats();return false">статистика</a>); ветка собирает несколько задач сразу — «слоты».
 «В очереди» — задачи AWAITING/PENDING: готовы и ждут свободного слота сборочницы. «Отложено» — POSTPONED (пунктир): в очередь сборки ещё не встали,
 ждут завершения задач, от которых зависят (gita deps), и на время освобождения ветки не влияют.</p>
