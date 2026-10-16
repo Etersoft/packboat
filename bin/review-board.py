@@ -1399,6 +1399,10 @@ class Board:
             card = self.mentee_card(task)
             if card:
                 return self.mentee_diff(card)
+        if not item:  # a task without a card (branch task, gita ls only): its subtasks' packages
+            row = next((row for row in self.gita_ls()[0] if row['task'] == task), None)
+            names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks']) if row else []
+            item = {'task': task, 'packages': names} if names else None
         if item and not item.get('dirs'):  # card without dirs: find the checkouts of its packages
             item = dict(item, dirs=[str(d) for d in (settings.package_dir(line.split()[0])
                                                      for line in item.get('packages', [])) if d])
