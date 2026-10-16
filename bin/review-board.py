@@ -1003,7 +1003,9 @@ class Board:
                             'running': getattr(self, 'refreshing', False) or state.get('running', False)}}
 
     # top level only: bundled/vendored trees carry their own *.patch files
-    PACKAGING_PATHS = ['.gear', ':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', 'patches']
+    # vendored dependencies (.gear/predownloaded-*: node_modules, composer vendor) are sources, not packaging
+    PACKAGING_PATHS = ['.gear', ':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', 'patches',
+                       ':(exclude,glob).gear/predownloaded*/**']
 
     def release_diff(self, directory, name, label, tag, since=None):
         """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
