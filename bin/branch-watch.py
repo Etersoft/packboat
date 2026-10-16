@@ -3,6 +3,7 @@
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...] [--commit]
+                            [--task N] [--del PKG ...]
        branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
        branch-watch.py links [UPDATE_QUEUE] [--json]
        branch-watch.py resync TASK [UPDATE_QUEUE] [--dry-run]
@@ -212,7 +213,11 @@ def rows(directory, gita_rows, committed_tasks, branches=BRANCHES):
 
 
 def evr_cmp(queue, left, right):
-    """-1/0/1 for VERSION-RELEASE strings (rpmvercmp of version, then release)."""
+    """-1/0/1 for [EPOCH:]VERSION-RELEASE strings (epoch, then rpmvercmp of version, then release)."""
+    le, _, left = left.rpartition(':') if ':' in left else ('0', '', left)
+    re_, _, right = right.rpartition(':') if ':' in right else ('0', '', right)
+    if int(le or 0) != int(re_ or 0):
+        return 1 if int(le or 0) > int(re_ or 0) else -1
     lv, _, lr = left.rpartition('-')
     rv, _, rr = right.rpartition('-')
     return queue.compare_versions(lv, rv) or queue.compare_versions(lr, rr)
@@ -224,10 +229,24 @@ def run(command, log, stdin=None):
     return result
 
 
+def spec_epoch(directory):
+    """Epoch (Serial) of the package checkout's spec, 0 without one."""
+    for spec in Path(directory or '/nonexistent').glob('*.spec'):
+        match = re.search(r'^(?:Epoch|Serial):\s*(\d+)', spec.read_text(errors='replace'), re.M)
+        return int(match[1]) if match else 0
+    return 0
+
+
 def tag_exists(name, evr):
-    result = subprocess.run(['git', 'ls-remote', f'{settings.gitery_host()}:/people/{settings.gitery_user()}/packages/{name}.git',
-                             f'refs/tags/{evr}'], capture_output=True, text=True, timeout=60)
-    return bool(result.stdout.strip())
+    """Whether the personal gitery repo has tag EVR; a failed ssh (many in a row get refused now and then)
+    is retried, only a clean answer counts."""
+    for attempt in range(3):
+        result = subprocess.run(['git', 'ls-remote', f'{settings.gitery_host()}:/people/{settings.gitery_user()}/packages/{name}.git',
+                                 f'refs/tags/{evr}'], capture_output=True, text=True, timeout=60)
+        if not result.returncode:
+            return bool(result.stdout.strip())
+        time.sleep(2 * (attempt + 1))
+    return False
 
 
 # --- dependency pre-check for a branch task -------------------------------------------------
@@ -637,13 +656,19 @@ def format_check(result):
 
 
 def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
-         commit=False):
+         commit=False, into=None, deletes=()):
     """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
-    branch lacks) go first as `copy` subtasks; run test-only, or committed with COMMIT;
-    returns (rc, new_task, log)."""
+    branch lacks) go first as `copy` subtasks, DELETES (packages to remove from the branch) last;
+    INTO: add to that open branch task instead of a new one (releases it already carries are skipped);
+    run test-only, or committed with COMMIT; returns (rc, new_task, log)."""
     data = {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
     log, adds, deps = [], [['copy', name] for name in extra_copies], set()
     sis_open = open_sisyphus(gita_rows)
+    target = next((r for r in gita_rows if r['task'] == int(into)), None) if into else None
+    if into and (not target or target['branch'] != branch):
+        return 1, None, [f'#{into}: не наша открытая задача в {branch}']
+    carried = {(n, e) for n, e, _ in _subtask_releases(target)} if target else set()
+    removed = {i.get('pkgname') for i in (target or {}).get('items', []) if i.get('type') == 'delete'}
     for name in names:
         row = data.get(name) or plain_row(name, branch)
         if not row and sis_open.get(name):  # not in Sisyphus yet: only in our open task
@@ -654,10 +679,13 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             return 1, None, [f'{name}: нет данных о версии']
         evr = row['ours']
         have = row['branches'][branch]['version']
-        if have and evr_cmp(queue_module(), evr, have) <= 0:
+        epoch = spec_epoch(row.get('dir') or settings.package_dir(name))  # tags and RDB versions carry no epoch
+        if have and evr_cmp(queue_module(), f'{epoch}:{evr}' if epoch else evr, have) <= 0:
             log.append(f'{name}: {branch} already has {have}, skipped')
             continue
-        if tag_exists(name, evr):
+        if (name, evr) in carried:
+            log.append(f'{name}: #{into} already carries {evr}, skipped')
+        elif tag_exists(name, evr):
             adds.append(['build', f'{name}.git={evr}'])
         elif row['sisyphus'] == evr:
             adds.append(['copy', name])
@@ -665,17 +693,21 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             return 1, None, [f'{name}: нет тега {evr} в личном репозитории и в Sisyphus другая версия ({row["sisyphus"]})']
         if row['sisyphus'] != evr and row.get('sisyphus_task'):
             deps.add(row['sisyphus_task'])
+    adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
         return 1, None, log + ['nothing to send']
     final = 'commit' if commit else 'run'
     if dry_run:
-        return 0, None, log + [f'gita new {branch}'] + [f'gita add NEW {" ".join(a)}' for a in adds] + \
+        return 0, None, log + ([] if into else [f'gita new {branch}']) + [f'gita add NEW {" ".join(a)}' for a in adds] + \
             [f'gita deps NEW add {t}' for t in sorted(deps)] + [f'gita {final} NEW -m {message!r}']
-    created = run(['gita', 'new', branch], log)
-    match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
-    if created.returncode or not match:
-        return created.returncode or 1, None, log
-    new = int(match[1])
+    if into:
+        new = int(into)
+    else:
+        created = run(['gita', 'new', branch], log)
+        match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
+        if created.returncode or not match:
+            return created.returncode or 1, None, log
+        new = int(match[1])
     for kind, what in adds:
         result = run(['gita', 'add', str(new), kind, what], log)
         if result.returncode:
@@ -776,6 +808,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--copy', nargs='+', default=[], help='send: Sisyphus source packages to copy first')
     parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
+    parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new')
+    parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
     args = parser.parse_args()
     words = list(args.args)
     if words[:1] in (['links'], ['resync']):
@@ -811,7 +845,7 @@ def main():
         if len(words) < 3 or not args.message:
             parser.error('send BRANCH PKG ... -m REASON')
         rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run,
-                            args.copy, args.commit)
+                            args.copy, args.commit, args.task, args.deletes)
         print('\n\n'.join(log))
         print(f'task: {new}' if new else '')
         return rc
