@@ -1942,6 +1942,10 @@ PAGE = r'''<!doctype html>
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
+/* every page but the main one: the working area as wide as the main page's centre column (its side columns 340px + 20px gap, 300px + 20px below 1400px) */
+body:not([data-view=main]) main>:not(.topbar){margin-inline:360px}
+@media (max-width:1400px){body:not([data-view=main]) main>:not(.topbar){margin-inline:160px}}
+@media (max-width:900px){body:not([data-view=main]) main>:not(.topbar){margin-inline:0}}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:130px}table.tt col.cs{width:290px}table.tt col.ca{width:220px}table.tt td{overflow-wrap:anywhere}
 .layout{display:grid;grid-template-columns:340px minmax(0,1fr) 340px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decisions,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
