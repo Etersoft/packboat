@@ -1003,6 +1003,31 @@ class Board:
         self.refresh_after_change()
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
+    def task_info_quick(self, task):
+        """task_info without waiting: what the cache has (even stale) now; missing or stale tasks are fetched by one
+        background thread, so the queue of hundreds of tasks answers at once after a restart."""
+        has, data, fresh, failing = cache.status('taskoteka-task', int(task))
+        if not fresh and not failing:
+            with PREFETCH_LOCK:
+                self.prefetch_tasks = getattr(self, 'prefetch_tasks', set()) | {int(task)}
+                start = not getattr(self, 'prefetching', False)
+                self.prefetching = True
+            if start:
+                threading.Thread(target=self.prefetch_task_infos, daemon=True).start()
+        if not has or not data:
+            return {}
+        return {'owner': data.get('owner'), 'state': data.get('state'), 'created': (data.get('created') or '')[:10],
+                'updated': (data.get('build_time') or data.get('created') or '')[:10]}
+
+    def prefetch_task_infos(self):
+        while True:
+            with PREFETCH_LOCK:
+                if not self.prefetch_tasks:
+                    self.prefetching = False
+                    return
+                task = self.prefetch_tasks.pop()
+            task_info(task)  # girar_tasks: fetches and caches the record
+
     def task_info(self, task):
         """Owner, state and dates of a girar task (girar_tasks.task_info, cached a minute)."""
         data = task_info(task)
@@ -1103,7 +1128,7 @@ class Board:
             items[-1]['tasks'] = self.open_tasks(row['name'], row.get('current_version'), row.get('target_version'))
             if items[-1]['task']:
                 try:
-                    items[-1]['taskinfo'] = self.task_info(int(items[-1]['task']))
+                    items[-1]['taskinfo'] = self.task_info_quick(int(items[-1]['task']))
                 except ValueError:
                     pass
         # an open build order takes the package out of «готовы к сборке» etc. into «в работе» at once
@@ -2953,12 +2978,14 @@ QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 .q .run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}.q .bar{width:110px;height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:inline-block}
 .q .bar i{display:block;height:100%;background:var(--accent)}.q .bar.over i{background:var(--warn)}
 .q .chip{display:inline-block;margin:0 4px 3px 0;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
-.q .chip.mine{border-color:var(--accent)}.q .free{white-space:nowrap}.q .idle{color:var(--mute)}
+.q .chip.mine{border-color:var(--accent)}.chip .pk{color:var(--mute);margin-left:5px}.chip.pp{border-style:dashed;background:var(--l2);color:var(--mute)}.chip.pp.mine{border-color:var(--accent)}.q .free{white-space:nowrap}.q .idle{color:var(--mute)}
 </style></head><body><main>
 @@NAV /queue Перечитать очередь girar@@
 <header><h1>Очередь girar<span id="n"></span></h1><span class="spacer"></span><label class="mute"><input type="checkbox" id="all"> все ветки</label></header>
 <p class="mute" style="margin:0 0 10px">Сборки и очередь всех пользователей по веткам (taskoteka, раз в минуту). Оценки — по медиане времени сборки
-в ветке на подзадачу (последние сборки, <a href="#" onclick="showStats();return false">статистика</a>); ветка собирает несколько задач сразу — «слоты».</p>
+в ветке на подзадачу (последние сборки, <a href="#" onclick="showStats();return false">статистика</a>); ветка собирает несколько задач сразу — «слоты».
+«В очереди» — задачи AWAITING/PENDING: готовы и ждут свободного слота сборочницы. «Отложено» — POSTPONED (пунктир): в очередь сборки ещё не встали,
+ждут завершения задач, от которых зависят (gita deps), и на время освобождения ветки не влияют.</p>
 <table class="q"><thead><tr><th>Ветка</th><th>Собирается</th><th>Ход</th><th>Прошло / обычно</th><th>В очереди</th><th>Отложено</th><th>Освободится</th></tr></thead>
 <tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> очередь girar…</td></tr></tbody></table>
 <dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="display:none"></textarea><menu style="display:flex;gap:8px;justify-content:flex-end;padding:0;margin:0"><button value="cancel" class="no">Закрыть</button><button value="ok" class="primary" style="display:none">OK</button></menu></form></dialog>
@@ -2966,13 +2993,15 @@ QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 let DATA={repos:[]},ALL=false;try{ALL=localStorage.getItem('rbQueueAll')==='1'}catch(e){}
 function hm(s){if(s==null)return '?';s=Math.round(s);if(s<90)return s+' с';if(s<5400)return Math.round(s/60)+' мин';return Math.floor(s/3600)+' ч '+String(Math.floor(s%3600/60)).padStart(2,'0')+' мин'}
-function chip(t,txt){const me=t.owner===ME;return `<a class="chip${me?' mine':''}" href="${TASKURL}${parseInt(t.task,10)}/" target="_blank" title="${esc((t.owner||'')+' · '+t.state+' · подзадач '+t.subtasks+(t.message?' · '+t.message:''))}">#${parseInt(t.task,10)} ${esc(t.owner||'')}${txt?' · '+txt:''}</a>`}
-function render(){const list=(DATA.repos||[]).filter(r=>ALL||r.active.length||r.queued.length);$('#n').textContent=' · '+(DATA.at||'');
+function chip(t,txt,cls){const me=t.owner===ME,p=t.packages||[];
+ const pk=p.length?`<span class="pk">${esc(p.slice(0,2).join(', '))}${p.length>2?' +'+(p.length-2):''}</span>`:'';
+ return `<a class="chip${me?' mine':''}${cls?' '+cls:''}" href="${TASKURL}${parseInt(t.task,10)}/" target="_blank" title="${esc((t.owner||'')+' · '+t.state+' · подзадач '+t.subtasks+(t.depends&&t.depends.length?' · ждёт #'+t.depends.join(', #'):'')+(t.message?' · '+t.message:'')+(p.length?'\n'+p.join('\n'):''))}">#${parseInt(t.task,10)} ${esc(t.owner||'')}${txt?' · '+txt:''}${pk}</a>`}
+function render(){const list=(DATA.repos||[]).filter(r=>ALL||r.active.length||r.queued.length||(r.postponed_tasks||[]).length);$('#n').textContent=' · '+(DATA.at||'');
  // one row per building task; the branch, its queue and when it frees span the branch's rows
  $('#rows').innerHTML=list.length?list.map(r=>{const st=r.stat,n=Math.max(1,r.active.length),rs=n>1?` rowspan="${n}"`:'';
   const qs=r.queued.map(t=>chip(t,t.starts_in!=null?'~'+hm(t.starts_in):'')).join(' ')||'<span class="idle">—</span>';
   const head=`<td class="br"${rs}>${esc(r.repo)}<div class="m">слотов ${r.slots||1}${st?' · медиана '+hm(st.median):''}</div></td>`;
-  const tail=`<td class="qd"${rs}>${r.queued.length?'<b>'+r.queued.length+'</b> ':''}${qs}</td><td${rs}>${r.postponed||'<span class="idle">—</span>'}</td>
+  const tail=`<td class="qd"${rs}>${r.queued.length?'<b>'+r.queued.length+'</b> ':''}${qs}</td><td class="qd"${rs}>${(r.postponed_tasks||[]).length?'<b>'+r.postponed_tasks.length+'</b> '+r.postponed_tasks.map(t=>chip(t,'','pp')).join(' '):r.postponed?'<b>'+r.postponed+'</b>':'<span class="idle">—</span>'}</td>
    <td class="free tm"${rs}>${r.active.length||r.queued.length?(r.free_in!=null?'~'+hm(r.free_in):'?'):'<span class="idle">сейчас</span>'}${r.queued.length&&r.slot_free_in!=null?'<div class="m">слот — ~'+hm(r.slot_free_in)+'</div>':''}</td>`;
   const run=t=>{const p=t.expected?Math.min(100,Math.round(100*t.elapsed/t.expected)):0,over=t.expected&&t.elapsed>t.expected;
    return `<td>${chip(t)}</td><td class="pg"><span class="bar${over?' over':''}" title="прошло ${hm(t.elapsed)} из ~${hm(t.expected)}"><i style="width:${p}%"></i></span></td><td class="tm">${hm(t.elapsed)}${t.expected?' / ~'+hm(t.expected):''}${over?'<div class="m">дольше обычного</div>':''}</td>`};
@@ -3074,6 +3103,7 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/orders', 'Заказы', 'Заказы на сборку пакетов: форма и статусы')]
 
 
+PREFETCH_LOCK = threading.Lock()  # task_info_quick's background fetch list (not the board lock: gita_ls holds that)
 STATIC_DIR = Path(__file__).resolve().parent / 'board-static'
 STATIC_FILES = {'logo.png', 'icon-64.png', 'icon-32.png'}
 
