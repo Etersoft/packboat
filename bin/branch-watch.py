@@ -57,7 +57,7 @@ import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
 from altrepo_sync import rdb, versions  # noqa: E402
-from girar_tasks import build_subtasks, listing, task_info  # noqa: E402
+from girar_tasks import build_subtasks, listing, task_full, task_info  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 import cache  # noqa: E402
@@ -235,6 +235,22 @@ def spec_epoch(directory):
         match = re.search(r'^(?:Epoch|Serial):\s*(\d+)', spec.read_text(errors='replace'), re.M)
         return int(match[1]) if match else 0
     return 0
+
+
+def gitery_tag_id(name, evr):
+    """Object id of tag EVR in the personal gitery repo ('' without it; cached a few minutes)."""
+    def fetch():
+        for attempt in range(3):
+            result = subprocess.run(['git', 'ls-remote', f'{settings.gitery_host()}:/people/{settings.gitery_user()}/packages/{name}.git',
+                                     f'refs/tags/{evr}'], capture_output=True, text=True, timeout=60)
+            if not result.returncode:
+                return result.stdout.split()[0] if result.stdout.strip() else ''
+            time.sleep(2 * (attempt + 1))
+        raise cache.Unavailable(f'git ls-remote {name} failed')
+    try:
+        return cache.cached('gitery-tag', f'{name}={evr}', fetch)
+    except cache.Unavailable:
+        return None  # unknown: not a reason to call the copy stale
 
 
 def tag_exists(name, evr):
@@ -796,6 +812,12 @@ def links(gita_rows):
             continue
         names = [n for n, _, _ in _subtask_releases(row)]
         versions = rdb_versions_many(names) if names else {}
+        subtasks = (task_full(row['task']) or {}).get('subtasks') or {}
+        tag_ids = {}  # package -> tag object of its newest subtask (a re-added tag is a later subtask, without pkgname yet)
+        for sub_id, sub in sorted(subtasks.items(), key=lambda x: int(x[0])) if isinstance(subtasks, dict) else []:
+            name = sub.get('pkgname') or Path(sub.get('dir') or '').name.removesuffix('.git')
+            if name and sub.get('tag_id'):
+                tag_ids[name] = sub['tag_id']
         packages = []
         for name, evr, kind in _subtask_releases(row):
             sisyphus = versions.get(name, {}).get('sisyphus')
@@ -809,8 +831,13 @@ def links(gita_rows):
             for c in candidates[1:]:  # the newest by rpm order
                 if evr_cmp(queue, c[0], newer[0]) > 0:
                     newer = c
-            packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source,
-                             'newer': {'evr': newer[0], 'task': newer[1]} if newer else None})
+            newer = {'evr': newer[0], 'task': newer[1]} if newer else None
+            if not newer and kind == 'build' and tag_ids.get(name):  # same release, but the tag was made again
+                current = gitery_tag_id(name, evr)
+                if current and current != tag_ids[name]:
+                    newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
+                             'retagged': True}
+            packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source, 'newer': newer})
         result.append({'task': row['task'], 'branch': row['branch'], 'state': row['state'], 'packages': packages,
                        'stale': [p['name'] for p in packages if p['newer']]})
     return result
@@ -833,7 +860,8 @@ def resync(task, gita_rows, dry_run=False):
             continue
         if newer['task'] != 'sisyphus':
             deps.add(newer['task'])
-        log.append(f"{name}: {package['evr']} -> {evr} ({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
+        log.append(f"{name}: {package['evr']} -> {evr}{' (tag made again)' if newer.get('retagged') else ''} "
+                   f"({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
         if not dry_run:
             result = run(['gita', 'add', str(task), *what], log)
             if result.returncode:
