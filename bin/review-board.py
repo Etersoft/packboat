@@ -40,6 +40,7 @@ import argparse
 import pwd
 import urllib.parse
 import base64
+import functools
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -211,6 +212,88 @@ def docker_test_description(name):
     return (f'Для {name} нет своего описания теста: общий (generic) smoke по содержимому пакета.\n'
             'Своё описание: scripts/smoke-tests/NAME.sh (pkgs, deps, check) или service-tests / gui-tests.\n\n'
             + '\n'.join(line.lstrip('# ') for line in header.splitlines()[1:]))
+
+REPO_PREFETCH = {'names': set(), 'running': False}
+
+
+def repo_versions_quick(names):
+    """{name: {branch: version-release}} from the RDB cache only (scripts/cache.py 'rdb-versions', even stale);
+    missing or stale names are fetched by one background thread, so a board refresh never waits for RDB."""
+    from altrepo_sync import versions
+    result, missing = {}, set()
+    for name in names:
+        has, data, fresh, failing = cache.status('rdb-versions', name)
+        if has and data:
+            result[name] = {v.get('branch', '').lower(): f"{v['version']}-{v['release']}" for v in data.get('versions', [])}
+        if not fresh and not failing:
+            missing.add(name)
+    if missing:
+        with PREFETCH_LOCK:
+            REPO_PREFETCH['names'] |= missing
+            start = not REPO_PREFETCH['running']
+            REPO_PREFETCH['running'] = True
+        if start:
+            def fetch():
+                while True:
+                    with PREFETCH_LOCK:
+                        batch, REPO_PREFETCH['names'] = REPO_PREFETCH['names'], set()
+                        if not batch:
+                            REPO_PREFETCH['running'] = False
+                            return
+                    try:
+                        versions(sorted(batch))
+                    except Exception:  # noqa: BLE001 - the next refresh asks again
+                        pass
+            threading.Thread(target=fetch, daemon=True).start()
+    return result
+
+
+@functools.lru_cache(maxsize=4096)
+def _evr_cmp(left, right):
+    try:
+        out = subprocess.run(['rpmevrcmp', left, right], capture_output=True, text=True, timeout=10).stdout
+        return int(out.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def repo_ahead(pairs, branch):
+    """[{package, version, have, branch}] for (NAME, VERSION-RELEASE) whose BRANCH (sisyphus, p11...) already has
+    the same or a newer release: the work is late or not needed (cached RDB, epochs not compared)."""
+    branch = (branch or 'sisyphus').lower()
+    known = repo_versions_quick([name for name, _ in pairs])
+    ahead = []
+    for name, evr in pairs:
+        have = known.get(name, {}).get(branch)
+        order = _evr_cmp(have, evr) if have and evr else None
+        if order is not None and order >= 0:
+            ahead.append({'package': name, 'version': evr, 'have': have, 'branch': branch})
+    return ahead
+
+
+def card_releases(item):
+    """(NAME, NEW) of a card's "NAME OLD -> NEW [(branch)]" lines."""
+    pairs = []
+    for line in item.get('packages', []):
+        match = re.match(r'(\S+)(?: \S+)? -> (\S+)', line)
+        if match and re.match(r'\d', match[2]):
+            pairs.append((match[1], match[2]))
+    return pairs
+
+
+def checkout_release(name):
+    """VERSION-RELEASE of the local checkout's spec (plain Version:/Release: only), None otherwise."""
+    directory = settings.package_dir(name)
+    spec = directory and next(iter(directory.glob('*.spec')), None)
+    if not spec:
+        return None
+    text = spec.read_text(errors='replace')
+    version = re.search(r'^Version:\s*(\S+)', text, re.M)
+    release = re.search(r'^Release:\s*(\S+)', text, re.M)
+    if not version or not release or '%' in version[1] + release[1]:
+        return None
+    return f'{version[1]}-{release[1]}'
+
 
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
@@ -692,6 +775,7 @@ class Board:
             item['distros'] = self.distros(item)
             item['branch_copies'] = self.branch_copies(item)
             item['bugs'] = self.bugs(item)
+            item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
@@ -714,7 +798,8 @@ class Board:
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
         listed = {int(item['task']) for item in review + committed} | set(member_of)
-        pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item)} for item in self.review('pending')]
+        pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item),
+                    'ahead': repo_ahead(card_releases(item), 'sisyphus')} for item in self.review('pending')]
         decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
         for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
@@ -1896,11 +1981,17 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 queued = []
             limit = int(settings.get('AGENT_CONCURRENCY') or 4)
-            self.send(200, [a for a in agents if not a.get('done')]
-                      + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued')} | {'waiting': True,
-                         'limit': limit} for q in queued])
+            rows = ([a for a in agents if not a.get('done')]
+                    + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued')} | {'waiting': True,
+                       'limit': limit} for q in queued])
+            for row in rows:  # the checkout's release is already in Sisyphus (or older than there): late or needless
+                row['ahead'] = repo_ahead([(name, checkout_release(name)) for name in row.get('packages') or []], 'sisyphus')
+            self.send(200, rows)
         elif self.path.startswith('/api/work'):
-            self.send(200, {'work': local_work(), 'at': datetime.now().strftime('%H:%M:%S')})
+            work = local_work()
+            for item in work:  # a build of a release Sisyphus already has (or newer): late or needless
+                item['ahead'] = repo_ahead([(item['package'], checkout_release(item['package']))], 'sisyphus')
+            self.send(200, {'work': work, 'at': datetime.now().strftime('%H:%M:%S')})
         elif self.path.startswith('/api/my-bugs'):
             self.send(200, self.board.my_bugs())
         elif self.path.startswith('/api/queue'):
@@ -2196,6 +2287,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.rework.ahead{border-left-color:var(--bad)}
 .brb.sis{background:var(--line);color:var(--ink)}.top>.brb:first-child{margin-left:0}
 .topbar .brand{display:inline-flex;align-items:center;gap:8px;position:relative}.topbar .brand img{border-radius:6px;display:block}/* the full logo over the left column (300px wide): the centre stays visible */
 .topbar .logopop{display:none;position:absolute;top:calc(100% + 8px);left:-8px;z-index:60;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.25)}.topbar .logopop img{width:min(270px,70vw);height:auto;border-radius:8px}.topbar .brand .ic:hover+.logopop{display:block}
@@ -2439,6 +2531,8 @@ function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros
  const ver=e.old&&e.old!=='new'?`<span class="mute">${esc(e.old)}</span><br>→ ${esc(e.nw)}`:`${esc(e.nw)} <span class="badge">новый</span>`;
  return {name:n,bad,warn,rd:t.rdeps&&t.rdeps[n]?new Set([...(t.rdeps[n].runtime||[]),...(t.rdeps[n].build||[])]).size:0,docker:d,
   html:`<tr class="${bad.length?'pbad':warn.length?'pwarn':''}"><th scope="row">${(t.history||[]).includes(n)?`<a href="#" onclick="showHist('${esc(n)}');return false" title="история сборки пакета">${esc(n)}</a>`:esc(n)}${it&&typeof GIRAR!=='undefined'?` <a class="mute" href="${GIRAR}${t.task}/build/${it.id}/x86_64/log" target="_blank" title="лог сборки подзадачи ${it.id}">лог</a>`:''}</th><td class="v">${ver}</td>${dock}${rdc}${dist}</tr>`}}
+function aheadHtml(t){const a=t.ahead||[];if(!a.length)return '';const br=x=>x.branch==='sisyphus'?'Sisyphus':x.branch;
+ return `<div class="rework ahead"><b>В ${esc(br(a[0]))} уже такая же или новее версия:</b> ${a.map(x=>`${esc(x.package)} ${esc(x.have)} (у нас ${esc(x.version)})`).join(', ')} — работа опоздала или не нужна</div>`}
 function pkgTableHtml(t,key){const seen=new Set(),ents=[];
  (t.packages||[]).forEach(p=>{const e=pkgEntry(p);if(e.name&&e.name!=='rebuild'&&!seen.has(e.name)){seen.add(e.name);ents.push(e)}});
  [...Object.keys(t.docker||{}),...Object.keys(t.rdeps||{}),...Object.keys((t.distros||{}).packages||{})].forEach(n=>{if(!seen.has(n)){seen.add(n);ents.push({name:n,old:'',nw:''})}});
@@ -2540,7 +2634,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
@@ -2640,13 +2734,13 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div></td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:'<span class="st BUILDING">агент</span>'}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:'<span class="st BUILDING">агент</span>'}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
- const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
+ const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
   ${commentHtml(t.comment,'w:'+pkgOf(t))}
-  ${pkgTableHtml(t,'w:'+pkgOf(t))}
+  ${aheadHtml(t)}${pkgTableHtml(t,'w:'+pkgOf(t))}
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
  patch($('#work'),`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
