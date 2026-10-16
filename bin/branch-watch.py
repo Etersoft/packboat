@@ -279,6 +279,7 @@ IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10']
           'c9f2': ['alt-test:c9f2', 'alt:p9', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
 # branches without the x86_64-i586 component
 NO_I586 = {'c11f1'}
+LOCAL_MIRROR = '/var/ftp'
 # rebuilt in the branch anyway: sonames/glibc symbols, python ABI, rpmlib features
 ABI_DEP = re.compile(r'\.so[\d.]*\(|\.so[\d.]*$|^rpmlib\(|^python3-ABI|GLIBC_|^ld-linux|^/lib64/ld-linux|^debug\d*\(')
 GIRAR = 'https://git.altlinux.org/tasks'
@@ -417,7 +418,7 @@ def runtime_standin(out, header):
 
 
 class Container:
-    """docker container with the BRANCH repository from download.etersoft.ru (any ALT image will do:
+    """docker container with the BRANCH repository from the local mirror, else download.etersoft.ru (any ALT image will do:
     apt works against an empty rpm database, so c10f2 can use alt:p10)."""
 
     def __init__(self, branch):
@@ -426,11 +427,19 @@ class Container:
         image = next((i for i in IMAGES.get(branch, [f'alt:{branch}']) if i in images), None)
         if not image:
             raise RuntimeError(f'no docker image for {branch} (scripts/build-test-images.sh {branch})')
-        self.id = subprocess.run(['docker', 'run', '-d', '--rm', image, 'sleep', '1800'],
-                                 capture_output=True, text=True, check=True).stdout.strip()
         path = 'ALTLinux/Sisyphus' if branch == 'sisyphus' else f'ALTLinux/{branch}/branch'
         arches = ('x86_64', 'noarch') if branch in NO_I586 else ('x86_64', 'x86_64-i586', 'noarch')
-        sources = ''.join(f'rpm http://download.etersoft.ru/pub {path}/{arch} classic\n' for arch in arches)
+        # the local mirror /var/ftp/pub/... (p11, c11f1, ... as test-image-lib.sh uses it), else download.etersoft.ru
+        local = Path(LOCAL_MIRROR, 'pub', path, 'x86_64').is_dir()
+        volume = ['-v', f'{LOCAL_MIRROR}:{LOCAL_MIRROR}:ro'] if local else []
+        self.id = subprocess.run(['docker', 'run', '-d', '--rm', *volume, image, 'sleep', '1800'],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        if local:
+            arches = [arch for arch in arches if Path(LOCAL_MIRROR, 'pub', path, arch).is_dir()]
+        base = f'file://{LOCAL_MIRROR}' if local else 'http://download.etersoft.ru/pub'
+        where = f'pub/{path}' if local else path
+        sources = ''.join(f'rpm {base} {where}/{arch} classic\n' for arch in arches)
+        self.source = 'local mirror' if local else 'download.etersoft.ru'
         self.sh('cat > /etc/apt/sources.list', sources)
         # empty rpm database: resolve from the repository alone (like hasher), whatever the image has installed
         self.sh('mkdir -p /tmp/emptyroot && rpm --root /tmp/emptyroot --initdb')
