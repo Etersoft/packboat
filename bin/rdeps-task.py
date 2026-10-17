@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Test rebuild of reverse dependencies in girar: a copy of a task plus `rebuild` of every consumer.
 
-  rdeps-task.py create MAIN [--runtime-only|--build-only] [--dry-run] [--force] [--queue UPDATE_QUEUE]
+  rdeps-task.py create MAIN [--runtime-only|--build-only] [--sample N] [--dry-run] [--force] [--queue UPDATE_QUEUE]
       new Sisyphus task: the gear subtasks of MAIN (same repos and tags) + `rebuild NAME` for each
       package that depends on MAIN's packages (scripts/package-rdeps.py: BuildRequires and Requires;
       @norebuild ACL users skipped), started test-only with the message "test rebuild".
@@ -83,7 +83,7 @@ def consumers(names, directory, kinds):
     return sorted(found - set(names))
 
 
-def create(main, directory, kinds, dry_run, force=False):
+def create(main, directory, kinds, dry_run, force=False, sample=0):
     info = task_info(main)
     if not info:
         sys.exit(f'task {main}: not found')
@@ -100,6 +100,9 @@ def create(main, directory, kinds, dry_run, force=False):
             skipped.append(item.get('srpm') or item.get('pkgname'))
     names = [i['pkgname'] for i in info.get('items', []) if i.get('pkgname')]
     rebuilds = consumers(names, directory, kinds)
+    if sample and len(rebuilds) > sample:  # a test of a few: spread over the (sorted) list, not just its head
+        step = len(rebuilds) / sample
+        rebuilds = [rebuilds[int(i * step)] for i in range(sample)]
     print(f'#{main}: copy {", ".join([f"{n}.git={t}" for n, t in gear] + [f"{n} (src.rpm from {d})" for n, d in srpms]) or "-"}'
           + (f'; skipped (src.rpm): {", ".join(skipped)}' if skipped else '')
           + f'\nrebuild ({len(rebuilds)}): {" ".join(rebuilds[:30]) or "-"}' + (' ...' if len(rebuilds) > 30 else ''))
@@ -191,6 +194,7 @@ def main():
     kind.add_argument('--runtime-only', action='store_true')
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--force', action='store_true')
+    p.add_argument('--sample', type=int, default=0, help='rebuild only N consumers spread over the list (a test of a few)')
     p.add_argument('--queue', type=Path)
     p = sub.add_parser('status')
     p.add_argument('mains', nargs='*')
@@ -201,7 +205,7 @@ def main():
     directory = args.queue or settings.require_queue()
     if args.command == 'create':
         kinds = ['build'] if args.build_only else ['runtime'] if args.runtime_only else ['build', 'runtime']
-        return create(args.main, directory, kinds, args.dry_run, args.force)
+        return create(args.main, directory, kinds, args.dry_run, args.force, args.sample)
     if args.command == 'status':
         return status(directory, args.mains)
     return cleanup(directory)
