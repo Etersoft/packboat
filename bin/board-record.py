@@ -12,6 +12,9 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
   board-record.py order ID --status requested|working|sent|done|needs-user|rejected [--task N] [--note TEXT]
       STATE_DIR/manifests/orders.json: progress of build order ID (Заказы page, «В сборку» in the queue)
+  board-record.py plan PKG [--text TEXT]
+      STATE_DIR/manifests/build-plan.json: a note in «План на сборку» (Заказы page); nothing starts until
+      the user presses «Собрать» there (the item becomes a build order)
   board-record.py mentee-review TASK --try N --verdict V --summary TEXT
       evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
   board-record.py ftbfs-answer ID TEXT
@@ -77,6 +80,9 @@ def main():
     p.add_argument('--status', required=True, choices=('requested', 'attached', 'working', 'sent', 'done', 'needs-user', 'rejected'))
     p.add_argument('--task')
     p.add_argument('--note')
+    p = sub.add_parser('plan')
+    p.add_argument('package')
+    p.add_argument('--text', default='')
     p = sub.add_parser('mentee-review')
     p.add_argument('task', type=int)
     p.add_argument('--try', dest='try_', type=int, required=True)
@@ -144,6 +150,17 @@ def main():
                 order['task'] = args.task
             if args.note:
                 order['note'] = text(args.note)
+    elif args.command == 'plan':
+        with locked(settings.build_plan_file(), []) as plan:
+            item = {'id': max((p['id'] for p in plan), default=0) + 1, 'package': args.package,
+                    'text': text(args.text), 'status': 'planned', 'user': 'session', 'at': now()}
+            plan.append(item)
+        history = settings.history_dir() / f'{args.package}.md'
+        if history.parent.is_dir():
+            with open(history, 'a') as stream:
+                stream.write(f"- В план на сборку #{item['id']} ({item['at'][:16].replace('T', ' ')} UTC)"
+                             + (f": {' '.join(item['text'].split())}" if item['text'] else '') + '\n')
+        print(f"plan #{item['id']}: {args.package}")
     elif args.command == 'mentee-review':
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
             data.clear()

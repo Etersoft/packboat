@@ -1662,6 +1662,39 @@ class Board:
                    **({'attach': True, 'busy': blocking} if blocking else {}))
         return 200, order
 
+    # build plan: notes «build this some day»; nothing is started until «Собрать» turns an item into an order
+    PLAN = settings.build_plan_file()
+
+    def plan(self):
+        try:
+            return json.loads(self.PLAN.read_text())
+        except (OSError, ValueError):
+            return []
+
+    def plan_change(self, action, user, ident=None, name='', text='', order=None):
+        stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        with locked(self.PLAN, []) as plan:
+            if action == 'add':
+                item = {'id': max((p['id'] for p in plan), default=0) + 1, 'package': name, 'text': text,
+                        'status': 'planned', 'user': user, 'at': stamp}
+                plan.append(item)
+            else:
+                item = next((p for p in plan if p['id'] == ident), None)
+                if not item:
+                    return 404, {'error': f'нет пункта плана #{ident}'}
+                if action == 'remove':
+                    plan.remove(item)
+                else:  # ordered: «Собрать» made build order ORDER of it
+                    item.update(status='ordered', order=order, ordered_at=stamp)
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        with open(HISTORY / f"{item['package']}.md", 'a') as stream:
+            what = {'add': 'В план на сборку', 'remove': 'Убран из плана на сборку',
+                    'ordered': f'Из плана на сборку — заказ #{order}'}[action]
+            stream.write(f"- {what} #{item['id']} (пользователь{' ' + user if user else ''}, "
+                         f"{stamp[:16].replace('T', ' ')} UTC)"
+                         + (f": {' '.join(item['text'].split())}" if action == 'add' and item['text'] else '') + "\n")
+        return 200, item
+
     def mentee_card(self, task):
         return next((card for card in self.mentee_tasks()['tasks'] if card['task'] == task), None)
 
@@ -1991,6 +2024,8 @@ class Handler(BaseHTTPRequestHandler):
                                             task_state=(rows.get(int(o['task'])) or {}).get('state') if o.get('task') else None,
                                             card=bool(o.get('task')) and int(o['task']) in cards, questions=questions(o))
                                        for o in self.board.orders()]})
+        elif self.path == '/api/plan':
+            self.send(200, {'plan': self.board.plan()})
         elif re.fullmatch(r'/api/orders/\d+', self.path):  # one order: status, girar task, where the packages are
             ident = int(self.path.rsplit('/', 1)[1])
             order = next((o for o in self.board.orders() if o['id'] == ident), None)
@@ -2101,8 +2136,23 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[\w.+-]+', name):
                 return self.send(400, {'error': 'нужно название пакета (буквы, цифры, . + - _)'})
             return self.send(*self.board.add_order(name, text[:4000], self.user,
-                                                   source if source in ('form', 'queue', 'api') else 'api',
+                                                   source if source in ('form', 'queue', 'plan', 'api') else 'api',
                                                    attach=bool(body.get('attach'))))
+        if self.path == '/api/plan':  # «План на сборку»: add / remove / ordered (after «Собрать» made an order)
+            action = str(body.get('action', 'add'))
+            if action == 'add':
+                name, text = str(body.get('package', '')).strip(), str(body.get('text', '')).strip()
+                if not re.fullmatch(r'[\w.+-]+', name):
+                    return self.send(400, {'error': 'нужно название пакета (буквы, цифры, . + - _)'})
+                return self.send(*self.board.plan_change('add', self.user, name=name, text=text[:4000]))
+            try:
+                ident = int(body.get('id'))
+                order = int(body['order']) if action == 'ordered' else None
+            except (TypeError, ValueError, KeyError):
+                return self.send(400, {'error': 'нужен номер пункта (и заказа)'})
+            if action not in ('remove', 'ordered'):
+                return self.send(400, {'error': 'действие: add, remove или ordered'})
+            return self.send(*self.board.plan_change(action, self.user, ident=ident, order=order))
         if self.path == '/api/watch-mismatch':  # queue «Ложная версия»: the watcher candidate is not our package's
             name, version = str(body.get('package', '')), str(body.get('version', '')).strip()
             url, reason = str(body.get('url', '') or '').strip(), str(body.get('reason', '')).strip()
@@ -2760,7 +2810,7 @@ async function submitOrder(n,text,source){const post=attach=>fetch('/api/orders'
  let r=await post(false),j=await r.json();
  if(r.status===409&&j.busy){const a=await ask('',false,'',false,{html:`<b>${esc(n)} уже в работе:</b><ul>${j.busy.map(b=>'<li>'+esc(b)+'</li>').join('')}</ul>Добавить заказ к этой работе? Агент учтёт комментарий в текущей сборке (задача на проверке — переделка в тот же релиз).`,buttons:[['cancel','Отмена',''],['attach','Добавить к текущей работе','primary']]});
   if(!a)return false;r=await post(true);j=await r.json()}
- toast(r.ok?(j.status==='attached'?'Дополнение #'+j.id+' к работе над '+n+' передано агенту':'Заказ #'+j.id+' на '+n+' передан агенту'):'Ошибка: '+(j.error||r.status));return r.ok}
+ toast(r.ok?(j.status==='attached'?'Дополнение #'+j.id+' к работе над '+n+' передано агенту':'Заказ #'+j.id+' на '+n+' передан агенту'):'Ошибка: '+(j.error||r.status));return r.ok&&j}
 async function orderPkg(n,btn){const text=await askPrompt('Заказ на сборку '+n+'\nКомментарий агенту (необязательно; Отмена — не заказывать):','');if(text===null)return;
  btn.disabled=true;if(!await submitOrder(n,text,'queue'))btn.disabled=false}
 async function refreshManifest(btn){if(!await askConfirm('Обновить манифест очереди сейчас (watch из RDB, версии, задачи)? Это займёт несколько минут.'))return;btn.disabled=true;
@@ -3106,7 +3156,7 @@ ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .ord td{vertical-align:top;font-size:14px}.oq{margin:8px 0 0;padding:8px 10px;border:1px solid var(--warn,#c80);border-radius:8px;background:var(--card)}.oq .txt{margin:4px 0;font-size:13px}.oq textarea{width:100%;min-height:48px;margin:6px 0 4px}.oqo{display:flex;flex-wrap:wrap;gap:6px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
 .orderform input,.orderform textarea{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-.orderform textarea{min-height:70px}.orderform .actions{display:flex;gap:10px;align-items:center}
+.orderform textarea{min-height:70px}.plan{margin:0 0 22px}.plan h2,main>h2{font-size:18px;margin:10px 0 6px}.orderform .actions{display:flex;gap:10px;align-items:center}
 .st-requested,.st-attached{color:var(--warn)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
 </style></head><body><main>
@@ -3116,7 +3166,9 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 <input id="opkg" required pattern="[A-Za-z0-9_.+\-]+" placeholder="например, python3-module-sly или authentik" autocomplete="off">
 <label for="otext"><b>Комментарий</b> <span class="mute">— что сделать: версия, ссылка на апстрим, баг, особенности</span></label>
 <textarea id="otext" placeholder="Например: «собрать новый пакет из https://github.com/…», «обновить до 2.0, нужен для …» (Ctrl+Enter — отправить)"></textarea>
-<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}; состояние и где взять пакеты до коммита — GET /api/orders/ID (docs/orders-api.md).</span><span class="spacer"></span><button class="primary" id="osend">Заказать</button></div></form>
+<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}; состояние и где взять пакеты до коммита — GET /api/orders/ID (docs/orders-api.md).</span><span class="spacer"></span><button id="oplan" type="button" onclick="planAdd()" title="Записать в «План на сборку»: только заметка, агент не начинает, пока не нажата «Собрать»">В план</button><button class="primary" id="osend">Заказать</button></div></form>
+<section class="plan"><h2>План на сборку<span id="pn"></span></h2><div class="mute">Заметки: что собрать потом. Работа не начинается, пока не нажата «Собрать» (тогда пункт становится заказом).</div><table class="ord"><tbody id="prows"></tbody></table></section>
+<h2>Заказы</h2>
 <table class="ord"><thead><tr><th>#</th><th>Пакет</th><th>Комментарий</th><th>Состояние</th><th>Кто, когда</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
@@ -3125,7 +3177,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 """ + js_blocks(PAGE, ('// a build order', 'async function submitOrder')) + r"""
 const OST={requested:'принят',attached:'добавлен к текущей работе',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён'};let DATA={orders:[]};
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
- $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
+ $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
   <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
@@ -3145,7 +3197,18 @@ async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.t
  try{if(await submitOrder(package_,text,'form')){$('#opkg').value='';$('#otext').value='';load()}}
  catch(x){toast('Ошибка сети: '+x)}finally{b.disabled=false;b.textContent='Заказать'}}
 $('#otext').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#of').requestSubmit()}});
-async function load(){const r=await fetch('/api/orders');DATA=await r.json();render()}
+let PLAN=[];
+function renderPlan(){const open=PLAN.filter(p=>p.status==='planned'),done=PLAN.filter(p=>p.status!=='planned').slice(-5).reverse();$('#pn').textContent=' · '+open.length;
+ $('#prows').innerHTML=open.concat(done).map(p=>`<tr${p.status!=='planned'?' class="mute"':''}><td>${p.id}</td><td><b>${esc(p.package)}</b></td><td class="txt">${esc(p.text||'')||'<span class="mute">—</span>'}</td>
+  <td>${p.status==='planned'?`<button class="sm fix" data-id="${p.id}" onclick="planBuild(+this.dataset.id,this)" title="Сделать заказ на сборку из этого пункта: агент начинает работу">Собрать</button> <button class="sm" data-id="${p.id}" onclick="planRemove(+this.dataset.id,this)">Убрать</button>`:`заказ #${esc(p.order)}`}</td>
+  <td class="m">${esc(p.user||'')}<br>${esc((p.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">План пуст: впишите пакет и комментарий в форму и нажмите «В план».</td></tr>'}
+async function planPost(body){const r=await fetch('/api/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)toast('Ошибка: '+(j.error||r.status));return r.ok&&j}
+async function planAdd(){const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!$('#opkg').reportValidity())return;
+ if(await planPost({action:'add',package:package_,text})){$('#opkg').value='';$('#otext').value='';toast(package_+' записан в план');load()}}
+async function planBuild(id,btn){const p=PLAN.find(x=>x.id===id);if(!p)return;btn.disabled=true;
+ const o=await submitOrder(p.package,p.text||'','plan');if(!o){btn.disabled=false;return}await planPost({action:'ordered',id,order:o.id});load()}
+async function planRemove(id,btn){const p=PLAN.find(x=>x.id===id);if(!p||!await askConfirm('Убрать '+p.package+' из плана?'))return;btn.disabled=true;if(await planPost({action:'remove',id}))load();else btn.disabled=false}
+async function load(){const [r,q]=await Promise.all([fetch('/api/orders'),fetch('/api/plan')]);DATA=await r.json();PLAN=(await q.json()).plan||[];render();renderPlan()}
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
 load();setInterval(load,30000);
@@ -3279,7 +3342,7 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
-            ('/orders', 'Заказы', 'Заказы на сборку пакетов: форма и статусы')]
+            ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы')]
 
 
 PREFETCH_LOCK = threading.Lock()  # task_info_quick's background fetch list (not the board lock: gita_ls holds that)
