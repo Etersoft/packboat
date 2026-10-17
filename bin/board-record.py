@@ -77,7 +77,7 @@ def main():
     p.add_argument('--note')
     p = sub.add_parser('order')
     p.add_argument('id', type=int)
-    p.add_argument('--status', required=True, choices=('requested', 'attached', 'working', 'sent', 'done', 'needs-user', 'rejected'))
+    p.add_argument('--status', required=True, choices=('requested', 'attached', 'working', 'sent', 'done', 'needs-user', 'rejected', 'planned'))
     p.add_argument('--task')
     p.add_argument('--note')
     p = sub.add_parser('plan')
