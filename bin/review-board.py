@@ -673,6 +673,11 @@ class Board:
         except (OSError, ValueError):
             return {}
 
+    def test_rebuilds(self):
+        """{test rebuild task: the main task it tests} (rdeps-task.py records): never to be committed."""
+        return {int(rec['task']): int(main) for main, rec in self.rdeps_tasks().items()
+                if isinstance(rec, dict) and str(rec.get('task') or '').isdigit()}
+
     def rdeps_task_start(self, task, force, user):
         """«Пересобрать зависимых»: a copy of TASK + rebuild of the consumers, test-only («test rebuild»)."""
         old = self.rdeps_tasks().get(str(task))
@@ -788,8 +793,15 @@ class Board:
                 wanted = test_only and row['state'] in ('TESTED', 'FAILED', 'AWAITING', 'BUILDING', 'PENDING')
             else:
                 wanted = row['state'] == 'FAILED' or (test_only and row['state'] == 'TESTED')
+            test_of = self.test_rebuilds().get(row['task'])
             if row['task'] >= first and row['task'] not in carded and wanted:
                 names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks'])
+                if test_of:  # «Пересобрать зависимых»: shown apart, never committed
+                    review.append({'task': row['task'], 'test_rebuild': test_of, 'packages': re.findall(r'\S+=\S+', row['subtasks']),
+                                   'level': '', 'comment': f'Тестовая пересборка зависимых для #{test_of} (rdeps-task.py): '
+                                   'только проверка, не для коммита; удаляется сама после коммита основной задачи.',
+                                   'history': [], 'live': row, 'subtask_ids': self.subtask_ids(row['task'])})
+                    continue
                 review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
                                'comment': ('Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.'
                                            if row['branch'] == 'sisyphus' else
@@ -798,11 +810,13 @@ class Board:
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
         review.sort(key=lambda item: int(item['task']), reverse=True)  # newest tasks first
+        committed.sort(key=lambda item: int(item['task']), reverse=True)
         listed = {int(item['task']) for item in review + committed} | set(member_of)
         pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item),
                     'ahead': repo_ahead(card_releases(item), 'sisyphus')} for item in self.review('pending')]
         pending.reverse()  # newest first (cards are appended as work goes)
-        decisions = [dict(d) for d in self.review('decisions') if not d.get('answer')]
+        decisions = sorted((dict(d) for d in self.review('decisions') if not d.get('answer')),
+                           key=lambda d: d.get('at') or '', reverse=True)  # newest questions first
         for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
             if not card:
@@ -869,6 +883,8 @@ class Board:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
 
     def commit(self, task, user=None, message=''):
+        if task in self.test_rebuilds():
+            return 400, {'error': f'#{task} — тестовая пересборка зависимых для #{self.test_rebuilds()[task]}: не для коммита'}
         listed = {int(item['task']) for item in self.review()}
         if task not in listed:
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
@@ -1088,6 +1104,8 @@ class Board:
 
     def action(self, task, action, message, user=None):
         """run / commit / rm / cancel for any own task from gita ls (the second list)."""
+        if action == 'commit' and task in self.test_rebuilds():
+            return 400, {'error': f'#{task} — тестовая пересборка зависимых для #{self.test_rebuilds()[task]}: не для коммита'}
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
         if not live:
@@ -2294,6 +2312,7 @@ dialog#hist{width:min(1000px,96vw)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
 .rework.ahead{border-left-color:var(--bad)}
+.card.testrb{border:1px dashed var(--accent);background:var(--bg)}.badge.trb{background:var(--accent);color:#fff;margin-right:6px}.badge.trb a{color:#fff}
 .brb.sis{background:var(--line);color:var(--ink)}.top>.brb:first-child{margin-left:0}
 .topbar .brand{display:inline-flex;align-items:center;gap:8px;position:relative}.topbar .brand img{border-radius:6px;display:block}/* the full logo over the left column (300px wide): the centre stays visible */
 .topbar .logopop{display:none;position:absolute;top:calc(100% + 8px);left:-8px;z-index:60;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.25)}.topbar .logopop img{width:min(270px,70vw);height:auto;border-radius:8px}.topbar .brand .ic:hover+.logopop{display:block}
@@ -2636,8 +2655,8 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="card${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
-  <div class="top"><input type="checkbox" class="sel" data-task="${t.task}" ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;return `<div class="card${tr?' testrb':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
+  <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка для <a href="#card-${tr}">#${tr}</a></span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchCopiesHtml(t)}
@@ -2645,8 +2664,8 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';return `<div class="
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
-  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>
-  <button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button></div></div>`}
+  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
+  ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
