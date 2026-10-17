@@ -712,6 +712,9 @@ class Board:
                                capture_output=True, timeout=300)
             except subprocess.TimeoutExpired:
                 print('maintainer mail: poll timed out', flush=True)
+            # agents «в работе» with no sign of life: mark them and send agent-stale to the session
+            subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
+                            '--queue', str(self.directory)], capture_output=True, timeout=120)
             stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
             if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
                 subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
@@ -2869,7 +2872,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:'<span class="st BUILDING">агент</span>'}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:'<span class="st BUILDING">агент</span>')}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">

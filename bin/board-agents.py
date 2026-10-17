@@ -16,6 +16,11 @@ Usage:
                                              the session launches each (Agent tool) with the printed
                                              model/type/prompt - nothing to decide, nothing to wait for
   board-agents.py queue                      the jobs still waiting
+  board-agents.py stale [--report] [--json]  running agents with no sign of life for AGENT_STALE_MINUTES
+                                             (default 90): history/PKG.md, the package checkout's git,
+                                             its docker test, `note`; --report marks them and writes an
+                                             agent-stale event once (the board runs it every 10 min) —
+                                             the session checks the agent and restarts a dead one
   (every command takes [--queue UPDATE_QUEUE])
 
 start refuses (exit code 4) when AGENT_CONCURRENCY agents already run, unless --kind review|research
@@ -27,6 +32,7 @@ both written under jsonstore locks.
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +55,64 @@ def limit():
 
 def running(agents):
     return [a for a in agents if not a.get('done') and a.get('kind') not in FREE_KINDS]
+
+
+def stale_minutes():
+    return int(settings.get('AGENT_STALE_MINUTES') or 90)
+
+
+def mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def agent_packages(agent):
+    """The agent's packages; for old records without them — the words of the description that have a history."""
+    if agent.get('packages'):
+        return agent['packages']
+    history = settings.history_dir()
+    return [w for w in re.findall(r'[\w.+-]+', agent.get('description', '')) if (history / f'{w}.md').exists()]
+
+
+def last_activity(agent, directory):
+    """Unix time of the latest sign of life: start, note, history, the checkout's git, the docker test."""
+    times = [datetime.fromisoformat(agent[k]).timestamp() for k in ('started', 'noted') if agent.get(k)]
+    for name in agent_packages(agent):
+        times.append(mtime(settings.history_dir() / f'{name}.md'))
+        checkout = settings.package_dir(name)
+        if checkout:
+            git = checkout / '.git'
+            times += [mtime(checkout), mtime(git / 'index'), mtime(git / 'logs/HEAD'), mtime(git / 'refs/tags')]
+        tests = directory / 'evidence/docker-tests'
+        times += [mtime(tests / f'{name}.json'), mtime(tests / f'{name}.log')]
+    return max(times)
+
+
+def stale(directory, report=False):
+    """Running agents silent for longer than AGENT_STALE_MINUTES; report: mark them, one event each."""
+    found, events = [], []
+    limit_s, clock = stale_minutes() * 60, datetime.now(timezone.utc).timestamp()
+    with locked(directory / 'agents.json', []) as agents:
+        for agent in agents:
+            if agent.get('done'):
+                continue
+            last = last_activity(agent, directory)
+            if clock - last < limit_s:
+                agent.pop('stale', None)
+                continue
+            since = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec='seconds')
+            row = {'id': agent['id'], 'description': agent.get('description', ''), 'packages': agent_packages(agent),
+                   'last_activity': since, 'minutes': int((clock - last) // 60)}
+            found.append(row)
+            if report and (agent.get('stale') or {}).get('since') != since:
+                agent['stale'] = {'since': since, 'reported': now()}
+                events.append(row)
+    for row in events:
+        with open(directory / 'review-events.jsonl', 'a') as stream:
+            stream.write(json.dumps({'at': now(), 'kind': 'agent-stale', 'task': None, **row}, ensure_ascii=False) + '\n')
+    return found
 
 
 def prune(agents):
@@ -119,6 +183,9 @@ def main():
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
     sub.add_parser('queue')
+    check = sub.add_parser('stale')
+    check.add_argument('--report', action='store_true')
+    check.add_argument('--json', action='store_true')
     # the old form "COMMAND ... UPDATE_QUEUE" (trailing directory) still works
     if len(sys.argv) > 2 and Path(sys.argv[-1]).is_dir() and '--queue' not in sys.argv:
         sys.argv[1:1] = ['--queue', sys.argv.pop()]
@@ -135,6 +202,13 @@ def main():
         return 0
     if args.command == 'next':
         show(take(directory), args.json)
+        return 0
+    if args.command == 'stale':
+        rows = stale(directory, args.report)
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        for row in [] if args.json else rows:
+            print(f"{row['id']}: no sign of life for {row['minutes']} min (since {row['last_activity']}): {row['description']}")
         return 0
     if args.command == 'queue':
         try:
@@ -168,7 +242,7 @@ def main():
             if not agent:
                 sys.exit(f'no agent {args.id}')
             if args.command == 'note':
-                agent['note'] = args.text
+                agent['note'], agent['noted'] = args.text, now()
             else:
                 agent['done'] = now()
         agents[:] = prune(agents)
