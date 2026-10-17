@@ -1,11 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Packboat favicon: the logo's boat reduced to what reads at 16-32 px -->
+  <!-- Packboat favicon: the logo's sailing boat reduced to what reads at 16-32 px -->
   <circle cx="32" cy="32" r="31" fill="#FCD977"/>
-  <path d="M41 9 H49 L48 30 H42 Z" fill="#D9443A" stroke="#23293A" stroke-width="2.5" stroke-linejoin="round"/>
-  <rect x="11" y="22" width="14" height="12" rx="1.5" fill="#F4B63F" stroke="#23293A" stroke-width="2.5"/>
-  <rect x="26" y="22" width="14" height="12" rx="1.5" fill="#F4B63F" stroke="#23293A" stroke-width="2.5"/>
-  <rect x="18.5" y="11" width="14" height="12" rx="1.5" fill="#F4B63F" stroke="#23293A" stroke-width="2.5"/>
-  <path d="M4 34 H60 L54 47 Q 53 49 50 49 H14 Q 11 49 10 47 Z" fill="#23293A"/>
-  <path d="M6 38.5 H58" stroke="#F4B63F" stroke-width="2.5"/>
-  <path d="M6 55 Q 13 51 20 55 T 34 55 T 48 55 T 60 54" fill="none" stroke="#2F6FA6" stroke-width="3.5" stroke-linecap="round"/>
+  <g stroke="#23293A" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M31 6 V 40" stroke-width="3"/>
+    <path d="M17 11 H 45 Q 48 23 44 35 H 18 Q 21 23 17 11 Z" fill="#FFF7E6" stroke-width="2.5"/>
+    <path d="M31 16 L 37.5 19.2 L 31 22.4 L 24.5 19.2 Z" fill="#F4B63F" stroke-width="2"/>
+    <path d="M24.5 19.2 V 26 L 31 29.2 V 22.4 Z M37.5 19.2 V 26 L 31 29.2 V 22.4 Z" fill="#E09A2A" stroke-width="2"/>
+    <path d="M5 39 Q 32 43 59 37 Q 56 49 50 50 H 14 Q 8 49 5 39 Z" fill="#23293A" stroke-width="2"/>
+  </g>
+  <path d="M6 56 Q 13 52 20 56 T 34 56 T 48 56 T 60 55" fill="none" stroke="#2F6FA6" stroke-width="3.5" stroke-linecap="round"/>
 </svg>

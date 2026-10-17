@@ -855,7 +855,7 @@ class Board:
         record = watch_mismatches.add(name, version, reason, url=url, user=user or '')
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Ложная версия watch {version} ({url or 'любой URL'}) отмечена{' ' + user if user else ''} "
-                         f"на пульте ({record['at']}): {' '.join(reason.split())} — scripts/watch-mismatch.py\n")
+                         f"в Packboat ({record['at']}): {' '.join(reason.split())} — scripts/watch-mismatch.py\n")
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return record
@@ -2567,7 +2567,7 @@ let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card
 let BUILD0=null;
 function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
  const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog[open]');
- if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>пульт обновлён — перезагрузите страницу</b>';return}
+ if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
@@ -2801,7 +2801,7 @@ let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.status)return {requested:'ответ отправляется',posted:'ответ в баге'}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
- return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи на пульте (нет карточки — задача в girar)">#${t}</a>`}
+ return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку» (нет карточки — задача в girar)">#${t}</a>`}
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
 function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
@@ -3142,7 +3142,7 @@ dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
 <header><h1>Мои PR в апстрим<span id="n"></span></h1><a id="unsent" href="/archive#upstream" hidden title="Исправления для апстрима из карточек задач, по которым PR ещё нет"></a><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
-<p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки пульта и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
+<p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки задач и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
 <div class="chips" id="chips"></div>
 <table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
@@ -3393,7 +3393,7 @@ def topbar(active, refresh_title):
     tabs = ''.join(f'<a class="tab{" on" if path == active else ""}" href="{path}" title="{hint}"'
                    f'{" aria-current=\"page\"" if path == active else ""}>{label}</a>'
                    for path, label, hint in NAV_TABS)
-    return (f'<nav class="topbar" aria-label="Разделы Packboat"><a class="brand" href="/" title="Packboat — пульт сборщика ALT Linux"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat — пульт сборщика ALT Linux" width="420" height="420" loading="lazy"></span>Packboat</a>'
+    return (f'<nav class="topbar" aria-label="Разделы Packboat"><a class="brand" href="/" title="Packboat"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat" width="420" height="420" loading="lazy"></span>Packboat</a>'
             f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
             '<a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
@@ -3416,7 +3416,7 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано, старейшее '+ago(w.oldest));
  el.innerHTML=parts.join(' · ');el.hidden=false;
  el.className='watch'+(!w.watching||old>10?' alarm':w.pending?' warn':'');
- el.title=(w.watching?'Основная сессия ждёт события пульта (сигнал '+ago(w.heartbeat)+' назад)':'Основная сессия сейчас не ждёт события пульта: новые заказы и переделки лежат, пока она не вернётся')
+ el.title=(w.watching?'Основная сессия ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Основная сессия сейчас не ждёт события Packboat: новые заказы и переделки лежат, пока она не вернётся')
   +(w.pending?'\nНе разобраны: '+w.kinds.join(', '):'')+(w.status?'\nЗанята: '+w.status:'')}
 loadWatch();setInterval(loadWatch,30000);
 </script>'''

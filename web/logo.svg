@@ -1,56 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 630" width="630" height="630">
-  <!-- Packboat: a packet boat carrying packages; served as is (topbar logo); no PNG copy -->
+  <!-- Packboat: a sailing packet boat, the package sign on its sail; served as is (topbar logo) -->
   <defs>
     <clipPath id="sun"><circle cx="315" cy="285" r="262"/></clipPath>
-    <g id="box">
-      <rect x="0" y="0" width="62" height="50" rx="4" fill="#F4B63F" stroke="#23293A" stroke-width="5"/>
-      <rect x="25" y="0" width="12" height="50" fill="#C98A1E"/>
-      <path d="M0 14 H62" stroke="#23293A" stroke-width="4"/>
-    </g>
   </defs>
   <rect width="630" height="630" fill="#FFFFFF"/>
   <circle cx="315" cy="285" r="262" fill="#FCD977"/>
   <g clip-path="url(#sun)">
-    <!-- sea -->
-    <path d="M0 400 Q 40 384 80 400 T 160 400 T 240 400 T 320 400 T 400 400 T 480 400 T 560 400 T 640 400 V 630 H 0 Z" fill="#4A90C8"/>
-    <path d="M0 432 Q 40 416 80 432 T 160 432 T 240 432 T 320 432 T 400 432 T 480 432 T 560 432 T 640 432 V 630 H 0 Z" fill="#2F6FA6"/>
+    <path d="M0 396 Q 40 380 80 396 T 160 396 T 240 396 T 320 396 T 400 396 T 480 396 T 560 396 T 640 396 V 630 H 0 Z" fill="#4A90C8"/>
+    <path d="M0 430 Q 40 414 80 430 T 160 430 T 240 430 T 320 430 T 400 430 T 480 430 T 560 430 T 640 430 V 630 H 0 Z" fill="#2F6FA6"/>
   </g>
-  <!-- smoke -->
-  <g fill="#FFFFFF" stroke="#23293A" stroke-width="5">
-    <circle cx="414" cy="108" r="20"/>
-    <circle cx="446" cy="82" r="26"/>
-    <circle cx="490" cy="66" r="18"/>
+  <g stroke="#23293A" stroke-linejoin="round" stroke-linecap="round">
+    <!-- bowsprit and jib -->
+    <path d="M532 302 L 602 272" stroke-width="8"/>
+    <path d="M310 98 L 592 276 L 412 300 Z" fill="#FFF7E6" stroke-width="6"/>
+    <!-- mast, yards, pennant -->
+    <path d="M304 80 V 322" stroke-width="9"/>
+    <path d="M304 82 L 366 96 L 304 112 Z" fill="#D9443A" stroke-width="5"/>
+    <!-- square sail with the package sign -->
+    <path d="M196 124 H 412 Q 436 214 406 296 H 202 Q 222 212 196 124 Z" fill="#FFF7E6" stroke-width="6"/>
+    <path d="M186 122 H 422 M194 298 H 414" stroke-width="7"/>
+    <path d="M304 168 L 350 191 L 304 214 L 258 191 Z" fill="#F4B63F" stroke-width="6"/>
+    <path d="M258 191 V 240 L 304 263 V 214 Z" fill="#E09A2A" stroke-width="6"/>
+    <path d="M350 191 V 240 L 304 263 V 214 Z" fill="#F4B63F" stroke-width="6"/>
+    <!-- hull -->
+    <path d="M100 312 Q 320 338 548 296 Q 522 402 470 412 H 172 Q 122 408 100 312 Z" fill="#23293A" stroke-width="6"/>
+    <path d="M112 334 Q 320 358 536 318" fill="none" stroke="#F4B63F" stroke-width="9"/>
+    <g fill="#FFF7E6" stroke-width="4">
+      <circle cx="210" cy="372" r="10"/>
+      <circle cx="270" cy="376" r="10"/>
+      <circle cx="330" cy="376" r="10"/>
+      <circle cx="390" cy="372" r="10"/>
+    </g>
   </g>
-  <!-- funnel -->
-  <path d="M378 132 H426 L420 258 H384 Z" fill="#D9443A" stroke="#23293A" stroke-width="6" stroke-linejoin="round"/>
-  <rect x="374" y="124" width="56" height="20" rx="4" fill="#23293A"/>
-  <path d="M381 196 H423" stroke="#FFFFFF" stroke-width="8"/>
-  <!-- mast and flag -->
-  <path d="M190 120 V 300" stroke="#23293A" stroke-width="8" stroke-linecap="round"/>
-  <path d="M194 124 L262 146 L194 168 Z" fill="#D9443A" stroke="#23293A" stroke-width="5" stroke-linejoin="round"/>
-  <!-- cabin -->
-  <rect x="330" y="250" width="150" height="68" rx="8" fill="#FFF7E6" stroke="#23293A" stroke-width="6"/>
-  <g fill="#4A90C8" stroke="#23293A" stroke-width="4">
-    <circle cx="364" cy="284" r="13"/>
-    <circle cx="405" cy="284" r="13"/>
-    <circle cx="446" cy="284" r="13"/>
-  </g>
-  <!-- packages on deck -->
-  <use href="#box" x="122" y="266"/>
-  <use href="#box" x="190" y="266"/>
-  <use href="#box" x="258" y="266"/>
-  <use href="#box" x="156" y="214"/>
-  <use href="#box" x="224" y="214"/>
-  <use href="#box" x="190" y="162"/>
-  <!-- hull -->
-  <path d="M96 316 H534 L498 400 Q 492 414 476 414 H150 Q 134 414 128 400 Z" fill="#23293A" stroke="#23293A" stroke-width="6" stroke-linejoin="round"/>
-  <path d="M106 340 H524" stroke="#F4B63F" stroke-width="9"/>
-  <!-- bow wave -->
+  <!-- bow and stern waves -->
   <path d="M500 410 Q 530 396 560 410" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
-  <path d="M96 418 Q 120 404 146 418" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+  <path d="M92 416 Q 118 402 144 416" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
   <!-- name plate -->
-  <rect x="40" y="440" width="550" height="150" rx="34" fill="#23293A"/>
-  <text x="315" y="530" text-anchor="middle" font-family="Noto Sans, Arial, Helvetica, sans-serif" font-weight="900" font-size="92" fill="#FFF7E6" letter-spacing="1">Packboat</text>
-  <path d="M150 548 Q 315 538 480 548" fill="none" stroke="#F4B63F" stroke-width="6" stroke-linecap="round"/>
-  <text x="315" y="576" text-anchor="middle" font-family="Noto Sans, Arial, Helvetica, sans-serif" font-weight="600" font-size="21" fill="#FFF7E6" letter-spacing="3">ПУЛЬТ СБОРЩИКА · ALT LINUX</text>
+  <rect x="60" y="448" width="510" height="130" rx="34" fill="#23293A"/>
+  <text x="315" y="546" text-anchor="middle" font-family="Noto Sans, Arial, Helvetica, sans-serif" font-weight="900" font-size="100" fill="#FFF7E6" letter-spacing="1">Packboat</text>
 </svg>
