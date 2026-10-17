@@ -1337,22 +1337,40 @@ class Board:
         except (OSError, ValueError):
             return {}
 
+    # FTBFS excerpt: the first specific errors, not the last generic «make: *** Error 1» / «Bad exit status»
+    LOG_SPECIFIC = re.compile(r'(?i)\berror\b\s*[:\]]|fatal error|undefined reference|no such file|not found|\bFAILED\b|'
+                              r'^\s*\w*(Error|Exception):|unpackaged|installed \(but|unmet|conflicts|but it is not|cannot|'
+                              r'\bfail(ed|ure)?\b|time limit|timed out|\bkilled\b|out of memory|bad checksum')
+    LOG_GENERIC = re.compile(r'(?i)^\s*(g?make(\[\d+\])?: \*\*\*|ninja: build stopped|error: bad exit status|bad exit status)|'
+                             r'^\s*(=+|!+) |^warning:|^-- |license not found|rpmi: |prerequisite .* not found|'
+                             r'elapsed|pagefaults|maxresident|^\s*$')
+
     @staticmethod
     def log_reason(path):
-        """The interesting tail of a beehive error log: error lines before 'hsh-rebuild ... failed'."""
+        """The informative part of a beehive error log: the first specific error lines (compiler/linker
+        «error:», failed tests, missing files, unpackaged) before 'hsh-rebuild ... failed', then the
+        failed stage (%build/%check/%install)."""
         try:
             with open(path, 'rb') as stream:
                 stream.seek(0, 2)
-                stream.seek(max(0, stream.tell() - 65536))
+                stream.seek(max(0, stream.tell() - 262144))
                 lines = stream.read().decode(errors='replace').splitlines()
         except OSError:
             return ''
         end = next((i for i in range(len(lines) - 1, -1, -1) if 'hsh-rebuild' in lines[i] and 'failed' in lines[i]), len(lines))
-        noise = re.compile(r'elapsed|pagefaults|maxresident|^\s*$')
-        picked = [line for line in lines[max(0, end - 400):end] if not noise.search(line)
-                  and re.search(r'(?i)\berror\b|fail|undefined reference|not found|no such file|unpackaged|'
-                                r'installed \(but|bad exit status|cannot|unmet|conflicts|but it is not', line)]
-        return '\n'.join(picked[-15:] or [line for line in lines[max(0, end - 20):end] if not noise.search(line)][-15:])[-3000:]
+        window = lines[max(0, end - 3000):end]
+        picked, seen = [], set()
+        for line in window:
+            if Board.LOG_SPECIFIC.search(line) and not Board.LOG_GENERIC.search(line):
+                short = line[:300] + ('…' if len(line) > 300 else '')
+                if short not in seen:
+                    seen.add(short)
+                    picked.append(short)
+        stage = next((line.strip() for line in reversed(window) if 'Bad exit status' in line), '')
+        if not picked:
+            picked = [line[:300] for line in window if not Board.LOG_GENERIC.search(line)][-15:]
+        picked = picked[:12]
+        return '\n'.join(picked + ([stage] if stage and not any(stage in line for line in picked) else []))[:3000]
 
     def cached_get(self, url, path, namespace='beehive', force=False):
         """URL into PATH through scripts/cache.py (NAMESPACE TTL, failure backoff); the path or None."""
