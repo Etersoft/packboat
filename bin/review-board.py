@@ -705,6 +705,11 @@ class Board:
                 self.branch_links = {r['task']: r for r in BRANCH.links(self.gita_ls()[0])}
             except Exception as error:
                 print(f'branch links: {error}', flush=True)
+            try:  # replies to our "[alt-pkg]" letters to maintainers -> history and «Требуется решение»
+                subprocess.run([sys.executable, str(ROOT / 'scripts/maintainer-mail.py'), 'poll'],
+                               capture_output=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                print('maintainer mail: poll timed out', flush=True)
             stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
             if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
                 subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
