@@ -112,6 +112,22 @@ class Settings:
         value = self.get(key)
         return value.lower() in TRUE if value else default
 
+    BOARD_AUTH = ('none', 'kerberos')
+
+    def board_auth(self):
+        """Sign-in mode of the web page: REVIEW_BOARD_AUTH none | kerberos; the older REVIEW_BOARD_KERBEROS: yes
+        still means kerberos when REVIEW_BOARD_AUTH is unset."""
+        value = (self.get('REVIEW_BOARD_AUTH') or '').strip().lower()
+        if value:
+            if value not in self.BOARD_AUTH:
+                raise ValueError(f'REVIEW_BOARD_AUTH: {value}: expected one of {", ".join(self.BOARD_AUTH)}')
+            return value
+        return 'kerberos' if self.flag('REVIEW_BOARD_KERBEROS') else 'none'
+
+    def board_hosts(self):
+        """Addresses the web page listens on (REVIEW_BOARD_HOSTS, default localhost)."""
+        return self.get_list('REVIEW_BOARD_HOSTS') or ['localhost']
+
     def path(self, key, default=None, base=None):
         """A path key (None if unset and no default); relative paths are taken from base (the repo)."""
         value = self.get(key) or (self.expand(default) if default else '')
@@ -222,6 +238,7 @@ SETTINGS = Settings.load()
 
 # module-level shortcuts: `from settings import SETTINGS` or `import settings; settings.nick()`
 get, get_list, get_map, flag, path = SETTINGS.get, SETTINGS.get_list, SETTINGS.get_map, SETTINGS.flag, SETTINGS.path
+board_auth, board_hosts = SETTINGS.board_auth, SETTINGS.board_hosts
 maintainer, nick, gitery_user, girar_host = SETTINGS.maintainer, SETTINGS.nick, SETTINGS.gitery_user, SETTINGS.girar_host
 gitery_host, github_user, update_also_for = SETTINGS.gitery_host, SETTINGS.github_user, SETTINGS.update_also_for
 state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS.queues_dir, SETTINGS.history_dir,

@@ -32,7 +32,9 @@ Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/d
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
 Second list: own girar tasks (taskoteka via girar_tasks.py, as `gita ls`) not on the review list,
 with run / commit / remove buttons.
-Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_KERBEROS: yes (config.local.md):
+Sign-in: REVIEW_BOARD_AUTH none (default: no sign-in, so it listens on localhost only and refuses other
+addresses) or kerberos (the older REVIEW_BOARD_KERBEROS: yes means the same).
+Kerberos (SPNEGO, `Authorization: Negotiate`) when REVIEW_BOARD_AUTH: kerberos (config.local.md):
 sign-ins accepted through gssproxy (no keytab of its own), allowed users REVIEW_BOARD_PRINCIPALS
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
@@ -3439,11 +3441,19 @@ def default_port():
     return int(os.environ.get('REVIEW_BOARD_PORT') or 30000 + os.getuid() % 30000)
 
 
+def is_loopback(host):
+    import ipaddress
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == 'localhost'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
                         help='UPDATE_QUEUE (default: the newest STATE_DIR/manifests/updates-*)')
-    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS of config.md/config.local.md, else 127.0.0.1)')
+    parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS of config.md/config.local.md, else localhost)')
     parser.add_argument('--port', type=int, default=default_port(),
                         help='default: REVIEW_BOARD_PORT, else 30000 + uid %% 30000')
     args = parser.parse_args()
@@ -3453,10 +3463,20 @@ def main():
             parser.error(f'no {settings.queues_dir()}/updates-*: run scripts/doctor.py --init or pass UPDATE_QUEUE')
     Handler.board = Board(args.directory.resolve())
     HISTORY.mkdir(parents=True, exist_ok=True)
-    hosts = args.host or settings.get_list('REVIEW_BOARD_HOSTS') or ['127.0.0.1']
+    hosts = args.host or settings.board_hosts()
     Handler.fqdn = settings.get('REVIEW_BOARD_FQDN') or None
     principals = settings.get_list('REVIEW_BOARD_PRINCIPALS')
-    if settings.flag('REVIEW_BOARD_KERBEROS'):
+    try:
+        auth = settings.board_auth()
+    except ValueError as error:
+        parser.error(str(error))
+    public = [host for host in hosts if not is_loopback(host)]
+    if auth == 'none' and public:
+        # without sign-in every button (gita commit, task removal...) is open to whoever reaches the port
+        parser.error(f'REVIEW_BOARD_AUTH: none and listening on {" ".join(public)}: without sign-in only '
+                     'localhost is allowed (REVIEW_BOARD_HOSTS: localhost, from outside: ssh -L), '
+                     'or set REVIEW_BOARD_AUTH: kerberos')
+    if auth == 'kerberos':
         Handler.kerberos = Kerberos(principals)
         if Handler.kerberos.error:
             print(f'kerberos: NO credentials to accept sign-ins ({Handler.kerberos.error[:200]}): read-only '
@@ -3465,8 +3485,10 @@ def main():
               + f', write access: {Handler.kerberos.owner}@*'
               + (f' + {" ".join(principals)}' if principals else ''), flush=True)
     else:
-        print('kerberos: off, anyone who can open the page may use the buttons', flush=True)
-    servers = [ThreadingHTTPServer((host, args.port), Handler) for host in hosts]
+        print('sign-in: none (REVIEW_BOARD_AUTH), localhost only: every local user of this host may use the buttons',
+              flush=True)
+    servers = [ThreadingHTTPServer(('127.0.0.1' if host == 'localhost' else host, args.port), Handler)
+               for host in hosts]
 
     def watch_queue():  # the girar queue of all users, every minute: build times per branch (girar_queue.py)
         while True:
