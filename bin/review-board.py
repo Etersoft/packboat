@@ -2618,7 +2618,8 @@ function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowe
  const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&rmatch(t,f));
  // POSTPONED tasks waiting for a shown task go under it (folded by default)
  const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
- const parentOf=t=>(t.live||{}).state==='POSTPONED'?((t.live.depends||[]).map(x=>parseInt(x,10)).find(x=>ids.has(x)&&x!==parseInt(t.task,10))):undefined;
+ const parentOf=t=>t.test_rebuild&&ids.has(parseInt(t.test_rebuild,10))?parseInt(t.test_rebuild,10)
+  :(t.live||{}).state==='POSTPONED'?((t.live.depends||[]).map(x=>parseInt(x,10)).find(x=>ids.has(x)&&x!==parseInt(t.task,10))):undefined;
  shown.forEach(t=>{const p=parentOf(t);if(p)(kids[p]=kids[p]||[]).push(t)});
  const top=shown.filter(t=>!parentOf(t));
  const html=top.length?top.map(t=>reviewCard(t)+((kids[t.task]||[]).length?`<div class="kids">${kids[t.task].map(k=>reviewCard(k)).join('')}</div>`:'')).join('')
@@ -2852,7 +2853,9 @@ function depLink(x,cards,sent){return cards.has(x)?`href="/review#card-${x}" onc
  :ARCH().has(x)?`href="/archive#card-${x}" title="задача уже не в girar: карточка в архиве"`:sent.has(x)?`href="/tasks#ctask-${x}" title="задача отправлена на коммит: «Задачи girar»"`:`href="${TASKURL}${x}/" target="_blank" title="задача в girar"`}
 // folding: any card on «Задачи на проверку»; POSTPONED cards are folded unless opened (choice kept in the browser)
 let CFOLD={};try{CFOLD=JSON.parse(localStorage.getItem('rbFold')||'{}')}catch(e){}
-function cardFolded(t){const v=CFOLD[t.task];return v===undefined?(t.live||{}).state==='POSTPONED':v}
+function pkgsPlain(t){return (t.packages||[]).map(p=>String(p).split(' ')[0]).slice(0,4).join(', ')+((t.packages||[]).length>4?'…':'')}
+function jumpTo(task){const c=document.getElementById('card-'+task);if(c){c.scrollIntoView({behavior:'smooth',block:'start'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),2500)}else location.hash='#card-'+task}
+function cardFolded(t){const v=CFOLD[t.task];return v===undefined?((t.live||{}).state==='POSTPONED'||!!t.test_rebuild):v}
 function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)||{task};CFOLD[task]=!cardFolded(t);
  try{localStorage.setItem('rbFold',JSON.stringify(CFOLD))}catch(e){}
  const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
@@ -2862,7 +2865,7 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;return `<div class="card${tr?' testrb':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
-  <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка для <a href="#card-${tr}">#${tr}</a></span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
+  <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
