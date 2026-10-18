@@ -120,6 +120,21 @@ def prune(agents):
     return [a for a in agents if not a.get('done') or a['done'] >= today]  # keep today's finished ones
 
 
+def decision_ref(directory, ident):
+    """{id, title, answer, text} of an answered board question (review-board.json), for the «В работе» row."""
+    if not ident:
+        return None
+    try:
+        decisions = json.loads((directory / 'review-board.json').read_text()).get('decisions', [])
+    except (OSError, ValueError):
+        decisions = []
+    d = next((x for x in decisions if x.get('id') == ident), None)
+    if not d:
+        sys.exit(f'no board question {ident}')
+    return {'id': ident, 'title': d.get('title', ''), 'answer': d.get('answer', ''), 'text': d.get('answer_text', ''),
+            'answered_at': d.get('answered_at', '')}
+
+
 def take(directory):
     """Move queued jobs that fit into the free places into agents.json; return them."""
     taken = []
@@ -131,7 +146,8 @@ def take(directory):
                 if job.get('kind') not in FREE_KINDS:
                     free -= 1
                 agents[:] = [a for a in agents if a['id'] != job['id']]
-                agents.append({k: job.get(k) for k in ('id', 'description', 'packages', 'kind')} | {'started': now()})
+                agents.append({k: job.get(k) for k in ('id', 'description', 'packages', 'kind', 'decision') if k in job}
+                              | {'started': now()})
                 taken.append(job)
             else:
                 rest.append(job)
@@ -162,6 +178,7 @@ def main():
     start.add_argument('--package', action='append', default=[])
     start.add_argument('--kind', default='')
     start.add_argument('--force', action='store_true', help='start beyond AGENT_CONCURRENCY')
+    start.add_argument('--decision', help='board question whose answer this agent carries out')
     note = sub.add_parser('note')
     note.add_argument('id')
     note.add_argument('text')
@@ -180,6 +197,8 @@ def main():
     enqueue.add_argument('--model', default='')
     enqueue.add_argument('--type', default='')
     enqueue.add_argument('--first', action='store_true', help='to the head of the queue (a direct request of the user)')
+    enqueue.add_argument('--decision', help='board question (board-decision.py id) whose answer this job carries out: '
+                         'the «В работе» row shows the question and the answer')
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
     sub.add_parser('queue')
@@ -197,7 +216,8 @@ def main():
             queue[:] = [job for job in queue if job['id'] != args.id]
             queue.insert(0 if args.first else len(queue), {'id': args.id, 'description': args.description, 'packages': args.package,
                           'kind': args.kind, 'model': args.model, 'type': args.type,
-                          'prompt': args.prompt_file.read_text(), 'queued': now()})
+                          'prompt': args.prompt_file.read_text(), 'queued': now()}
+                         | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}))
             print(f'{args.id} queued ({len(queue)} waiting)')
         return 0
     if args.command == 'next':
@@ -236,7 +256,8 @@ def main():
                 return 4
             agents[:] = [a for a in agents if a['id'] != args.id]
             agents.append({'id': args.id, 'description': args.description, 'packages': args.package,
-                           'kind': args.kind, 'started': now()})
+                           'kind': args.kind, 'started': now()}
+                          | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}))
         else:
             agent = next((a for a in agents if a['id'] == args.id), None)
             if not agent:

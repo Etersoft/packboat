@@ -89,11 +89,12 @@ def summary(directory):
     watching = bool(beat) and time.time() - datetime.fromisoformat(beat).timestamp() < ALIVE
     return {'pending': len(pending), 'oldest': pending[0][1].get('at') if pending else None,
             'kinds': sorted({e.get('kind') for _, e in pending}), 'watching': watching, 'heartbeat': beat,
-            'status': data.get('status') or '', 'status_at': data.get('status_at'), 'seen': data.get('seen', 0)}
+            'status': data.get('status') or '', 'status_at': data.get('status_at'), 'seen': data.get('seen', 0),
+            'agent': data.get('agent') or ''}
 
 
-def wait(directory, start):
-    update(directory, seen=start, pid=os.getpid(), heartbeat=now())
+def wait(directory, start, agent=None):
+    update(directory, seen=start, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
     while True:
         found = events(directory, start)
         if found:
@@ -111,6 +112,9 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('wait')
     p.add_argument('--from', dest='start', type=int)
+    p.add_argument('--agent', default=os.environ.get('BOARD_WATCH_AGENT', ''),
+                   help='who watches: agent name and model, shown on the board («агент следит: …»); '
+                        'kept from the previous wait when not given (env BOARD_WATCH_AGENT)')
     sub.add_parser('seen').add_argument('line', type=int)
     sub.add_parser('status').add_argument('text', nargs='*')
     sub.add_parser('pending').add_argument('--json', action='store_true')
@@ -118,7 +122,7 @@ def main():
     directory = args.queue or settings.require_queue()
     if args.command == 'wait':
         start = args.start if args.start is not None else state(directory).get('seen', line_count(directory))
-        return wait(directory, start)
+        return wait(directory, start, args.agent)
     if args.command == 'seen':
         update(directory, seen=args.line)
     elif args.command == 'status':
