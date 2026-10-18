@@ -1699,16 +1699,38 @@ class Board:
                     return 404, {'error': f'нет пункта плана #{ident}'}
                 if action == 'remove':
                     plan.remove(item)
+                elif action == 'comment':  # «Прокомментировать»: a note to the item, the order made of it gets it too
+                    item.setdefault('comments', []).append({'text': text, 'user': user, 'at': stamp})
                 else:  # ordered: «Собрать» made build order ORDER of it
                     item.update(status='ordered', order=order, ordered_at=stamp)
         HISTORY.mkdir(parents=True, exist_ok=True)
         with open(HISTORY / f"{item['package']}.md", 'a') as stream:
-            what = {'add': 'В план на сборку', 'remove': 'Убран из плана на сборку',
+            what = {'add': 'В план на сборку', 'remove': 'Убран из плана на сборку', 'comment': 'Комментарий к пункту плана',
                     'ordered': f'Из плана на сборку — заказ #{order}'}[action]
+            note = item['text'] if action == 'add' else text if action == 'comment' else ''
             stream.write(f"- {what} #{item['id']} (пользователь{' ' + user if user else ''}, "
-                         f"{stamp[:16].replace('T', ' ')} UTC)"
-                         + (f": {' '.join(item['text'].split())}" if action == 'add' and item['text'] else '') + "\n")
+                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(note.split())}" if note else '') + "\n")
         return 200, item
+
+    def order_comment(self, ident, text, user):
+        """«Прокомментировать» an order: stored with it, written to the package history; an order still in work
+        (or sent: the task is on review) goes to the main session as order-comment — it passes the text on
+        (to the working agent, or as a rework of the task in the same release)."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        with locked(self.ORDERS, []) as orders:
+            order = next((o for o in orders if o['id'] == ident), None)
+            if not order:
+                return 404, {'error': f'нет заказа #{ident}'}
+            order.setdefault('comments', []).append({'text': text, 'user': user, 'at': stamp})
+            order = dict(order)
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        with open(HISTORY / f"{order['package']}.md", 'a') as stream:
+            stream.write(f"- Комментарий к заказу #{ident} (пользователь{' ' + user if user else ''}, "
+                         f"{stamp[:16].replace('T', ' ')} UTC): {' '.join(text.split())}\n")
+        if order.get('status') not in ('done', 'rejected', 'planned'):
+            self.event('order-comment', order.get('task'), id=ident, package=order['package'], text=text,
+                       status=order.get('status'), user=user)
+        return 200, order
 
     def order_to_plan(self, ident, user):
         """«В план» on an order not finished yet: the order is closed as planned, the plan gets an item with its
@@ -2210,9 +2232,21 @@ class Handler(BaseHTTPRequestHandler):
                 order = int(body['order']) if action == 'ordered' else None
             except (TypeError, ValueError, KeyError):
                 return self.send(400, {'error': 'нужен номер пункта (и заказа)'})
-            if action not in ('remove', 'ordered'):
-                return self.send(400, {'error': 'действие: add, remove или ordered'})
-            return self.send(*self.board.plan_change(action, self.user, ident=ident, order=order))
+            if action not in ('remove', 'ordered', 'comment'):
+                return self.send(400, {'error': 'действие: add, remove, comment или ordered'})
+            text = str(body.get('text', '')).strip()[:4000]
+            if action == 'comment' and not text:
+                return self.send(400, {'error': 'нужен текст комментария'})
+            return self.send(*self.board.plan_change(action, self.user, ident=ident, text=text, order=order))
+        if self.path == '/api/order-comment':
+            try:
+                ident = int(body.get('id'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'нужен номер заказа'})
+            text = str(body.get('text', '')).strip()[:4000]
+            if not text:
+                return self.send(400, {'error': 'нужен текст комментария'})
+            return self.send(*self.board.order_comment(ident, text, self.user))
         if self.path == '/api/order-to-plan':
             try:
                 ident = int(body.get('id'))
@@ -3275,7 +3309,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 const OST={requested:'принят',attached:'добавлен к текущей работе',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён',planned:'перенесён в план'};const OPLAN=new Set(['requested','attached','working','needs-user']);let DATA={orders:[]};
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
-  <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}</td>
+  <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}${commentsHtml(x)}<div><button class="sm" data-id="${x.id}" onclick="orderComment(+this.dataset.id,this)" title="Добавить комментарий к заказу: пишется в историю пакета; заказ в работе — текст уходит агенту (задача на проверке — переделка в тот же релиз)">Прокомментировать</button></div></td>
   <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
@@ -3296,17 +3330,22 @@ async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.t
 $('#otext').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#of').requestSubmit()}});
 let PLAN=[];
 function renderPlan(){const open=PLAN.filter(p=>p.status==='planned'),done=PLAN.filter(p=>p.status!=='planned').slice(-5).reverse();$('#pn').textContent=' · '+open.length;
- $('#prows').innerHTML=open.concat(done).map(p=>`<tr${p.status!=='planned'?' class="mute"':''}><td>${p.id}</td><td><b>${esc(p.package)}</b></td><td class="txt">${esc(p.text||'')||'<span class="mute">—</span>'}</td>
+ $('#prows').innerHTML=open.concat(done).map(p=>`<tr${p.status!=='planned'?' class="mute"':''}><td>${p.id}</td><td><b>${esc(p.package)}</b></td><td class="txt">${esc(p.text||'')||'<span class="mute">—</span>'}${commentsHtml(p)}${p.status==='planned'?`<div><button class="sm" data-id="${p.id}" onclick="planComment(+this.dataset.id,this)" title="Добавить комментарий к пункту плана (уйдёт в заказ вместе с текстом при «Собрать»)">Прокомментировать</button></div>`:''}</td>
   <td>${p.status==='planned'?`<button class="sm fix" data-id="${p.id}" onclick="planBuild(+this.dataset.id,this)" title="Сделать заказ на сборку из этого пункта: агент начинает работу">Собрать</button> <button class="sm" data-id="${p.id}" onclick="planRemove(+this.dataset.id,this)">Убрать</button>`:`заказ #${esc(p.order)}`}</td>
   <td class="m">${esc(p.user||'')}<br>${esc((p.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">План пуст: впишите пакет и комментарий в форму и нажмите «В план».</td></tr>'}
 async function planPost(body){const r=await fetch('/api/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)toast('Ошибка: '+(j.error||r.status));return r.ok&&j}
 async function planAdd(){const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!$('#opkg').reportValidity())return;
  if(await planPost({action:'add',package:package_,text})){$('#opkg').value='';$('#otext').value='';toast(package_+' записан в план');load()}}
 async function planBuild(id,btn){const p=PLAN.find(x=>x.id===id);if(!p)return;btn.disabled=true;
- const o=await submitOrder(p.package,p.text||'','plan');if(!o){btn.disabled=false;return}await planPost({action:'ordered',id,order:o.id});load()}
+ const o=await submitOrder(p.package,[p.text||''].concat((p.comments||[]).map(c=>c.text)).filter(Boolean).join('\n\n'),'plan');if(!o){btn.disabled=false;return}await planPost({action:'ordered',id,order:o.id});load()}
 async function orderToPlan(id,btn){const o=(DATA.orders||[]).find(x=>x.id===id);if(!o||!await askConfirm(`Перенести заказ #${id} (${o.package}) в план?`+(o.status==='working'||o.status==='attached'?' Работа агента по нему будет снята.':'')))return;btn.disabled=true;
  try{const r=await fetch('/api/order-to-plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});const j=await r.json();toast(r.ok?o.package+' перенесён в план':'Ошибка: '+(j.error||r.status));if(r.ok)load();else btn.disabled=false}
  catch(x){toast('Ошибка сети: '+x);btn.disabled=false}}
+function commentsHtml(x){return (x.comments||[]).map(c=>`<div class="m" title="${esc(c.user||'')}">${esc((c.at||'').slice(0,16).replace('T',' '))}: ${esc(c.text)}</div>`).join('')}
+async function orderComment(id,btn){const o=(DATA.orders||[]).find(x=>x.id===id);const text=await askPrompt(`Комментарий к заказу #${id} (${o?o.package:''}):`,'');if(!text||!text.trim())return;btn.disabled=true;
+ const r=await fetch('/api/order-comment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text})});const j=await r.json();toast(r.ok?'Комментарий к заказу #'+id+' записан':'Ошибка: '+(j.error||r.status));load()}
+async function planComment(id,btn){const p=PLAN.find(x=>x.id===id);const text=await askPrompt(`Комментарий к пункту плана #${id} (${p?p.package:''}):`,'');if(!text||!text.trim())return;btn.disabled=true;
+ if(await planPost({action:'comment',id,text}))toast('Комментарий записан');load()}
 async function planRemove(id,btn){const p=PLAN.find(x=>x.id===id);if(!p||!await askConfirm('Убрать '+p.package+' из плана?'))return;btn.disabled=true;if(await planPost({action:'remove',id}))load();else btn.disabled=false}
 async function load(){const [r,q]=await Promise.all([fetch('/api/orders'),fetch('/api/plan')]);DATA=await r.json();PLAN=(await q.json()).plan||[];render();renderPlan()}
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""

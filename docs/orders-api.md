@@ -84,3 +84,15 @@ curl http://builder64.office.etersoft.ru:30502/api/orders/24
 
 После коммита (`DONE`) — из репозитория: `epm install ИМЯ` (после ближайшей выкладки Sisyphus).
 До отправки в girar (`requested`/`working`) пакетов снаружи нет: они в hasher агента.
+
+## Комментарий к заказу
+
+```sh
+curl --negotiate -u : -X POST -H 'Content-Type: application/json' \
+     -d '{"id": 24, "text": "нужна ещё сборка с systemd-юнитом"}' \
+     http://builder64.office.etersoft.ru:30502/api/order-comment
+```
+
+`POST /api/order-comment {"id", "text"}` — комментарий добавляется в `comments` заказа (`{text, user, at}`) и
+передаётся агенту, если заказ ещё не закрыт. Ответ — заказ.
+
