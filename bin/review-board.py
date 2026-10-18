@@ -64,6 +64,7 @@ from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, 
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import girar_queue  # noqa: E402
+import girar_quota  # noqa: E402
 import package_busy  # noqa: E402
 import settings  # noqa: E402
 import watch_mismatches  # noqa: E402
@@ -2204,6 +2205,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
+            self.send(200, {'quotas': girar_quota.quotas(cached_only=True)})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
             self.send(200, EVENTS.summary(self.board.directory))
         elif self.path.startswith('/api/agents'):
@@ -2532,6 +2535,7 @@ body:not([data-view=main]){--side:300px}
 body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
 body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}.apr{color:var(--ok)}
+.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}table.quota tr.warn td{color:#a60}
 .layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decsec,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
@@ -2620,7 +2624,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </section>
-<section id="taskssec"><h2 id="committedh">Отправлены на коммит<span id="ncommitted"></span></h2>
+<section id="taskssec"><div id="quotabox"></div><h2 id="committedh">Отправлены на коммит<span id="ncommitted"></span></h2>
 <table id="committedt" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
 <h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table id="othert" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="other"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
@@ -3603,7 +3607,7 @@ def topbar(active, refresh_title):
                    for path, label, hint in NAV_TABS)
     return (f'<nav class="topbar" aria-label="Разделы Packboat"><a class="brand" href="/" title="Packboat"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat" width="420" height="420" loading="lazy"></span>Packboat</a>'
             f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
-            '<a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
+            '<a id="quotabar" class="watch alarm" href="/tasks#quota" hidden></a><a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
             # the pages refresh themselves; the button stays in the DOM (hidden) for the pages' scripts that wire it
             f'<button id="refresh" hidden title="{refresh_title}">Обновить</button></nav>'
@@ -3629,6 +3633,24 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  el.title=(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':'')+': новые заказы и переделки лежат, пока он не вернётся')
   +(w.pending?'\nНе разобрано: '+w.pending+' ('+w.kinds.join(', ')+'), старейшее '+ago(w.oldest):'')+(w.status?'\nЗанят: '+w.status:'')}
 loadWatch();setInterval(loadWatch,30000);
+// gitery/gyle quota: red when over the soft quota (grace runs) or at the hard limit (pushes and builds fail)
+async function loadQuota(){const el=document.getElementById('quotabar');if(!el)return;let q;
+ try{const r=await fetch('/api/quota');if(!r.ok)return;q=(await r.json()).quotas||[]}catch(e){return}
+ const gb=x=>(x/1024).toFixed(1),bad=q.filter(x=>x.level=='over'||x.level=='full'||x.level=='near');
+ const box=document.getElementById('quotabox');  // the page «Задачи girar»: the full table, always
+ if(box&&q.length){const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
+  box.innerHTML='<h2 id="quota">Квота girar</h2><table class="tt quota"><thead><tr><th>Сервер</th><th>Занято</th><th>Квота / предел</th><th>Файлы</th><th></th></tr></thead><tbody>'+
+   q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="4" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
+    `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
+    `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join('')+
+   '</tbody></table><p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
+ el.hidden=!bad.length;if(!bad.length)return;
+ el.innerHTML='<span class="dot bad"></span>квота: '+bad.map(x=>'<b>'+x.host+'</b> '+gb(x.space_mb)+'/'+gb(x.limit_mb)+' ГБ'+(x.level=='full'?' — предел!':'')).join(' · ');
+ el.className='watch'+(bad.some(x=>x.level!='near')?' alarm':' warn');
+ el.title=q.map(x=>x.error?x.host+': '+x.error:x.host+' ('+x.what+'): занято '+gb(x.space_mb)+' ГБ, квота '+gb(x.quota_mb)+' ГБ, жёсткий предел '+gb(x.limit_mb)+' ГБ'
+  +(x.grace?', льготный срок '+x.grace:'')+(x.level=='full'?' — новые push и сборки будут падать':x.level=='over'?' — сверх квоты':'')).join('\n')
+  +'\nОчистка: gyle — старые FAILED/тестовые задачи (scripts/task-remove.py), gitery — личные репозитории без задач (ssh gitery rm-db)'}
+loadQuota();setInterval(loadQuota,300000);
 </script>'''
 
 
@@ -3708,6 +3730,15 @@ def main():
                 print(f'girar queue: {type(error).__name__}: {error}', flush=True)
             time.sleep(60)
     threading.Thread(target=watch_queue, daemon=True).start()
+
+    def watch_quota():  # gitery/gyle quota every 30 min: the top bar warns in red (girar_quota.py)
+        while True:
+            try:
+                girar_quota.quotas()
+            except Exception as error:
+                print(f'girar quota: {type(error).__name__}: {error}', flush=True)
+            time.sleep(30 * 60)
+    threading.Thread(target=watch_quota, daemon=True).start()
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     for host in hosts:

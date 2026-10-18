@@ -41,6 +41,7 @@ FAIL_TTL = 60  # first retry after a failure; doubles up to the namespace TTL
 # How long an answer stays good, per service/kind of data (seconds; None - never expires).
 TTL = {
     'girar-queue': 50,
+    'girar-quota': 30 * 60,         # ssh gitery/gyle quota (girar_quota.py; the board warns in its top bar)
     'gitery-tag': 900,              # tag object id of a package release in the personal gitery repo (branch-watch links)              # the build queue of all users (girar_queue.py, polled every minute)
     'taskoteka-tasks': 20,          # our task list (gita ls): changes with every action
     'taskoteka-task': 60,           # one task: state/try
