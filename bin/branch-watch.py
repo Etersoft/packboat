@@ -43,6 +43,7 @@ together, resolved with `apt-get install -s` in a docker container of the branch
 """
 
 import argparse
+import concurrent.futures
 import functools
 import importlib.util
 import json
@@ -857,12 +858,11 @@ def links(gita_rows, fresh=False):
     """[{task, branch, state, packages: [{name, evr, kind, source, newer}]}] for our open branch tasks."""
     queue = queue_module()
     sis_open = open_sisyphus(gita_rows)  # name -> [(evr, task)] in our open Sisyphus tasks
-    result = []
-    for row in gita_rows:
-        if row['branch'] == 'sisyphus' or row['state'] == 'DONE':
-            continue
-        names = [n for n, _, _ in _subtask_releases(row)]
-        versions = rdb_versions_many(names) if names else {}
+    rows = [row for row in gita_rows if row['branch'] != 'sisyphus' and row['state'] != 'DONE']
+    names = sorted({n for row in rows for n, _, _ in _subtask_releases(row)})
+    versions = rdb_versions_many(names) if names else {}  # one batch for all tasks
+
+    def one(row):
         subtasks = (task_full(row['task']) or {}).get('subtasks') or {}
         tag_ids = {}  # package -> tag object of its newest subtask (a re-added tag is a later subtask, without pkgname yet)
         for sub_id, sub in sorted(subtasks.items(), key=lambda x: int(x[0])) if isinstance(subtasks, dict) else []:
@@ -889,9 +889,12 @@ def links(gita_rows, fresh=False):
                     newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
                              'retagged': True}
             packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source, 'newer': newer})
-        result.append({'task': row['task'], 'branch': row['branch'], 'state': row['state'], 'packages': packages,
-                       'stale': [p['name'] for p in packages if p['newer']]})
-    return result
+        return {'task': row['task'], 'branch': row['branch'], 'state': row['state'], 'packages': packages,
+                'stale': [p['name'] for p in packages if p['newer']]}
+
+    # tasks one by one wait on the network (task info, RDB build task, git ls-remote over ssh per package): in parallel
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(one, rows))
 
 
 def resync(task, gita_rows, dry_run=False):

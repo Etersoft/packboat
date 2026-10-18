@@ -34,10 +34,15 @@ from altrepo_sync import dump, run, taskoteka  # noqa: E402
 
 TASKS_URL = 'https://git.altlinux.org/tasks'
 USER = settings.gitery_user()  # girar login: GITERY_USER, else the MAINTAINER nick
-FULL_TTL = 120  # s: a full record is reused while state/try/iter are the same (approvals may lag that long)
+FULL_TTL = 600  # s: a full record is reused while state/try/iter are the same (approvals may lag that long)
+FRESH_TTL = 30  # s: the same with fresh=True (after an action on the board): newer records are not asked again
+MOVING = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTING', 'FAILING')  # records change in a run
+FINAL = ('DONE', 'DELETED')
 # Caches are files (scripts/cache.py), shared by the board and every script:
+#   taskoteka-tasks/LISTING           20 s (our task list; its state/try/iter say whether a full record is current)
 #   taskoteka-full/ID-STATE-TRY-ITER  FULL_TTL     girar-events/ID.TRY.ITER  for good (a run's log never changes)
-#   taskoteka-task/ID                 60 s (task_info, full_tasks)
+#   taskoteka-final/full-ID           for good (DONE/DELETED)
+#   taskoteka-task/ID                 60 s (task_full of a task not in our list, full_tasks)
 
 
 def fetch(url):
@@ -80,11 +85,13 @@ def _details(tasks, fresh=False):
     tasks, concurrently (cached, see FULL_TTL)."""
     wanted = [t for t in tasks if t['state'] in ('TESTED', 'EPERM', 'POSTPONED')]
 
+    ttl = FRESH_TTL if fresh else FULL_TTL
+
     async def gather(repo):
         async def one(task):
             key = f"{task['id']}-{task['state']}-{task['try']}-{task['iter']}"
-            has, full, current, _ = cache.status('taskoteka-full', key, ttl=FULL_TTL)
-            if fresh or not current:
+            has, full, current, _ = cache.status('taskoteka-full', key, ttl=ttl)
+            if not current:
                 full = dump(await repo.taskoteka.tasks(task_id=task['id']))
                 cache.cached('taskoteka-full', key, lambda: full, ttl=FULL_TTL, refresh=True)
             unmet = await asyncio.to_thread(denials, task) if task['state'] == 'EPERM' else {}
@@ -145,11 +152,26 @@ def task_rows(user=USER, state=None, repo=None, fresh=False):
         params['state'] = state
     if repo:
         params['repo'] = repo
-    tasks = taskoteka('get', '/tasks', params)
+    tasks = _listing(params, fresh)
     if tasks is None:
         return []
     details = _details(tasks, fresh)
     return [_row(task, *details.get(task['id'], ())) for task in tasks]
+
+
+def _listing(params, fresh=False):
+    """taskoteka /tasks for PARAMS, shared for 20 s by the board and the scripts ('taskoteka-tasks')."""
+    try:
+        return cache.cached('taskoteka-tasks', json.dumps(params, sort_keys=True),
+                            lambda: taskoteka('get', '/tasks', params), refresh=fresh)
+    except cache.Unavailable:
+        return None
+
+
+def _listed(task):
+    """Our own task TASK from the last cached list (no request), or None."""
+    has, tasks, _, _ = cache.status('taskoteka-tasks', json.dumps({'user': USER}, sort_keys=True), ttl=None)
+    return next((t for t in tasks or [] if t.get('id') == task), None) if has else None
 
 
 def full_tasks(user=USER, state=None, repo=None):
@@ -169,12 +191,28 @@ def full_tasks(user=USER, state=None, repo=None):
 
 
 def task_full(task):
-    """The raw taskoteka record of TASK (subtasks as a dict), cached a minute; {} if unknown or unavailable."""
+    """The raw taskoteka record of TASK (subtasks as a dict); {} if unknown or unavailable.
+    DONE/DELETED records are kept for good; one of our listed tasks is asked again only when its state/try/iter
+    in the list changed (or after FULL_TTL: approvals), any other task after a minute."""
+    task = int(task)
+    has, final, _, _ = cache.status('taskoteka-final', f'full-{task}', ttl=None)
+    if has and final:
+        return dict(final)
+    listed = _listed(task)
+    key = listed and listed['state'] not in MOVING and f"{task}-{listed['state']}-{listed['try']}-{listed['iter']}"
+    if key:
+        has, full, current, _ = cache.status('taskoteka-full', key, ttl=FULL_TTL)
+        if current and full:
+            return dict(full)
     try:
-        return dict(cache.cached('taskoteka-task', int(task), lambda: dump(taskoteka('tasks', task_id=int(task))))
-                    or {})
+        full = dict(cache.cached('taskoteka-task', task, lambda: dump(taskoteka('tasks', task_id=task))) or {})
     except cache.Unavailable:
         return {}
+    if full.get('state') in FINAL:
+        cache.cached('taskoteka-final', f'full-{task}', lambda: full, ttl=None, refresh=True)
+    elif key and all(listed[k] == full.get(k) for k in ('state', 'try', 'iter')):
+        cache.cached('taskoteka-full', key, lambda: full, ttl=FULL_TTL, refresh=True)
+    return full
 
 
 def task_info(task):
