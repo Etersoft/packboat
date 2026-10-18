@@ -898,10 +898,11 @@ class Board:
         if task in self.test_rebuilds():
             return 400, {'error': f'#{task} — тестовая пересборка зависимых для #{self.test_rebuilds()[task]}: не для коммита'}
         listed = {int(item['task']) for item in self.review()}
-        if task not in listed:
-            return 400, {'error': f'задачи {task} нет в списке на согласование'}
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
+        # our test-only task without a card is shown on the page with Commit too («Карточка не заведена»)
+        if task not in listed and not (live and '[test-only]' in live['subtasks']):
+            return 400, {'error': f'задачи {task} нет в списке на согласование'}
         rework = (next((i for i in self.review() if int(i['task']) == task), {}) or {}).get('rework') or {}
         if rework.get('status') in ('requested', 'working'):
             return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован'}
