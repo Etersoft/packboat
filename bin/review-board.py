@@ -3619,7 +3619,7 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-Date.parse(t))/60000);return m<60?m+' мин':Math.floor(m/60)+' ч '+(m%60)+' мин'};
  const old=w.oldest?(Date.now()-Date.parse(w.oldest))/60000:0;
  const parts=[];
- const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;'),short=who.split('·').pop().trim();
+ const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;'),short=who.split('·')[0].trim();  // agent name; model in the hint
  // short in the bar, the rest in the hint
  parts.push(w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
  if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано');
