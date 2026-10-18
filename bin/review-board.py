@@ -2493,6 +2493,7 @@ dialog#hist{width:min(1000px,96vw)}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
+.kids{margin:-6px 0 12px 28px;border-left:3px solid var(--line,#ccc);padding-left:10px}.card .fold{margin-left:6px;padding:0 6px;line-height:1.2}
 .rework.ahead{border-left-color:var(--bad)}
 .card.testrb{border:1px dashed var(--accent);background:var(--bg)}.badge.trb{background:var(--accent);color:#fff;margin-right:6px}.badge.trb a{color:#fff}
 .brb.sis{background:var(--line);color:var(--ink)}.top>.brb:first-child{margin-left:0}
@@ -2615,7 +2616,12 @@ let LASTS=null,RF='';try{RF=localStorage.getItem('rbReviewFilter')||''}catch(e){
 function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[])].join(' ').toLowerCase().includes(f)}
 function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase();
  const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&rmatch(t,f));
- const html=shown.length?shown.map(t=>reviewCard(t)).join('')
+ // POSTPONED tasks waiting for a shown task go under it (folded by default)
+ const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
+ const parentOf=t=>(t.live||{}).state==='POSTPONED'?((t.live.depends||[]).map(x=>parseInt(x,10)).find(x=>ids.has(x)&&x!==parseInt(t.task,10))):undefined;
+ shown.forEach(t=>{const p=parentOf(t);if(p)(kids[p]=kids[p]||[]).push(t)});
+ const top=shown.filter(t=>!parentOf(t));
+ const html=top.length?top.map(t=>reviewCard(t)+((kids[t.task]||[]).length?`<div class="kids">${kids[t.task].map(k=>reviewCard(k)).join('')}</div>`:'')).join('')
   :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
  if(plain)$('#review').innerHTML=html;else patch($('#review'),html);
  $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
@@ -2844,6 +2850,12 @@ function taskStates(){const m={};const s=LASTS||{};[...(s.review||[]),...(s.comm
  (s.other||[]).forEach(x=>m[x.task]=x.state);return m}
 function depLink(x,cards,sent){return cards.has(x)?`href="/review#card-${x}" onclick="return goCard(${x})" title="карточка задачи"`
  :ARCH().has(x)?`href="/archive#card-${x}" title="задача уже не в girar: карточка в архиве"`:sent.has(x)?`href="/tasks#ctask-${x}" title="задача отправлена на коммит: «Задачи girar»"`:`href="${TASKURL}${x}/" target="_blank" title="задача в girar"`}
+// folding: any card on «Задачи на проверку»; POSTPONED cards are folded unless opened (choice kept in the browser)
+let CFOLD={};try{CFOLD=JSON.parse(localStorage.getItem('rbFold')||'{}')}catch(e){}
+function cardFolded(t){const v=CFOLD[t.task];return v===undefined?(t.live||{}).state==='POSTPONED':v}
+function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)||{task};CFOLD[task]=!cardFolded(t);
+ try{localStorage.setItem('rbFold',JSON.stringify(CFOLD))}catch(e){}
+ const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
  const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
@@ -2851,15 +2863,15 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;return `<div class="card${tr?' testrb':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка для <a href="#card-${tr}">#${tr}</a></span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
-  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
-  ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
+  <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
-  ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div>`}
+  ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
