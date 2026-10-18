@@ -2953,7 +2953,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc(a.decision.text||'')}">по решению «${esc(a.decision.title)}»: <b>${esc(a.decision.answer)}</b>${a.decision.text?' — '+esc(a.decision.text):''}</div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:'<span class="st BUILDING">агент</span>')}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:'<span class="st BUILDING">агент</span>')}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
@@ -3512,14 +3512,15 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-Date.parse(t))/60000);return m<60?m+' мин':Math.floor(m/60)+' ч '+(m%60)+' мин'};
  const old=w.oldest?(Date.now()-Date.parse(w.oldest))/60000:0;
  const parts=[];
- const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;');
- parts.push(w.watching?'<span class="dot ok"></span>агент следит'+(who?': '+who:''):'<span class="dot bad"></span>агент не следит'+(who?' ('+who+')':'')+(w.heartbeat?' '+ago(w.heartbeat):''));
- if(w.status)parts.push('<span class="wst">'+w.status.replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;')+'</span>');
- if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано, старейшее '+ago(w.oldest));
+ const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;'),short=who.split('·').pop().trim();
+ // short in the bar, the rest in the hint
+ parts.push(w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
+ if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано');
+ if(w.status)parts.push('<span class="wst">'+(w.status.length>40?w.status.slice(0,38)+'…':w.status).replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;')+'</span>');
  el.innerHTML=parts.join(' · ');el.hidden=false;
  el.className='watch'+(!w.watching||old>10?' alarm':w.pending?' warn':'');
- el.title=(w.watching?'Основная сессия ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Основная сессия сейчас не ждёт события Packboat: новые заказы и переделки лежат, пока она не вернётся')
-  +(w.pending?'\nНе разобраны: '+w.kinds.join(', '):'')+(w.status?'\nЗанята: '+w.status:'')}
+ el.title=(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':'')+': новые заказы и переделки лежат, пока он не вернётся')
+  +(w.pending?'\nНе разобрано: '+w.pending+' ('+w.kinds.join(', ')+'), старейшее '+ago(w.oldest):'')+(w.status?'\nЗанят: '+w.status:'')}
 loadWatch();setInterval(loadWatch,30000);
 </script>'''
 
