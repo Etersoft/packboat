@@ -944,7 +944,7 @@ def main():
     parser.add_argument('-m', '--message', default='')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--copy', nargs='+', default=[], help='send: Sisyphus source packages to copy first')
+    parser.add_argument('--copy', nargs='+', action='extend', default=[], help='send: Sisyphus source packages to copy first (repeatable)')
     parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
     parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new')
     parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
