@@ -2666,6 +2666,7 @@ function commentHtml(c,key){const s=String(c||''),i=s.search(/\n[ \t]*\n/);if(i<
  const rest=s.slice(i).replace(/^\s+/,'');return `<div class="comment">${esc(s.slice(0,i))}<details class="more"${dk(key+':cm')}><summary>ещё ${plural(rest.split(/\n[ \t]*\n/).length,'абзац','абзаца','абзацев')}…</summary>${esc(rest)}</details></div>`}
 // "NAME OLD -> NEW", "NAME -> NEW", "NAME new -> VER", "NAME VER (new package)", "NAME VER"
 function pkgEntry(e){const w=String(e).split(' '),a=w.indexOf('->');
+ if(w[0]==='delete'&&w[1])return {name:w[1],old:w.slice(2).join(' '),nw:'удаление'};  // «delete NAME [EVR]»: a removal subtask
  return a>0?{name:w[0],old:w.slice(1,a).join(' '),nw:w.slice(a+1).join(' ')}:{name:w[0],old:'',nw:w.slice(1).join(' ')}}
 // one row per package of a card: version, docker test, dependants, other distributions (links to their packaging)
 function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros||{}).packages||{})[n],bad=[],warn=[];
@@ -2795,7 +2796,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка для <a href="#card-${tr}">#${tr}</a></span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${aheadHtml(t)}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
