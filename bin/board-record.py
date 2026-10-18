@@ -67,6 +67,10 @@ def main():
     p.add_argument('--on', required=True)
     p.add_argument('--remove', action='store_true')
     p.add_argument('--note')
+    p = sub.add_parser('pr-rework')
+    p.add_argument('url')
+    p.add_argument('--status', choices=('working', 'done'), required=True)
+    p.add_argument('--answer', default='', help='the answer/report shown under the PR on /prs; - reads stdin')
     p = sub.add_parser('upstream')
     p.add_argument('task', type=int)
     p.add_argument('--title', required=True)
@@ -163,6 +167,12 @@ def main():
                 stream.write(f"- В план на сборку #{item['id']} ({item['at'][:16].replace('T', ' ')} UTC)"
                              + (f": {' '.join(item['text'].split())}" if item['text'] else '') + '\n')
         print(f"plan #{item['id']}: {args.package}")
+    elif args.command == 'pr-rework':
+        with locked(evidence / 'pr-reworks.json', {}) as data:
+            item = data.setdefault(args.url, {})
+            item['status'] = args.status
+            if args.answer:
+                item.update(answer=text(sys.stdin.read() if args.answer == '-' else args.answer), answered_at=now())
     elif args.command == 'mentee-review':
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
             data.clear()

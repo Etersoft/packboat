@@ -2183,7 +2183,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
             archived, by_repo = self.board.pr_archive(), github_packages()
-            prs = [{**p, 'archived': archived.get(p.get('url')),
+            try:
+                reworks = json.loads((self.board.directory / 'evidence/pr-reworks.json').read_text())
+            except (OSError, ValueError):
+                reworks = {}
+            prs = [{**p, 'archived': archived.get(p.get('url')), 'rework': reworks.get(p.get('url')),
                     'packages': p.get('packages') or by_repo.get(str(p.get('repo', '')).lower(), [])}
                    for p in upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
             self.send(200, {'prs': prs,
@@ -2373,6 +2377,9 @@ class Handler(BaseHTTPRequestHandler):
                 with open(HISTORY / f'{name}.md', 'a') as stream:
                     stream.write(f"- Комментарий пользователя{' ' + self.user if self.user else ''} («Переделать» PR {url}, "
                                  f"{stamp}): {' '.join(text.split())}\n")
+            with locked(self.board.directory / 'evidence/pr-reworks.json', {}) as reworks:  # the answer comes here
+                reworks[url] = {'status': 'requested', 'text': text, 'user': self.user,
+                                'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
             return self.send(200, self.board.event('pr-rework', None, url=url, repo=pr.get('repo'), title=pr.get('title'),
                                                    packages=pr.get('packages', []), tasks=pr.get('tasks', []),
                                                    depends_on=[d['url'] for d in pr.get('depends_on', [])],
@@ -3325,7 +3332,7 @@ load();setInterval(load,60000);
 PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Мои PR</title>') + r"""
 .pr td{vertical-align:top;font-size:14px}.pr .repo{color:var(--mute);font-size:12px}.pr .act{color:var(--warn);font-weight:600}
 .chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
-.prpkg{font-size:17px;font-weight:700;margin-bottom:2px}.prpkg a{color:var(--ink);text-decoration:none}.prpkg a:hover{text-decoration:underline}
+.prpkg{font-size:17px;font-weight:700;margin-bottom:2px}.prrw{margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--bg);font-size:13px}.prrw .ans{white-space:pre-wrap;margin-top:4px}.prrw-requested,.prrw-working{border-left:3px solid var(--warn)}.prrw-done{border-left:3px solid var(--ok)}.prpkg a{color:var(--ink);text-decoration:none}.prpkg a:hover{text-decoration:underline}
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 .pr .acts{white-space:nowrap;width:1%}.pr .acts button{display:block;width:100%;margin:0 0 4px}.pr td.dt .nw{white-space:nowrap}.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}
@@ -3365,7 +3372,7 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=' · '+rows.length;
- $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
+ $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span><div class="mute">Вы: ${esc(p.rework.text||'')}</div>${p.rework.answer?`<div class="ans">${esc(p.rework.answer)}</div>`:''}</div>`:''}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td class="dt">${dtHtml(p.created)}</td><td class="dt">${dtHtml(p.updated)}</td>
   <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
