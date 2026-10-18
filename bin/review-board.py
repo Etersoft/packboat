@@ -302,6 +302,45 @@ def card_packages(item):
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
 
 
+GITHUB_INDEX = Path.home() / '.cache/alt-packaging-agents/github-packages.json'
+GITHUB_REPO = re.compile(r'github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?\s]|$)')
+_github_building = threading.Lock()
+
+
+def github_packages():
+    """{'owner/repo' (lower case): [Sisyphus source packages]} from Url/Source/Vcs lines of the specs in SPECS_DIR,
+    so a PR to a project names our package; rebuilt in the background once a day (the scan takes ~15 s)."""
+    try:
+        data = json.loads(GITHUB_INDEX.read_text())
+        fresh = time.time() - GITHUB_INDEX.stat().st_mtime < 86400
+    except (OSError, ValueError):
+        data, fresh = {}, False
+    if not fresh and _github_building.acquire(blocking=False):
+        def build():
+            try:
+                index, root = {}, settings.path('SPECS_DIR')
+                for spec in (root.glob('*/*/*.spec') if root else ()):
+                    name = spec.parent.name
+                    try:
+                        text = spec.read_text(errors='replace')
+                    except OSError:
+                        continue
+                    for line in text.splitlines():
+                        if re.match(r'\s*(#\s*)?(Url|Source\d*|Source-url|Vcs|VCS)\s*:', line, re.I):
+                            for owner, repo in GITHUB_REPO.findall(line.replace('%name', name).replace('%{name}', name)):
+                                if '%' in owner or '%' in repo:
+                                    continue
+                                packages = index.setdefault(f'{owner}/{repo}'.lower(), [])
+                                if name not in packages:
+                                    packages.append(name)
+                GITHUB_INDEX.parent.mkdir(parents=True, exist_ok=True)
+                GITHUB_INDEX.write_text(json.dumps(index, ensure_ascii=False))
+            finally:
+                _github_building.release()
+        threading.Thread(target=build, daemon=True).start()
+    return data
+
+
 def branch_only(reason):
     """A package_busy reason made only of tasks in branches (p11, c11f1...), also through a group partner
     («группа G: P — задача #N EPERM (p11)»): branch tasks do not block a Sisyphus order."""
@@ -2143,9 +2182,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/prs':
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
-            archived = self.board.pr_archive()
-            prs = [{**p, 'archived': archived.get(p.get('url'))} for p in
-                   upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
+            archived, by_repo = self.board.pr_archive(), github_packages()
+            prs = [{**p, 'archived': archived.get(p.get('url')),
+                    'packages': p.get('packages') or by_repo.get(str(p.get('repo', '')).lower(), [])}
+                   for p in upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
             self.send(200, {'prs': prs,
                             'user': upstream_prs.GITHUB_USER, 'unsent': len(self.board.unsent_upstream())})
         elif self.path == '/archive':
