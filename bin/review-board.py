@@ -1773,6 +1773,20 @@ class Board:
         return 200, self.event('mentee-review', task, owner=card['owner'], packages=card['packages'],
                                try_=card['try'], user=user)
 
+    def mentee_review_send(self, task, text, user):
+        """«Отправить сопровождающему»: the review text (edited by the user) goes to the task owner — the session
+        puts it into a mail draft (lav@altlinux.ru → OWNER@altlinux.org); the review record keeps what was sent."""
+        card = self.mentee_card(task)
+        if not card:
+            return 404, {'error': 'задачи нет среди задач подопечных'}
+        with locked(self.directory / 'evidence/mentee-reviews' / f'{task}.json', {}) as review:
+            if review.get('status') != 'done':
+                return 409, {'error': 'ревью ещё не готово'}
+            review['sent'] = {'text': text, 'user': user, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        self.mentee_cache = None
+        return 200, self.event('mentee-review-send', task, owner=card['owner'], packages=card['packages'],
+                               try_=card['try'], text=text, user=user)
+
     def mentee_diff(self, card):
         """Release diff of a mentee task: the task's gear repo per subtask, Sisyphus gear for the base."""
         parts = []
@@ -2216,6 +2230,15 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[\w.+-]+', name):
                 return self.send(400, {'error': 'нужен пакет'})
             return self.send(200, self.board.mentee_update(name, self.user))
+        if self.path == '/api/mentee-review-send':
+            try:
+                task = int(body.get('task'))
+            except (TypeError, ValueError):
+                return self.send(400, {'error': 'bad request'})
+            text = str(body.get('text', '')).strip()
+            if not text:
+                return self.send(400, {'error': 'нужен текст для сопровождающего'})
+            return self.send(*self.board.mentee_review_send(task, text[:8000], self.user))
         if self.path in ('/api/mentee-approve', '/api/mentee-review'):
             try:
                 task = int(body.get('task'))
@@ -2801,7 +2824,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
-  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
+  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
   ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div>`}
 async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
@@ -3070,7 +3093,7 @@ function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}c
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
- const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div></div>`}
+ const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div>${r.sent?`<div class="mute">Отправлено сопровождающему ${esc((r.sent.at||'').slice(0,16).replace('T',' '))} (черновик письма)</div>`:''}</div>`}
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.filter(x=>x.package||x.dir||x.tag).every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
@@ -3096,6 +3119,10 @@ async function approve(task,btn){const t=DATA.tasks.find(x=>x.task===task);
 async function updatePkg(name,btn){if(!await askConfirm('Обновить '+name+' обычным путём (агент → сборка → тесты → задача на проверку)?'))return;btn.disabled=true;
  const r=await fetch('/api/mentee-update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name})});const j=await r.json();
  toast(r.ok?'Передано агенту: '+name:'Ошибка: '+(j.error||r.status));load(true)}
+async function sendReview(task,btn){const t=DATA.tasks.find(x=>x.task===task);const r=t&&t.review||{};
+ const text=await askPrompt(`Ревью #${task} для ${t.owner} (письмо ${t.owner}@altlinux.org, в черновики):`,r.sent?r.sent.text:r.message||'');if(text===null)return;if(!text.trim()){toast('Нужен текст');return}
+ btn.disabled=true;const q=await fetch('/api/mentee-review-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,text})});const j=await q.json();
+ toast(q.ok?'Текст ревью #'+task+' передан: письмо будет в черновиках':'Ошибка: '+(j.error||q.status));load(true)}
 async function review(task,btn){if(!await askConfirm('Запустить ревьювера для задачи #'+task+'?'))return;btn.disabled=true;
  const r=await fetch('/api/mentee-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?'Ревьювер запрошен для #'+task:'Ошибка: '+(j.error||r.status));load(true)}
@@ -3131,7 +3158,7 @@ let DATA={rows:[]},MODE='mine',FF='';try{MODE=localStorage.getItem('rbFtbfsMode'
 function setMode(m){MODE=m;try{localStorage.setItem('rbFtbfsMode',m)}catch(e){}render()}
 function inMode(r){return MODE==='all'||(MODE==='mine'?r.mine===DATA.me:MODE==='also'?r.mine&&r.mine!==DATA.me:true)}
 function row(r){const q=r.request;const st={requested:'исправление запрошено',sent:'отправлено',fixed:'исправлено',held:'отложено'};
- return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
+ return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
  <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${a}/latest/error/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} на beehive">${a}</a>`).join(' · ')||'—'}</div></td>

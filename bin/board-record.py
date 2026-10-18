@@ -15,7 +15,7 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py plan PKG [--text TEXT]
       STATE_DIR/manifests/build-plan.json: a note in «План на сборку» (Заказы page); nothing starts until
       the user presses «Собрать» there (the item becomes a build order)
-  board-record.py mentee-review TASK --try N --verdict V --summary TEXT
+  board-record.py mentee-review TASK --try N --verdict V --summary TEXT [--message TEXT]
       evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
   board-record.py ftbfs-answer ID TEXT
       evidence/ftbfs-asks.json: the answer to question ID from the FTBFS page (status done)
@@ -88,6 +88,8 @@ def main():
     p.add_argument('--try', dest='try_', type=int, required=True)
     p.add_argument('--verdict', required=True)
     p.add_argument('--summary', required=True)
+    p.add_argument('--message', default='', help='text for the mentee (the task owner): concrete remarks, '
+                   'each with file/line and what to change; «Отправить сопровождающему» on /mentees sends it')
     p = sub.add_parser('ftbfs-answer')
     p.add_argument('id', type=int)
     p.add_argument('text')
@@ -165,7 +167,7 @@ def main():
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
             data.clear()
             data.update({'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
-                         'summary': text(args.summary)})
+                         'summary': text(args.summary), **({'message': text(args.message)} if args.message else {})})
     elif args.command == 'ftbfs-answer':
         with locked(evidence / 'ftbfs-asks.json', []) as asks:
             ask = next((a for a in asks if a['id'] == args.id), None)
