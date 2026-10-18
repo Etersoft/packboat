@@ -719,6 +719,18 @@ class Board:
                                capture_output=True, timeout=300)
             except subprocess.TimeoutExpired:
                 print('maintainer mail: poll timed out', flush=True)
+            try:  # bugs waiting for their Bugzilla component (pending-bugs.py): due ones go to the session once
+                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/pending-bugs.py'), 'due', '--json'],
+                                                capture_output=True, text=True, timeout=60).stdout or '[]')
+                sent = getattr(self, 'pending_bugs_sent', {})
+                for item in due:
+                    if sent.get(item['id']) != item['next_try']:
+                        self.event('pending-bug-due', None, id=item['id'], package=item['package'],
+                                   summary=item['summary'], tries=item.get('tries', 0))
+                        sent[item['id']] = item['next_try']
+                self.pending_bugs_sent = sent
+            except (subprocess.TimeoutExpired, ValueError) as error:
+                print(f'pending bugs: {error}', flush=True)
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
