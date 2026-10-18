@@ -256,7 +256,7 @@ def queue():
             entry['free_in'] = entry['slot_free_in'] = None
             for task in entry['queued']:
                 task['starts_in'] = None
-    order = ['sisyphus', 'p11', 'c11f1', 'p10', 'c10f1', 'c10f2', 'c9f2']
+    order = ['sisyphus', 'p11', 'c11f1', 'p10', 'c10f2', 'c9f2']
     listed = sorted(repos.values(), key=lambda e: (order.index(e['repo']) if e['repo'] in order else 99, e['repo']))
     return {'repos': listed, 'at': datetime.now().strftime('%H:%M:%S')}
 

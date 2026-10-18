@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tracked packages for stable branches (p11, c11f1, c10f1, c10f2, c9f2): versions, changelog, branch tasks, send.
+"""Tracked packages for stable branches (p11, c11f1, c10f2, c9f2): versions, changelog, branch tasks, send.
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...] [--commit]
@@ -64,8 +64,8 @@ ROOT = Path(__file__).resolve().parent.parent
 import cache  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
-# security fixes go to c11f1 and c10f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
-BRANCHES = ['p11', 'c11f1', 'c10f1', 'c10f2', 'c9f2']
+# security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
+BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
 CACHE = {}
 
@@ -276,8 +276,7 @@ def tag_exists(name, evr):
 
 CHECK_DIR = Path.home() / 'tmp/claude/branch-check'
 IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10'],
-          'c11f1': ['alt-test:c11f1', 'alt:p11'], 'c10f1': ['alt-test:c10f1', 'alt:p10'],
-          'c10f2': ['alt-test:c10f2', 'alt:p10'],
+          'c11f1': ['alt-test:c11f1', 'alt:p11'], 'c10f2': ['alt-test:c10f2', 'alt:p10'],
           'c9f2': ['alt-test:c9f2', 'alt:p9', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
 # branches without the x86_64-i586 component
 NO_I586 = {'c11f1'}
