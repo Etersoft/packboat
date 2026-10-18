@@ -2,6 +2,10 @@
 """Letters to ALT maintainers and their replies, picked up automatically by the Message-ID of the letter.
 
 Usage:
+  maintainer-mail.py draft PKG --to ADDR --subject S [--task N] [--bug N]
+                                             record a letter saved to Drafts (mail_send draft=true, confirmed): the
+                                             user sends it from the mail client; `poll` finds it in Sent by subject
+                                             and recipient and starts watching its replies
   maintainer-mail.py sent PKG --to ADDR --subject S [--task N] [--bug N] [--message-id ID]
                                              record a sent letter (after mail_send was confirmed): its Message-ID
                                              is taken from the Sent folder (latest letter with that subject and
@@ -12,8 +16,8 @@ Usage:
   maintainer-mail.py list [--json]
 
 Bugzilla stays the first channel (docs/rules.md «Связь с сопровождающими»); a letter is the fallback.
-Letters go through lavtomate `mail_send` from mailbox Etersoft with from "Vitaly Lipatov <lav@altlinux.ru>"
-and an ordinary subject. Nothing is added to the letter: the mark is its Message-ID, which every reply
+Letters go through lavtomate `mail_send` with draft=true (every letter is sent by the user from Drafts)
+from mailbox Etersoft with from "Vitaly Lipatov <lav@altlinux.ru>" and an ordinary subject. Nothing is added to the letter: the mark is its Message-ID, which every reply
 carries in In-Reply-To/References; `poll` searches INBOX for those headers through the lavtomate REST API
 (read only, no confirmation needed). A thread is watched for TRACK_DAYS after the last letter or reply.
 """
@@ -100,8 +104,35 @@ def active(letter):
         return False
 
 
+def drafted(letter):
+    try:
+        return datetime.fromisoformat(letter.get('drafted_at') or '') > datetime.now(timezone.utc) - timedelta(days=TRACK_DAYS)
+    except ValueError:
+        return False
+
+
+def sent_drafts(api, dry_run=False):
+    """Drafts the user has sent since: their Message-ID from Sent, the thread is watched from now on."""
+    with jsonstore.locked(STORE, {'letters': [], 'seen': []}) as data:
+        waiting = [x for x in data.setdefault('letters', []) if not x.get('message_id') and drafted(x)]
+    found = [(letter, mid) for letter in waiting if (mid := sent_message_id(api, letter['subject'], letter['to']))]
+    if dry_run or not found:
+        return found
+    with jsonstore.locked(STORE, {'letters': [], 'seen': []}) as data:
+        for letter, mid in found:
+            for stored in data['letters']:
+                if not stored.get('message_id') and stored.get('drafted_at') == letter.get('drafted_at') \
+                        and stored.get('subject') == letter['subject']:
+                    stored.update(message_id=mid, sent_at=now())
+    for letter, mid in found:
+        history(letter.get('package'), f"- Письмо {', '.join(letter['to'])} отправлено ({now()[:10]}, «{letter['subject']}»)")
+    return found
+
+
 def poll(dry_run=False):
     api = client()
+    for letter, mid in sent_drafts(api, dry_run):
+        print(f"{letter.get('package')}: draft sent, watching {mid}")
     with jsonstore.locked(STORE, {'letters': [], 'seen': []}) as data:
         letters = [x for x in data.setdefault('letters', []) if x.get('message_id') and active(x)]
         seen = set(data.setdefault('seen', []))
@@ -149,11 +180,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     sent = sub.add_parser('sent')
-    sent.add_argument('package')
-    sent.add_argument('--to', required=True, action='append')
-    sent.add_argument('--subject', required=True)
-    sent.add_argument('--task', type=int)
-    sent.add_argument('--bug', type=int)
+    draft = sub.add_parser('draft')
+    for each in (sent, draft):
+        each.add_argument('package')
+        each.add_argument('--to', required=True, action='append')
+        each.add_argument('--subject', required=True)
+        each.add_argument('--task', type=int)
+        each.add_argument('--bug', type=int)
     sent.add_argument('--message-id')
     check = sub.add_parser('poll')
     check.add_argument('--dry-run', action='store_true')
@@ -163,7 +196,15 @@ def main():
 
     from lavtomate_api import LoginRequired
     try:
-        if args.command == 'sent':
+        if args.command == 'draft':
+            with jsonstore.locked(STORE, {'letters': [], 'seen': []}) as data:
+                data.setdefault('letters', []).append({'package': args.package, 'to': args.to, 'subject': args.subject,
+                                                       'task': args.task, 'bug': args.bug, 'from': FROM,
+                                                       'drafted_at': now(), 'replies': []})
+            history(args.package, f"- Черновик письма {', '.join(args.to)} ({now()[:10]}, «{args.subject}»): "
+                                  'в «Черновиках» Etersoft, отправляет пользователь')
+            print(f'draft recorded: {args.subject}')
+        elif args.command == 'sent':
             mid = args.message_id or sent_message_id(client(), args.subject, args.to)
             if not mid:
                 print(f'no letter «{args.subject}» to {", ".join(args.to)} in {SENT}: not sent yet? '
@@ -191,7 +232,7 @@ def main():
                 print(json.dumps(data['letters'], ensure_ascii=False, indent=2))
             else:
                 for letter in data['letters']:
-                    print(f"{letter.get('sent_at') or '-'} {letter['package']} → {', '.join(letter.get('to') or [])}: "
+                    print(f"{letter.get('sent_at') or 'draft ' + (letter.get('drafted_at') or '-')} {letter['package']} → {', '.join(letter.get('to') or [])}: "
                           f"{letter['subject']} ({len(letter.get('replies', []))} replies"
                           f"{'' if active(letter) else ', not watched'})")
     except LoginRequired as error:
