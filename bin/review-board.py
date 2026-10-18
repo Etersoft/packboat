@@ -3439,6 +3439,8 @@ PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace(
 for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
               'ARCHIVE_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
+    # window title: «Packboat · page»
+    globals()[_name] = re.sub(r'<title>(?!Packboat</title>)([^<]+)</title>', r'<title>Packboat · \1</title>', globals()[_name], count=1)
 
 
 def default_port():
