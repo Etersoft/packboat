@@ -302,6 +302,13 @@ def card_packages(item):
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
 
 
+def branch_only(reason):
+    """A package_busy reason made only of tasks in branches (p11, c11f1...), also through a group partner
+    («группа G: P — задача #N EPERM (p11)»): branch tasks do not block a Sisyphus order."""
+    parts = re.sub(r'^группа [^:]+: \S+ — ', '', reason).split('; ')
+    return all(re.fullmatch(r'задача #\d+ \S+ \((?!sisyphus\))[^)]+\)', part) for part in parts)
+
+
 class Board:
     def __init__(self, directory):
         self.directory = directory
@@ -1652,7 +1659,7 @@ class Board:
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
         is refused with the reasons, unless attach: then the order is an addition to that work."""
         found = package_busy.busy([name], self.directory, rows=self.gita_ls()[0]).get(name, [])
-        blocking = [r for r in found if not (r.startswith('задача') and '(sisyphus)' not in r)]
+        blocking = [r for r in found if not branch_only(r)]
         if blocking and not attach:
             return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking), 'busy': blocking}
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -2495,9 +2502,12 @@ const LV={new:'новый пакет',version:'простое обновлени
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 // in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
-function ask(text,input,def,info){return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a');d.querySelector('.q').textContent=text;
- a.style.display=input?'':'none';a.value=def||'';d.querySelector('.c').style.display=info?'none':'';d.returnValue='';
- d.onclose=()=>res(d.returnValue==='ok'?(input?a.value:true):(input?null:false));d.showModal();if(input)a.focus()})}
+// opts: {html, buttons: [[value,label,class]...]} — the answer is then {value,text} or null (submitOrder uses it)
+function ask(text,input,def,info,opts){opts=opts||{};return new Promise(res=>{const d=document.getElementById('ask'),a=d.querySelector('.a'),q=d.querySelector('.q');
+ if(opts.html)q.innerHTML=opts.html;else q.textContent=text;a.style.display=input?'':'none';a.value=def||'';
+ const btns=(opts.buttons||[['cancel','Отмена',''],['ok','OK','primary']]).filter(b=>!(info&&b[0]==='cancel'));
+ d.querySelector('.actions').innerHTML='<span class="spacer"></span>'+btns.map(([v,l,c])=>`<button value="${esc(v)}" class="${esc(c||'')}">${esc(l)}</button>`).join('');d.returnValue='';
+ d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input)a.focus()})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
