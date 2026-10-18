@@ -603,7 +603,7 @@ class Board:
             for p in record['packages']:
                 if p['name'] in names:
                     result.append({'task': record['task'], 'branch': record['branch'], 'state': record['state'],
-                                   'name': p['name'], 'evr': p['evr'],
+                                   'name': p['name'], 'evr': p['evr'], 'behind': bool(p['newer']),
                                    'follow': bool(p['newer'] and str(p['newer']['task']) == str(item['task']))})
         return result
 
@@ -789,6 +789,8 @@ class Board:
             item['docker'] = self.docker_tests(item)
             item['distros'] = self.distros(item)
             item['branch_copies'] = self.branch_copies(item)
+            # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
+            item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
             item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
@@ -2616,7 +2618,15 @@ const DNAME={fedora:'Fedora',aur:'AUR',arch:'Arch',rosa:'ROSA',ubuntu:'Ubuntu',d
 function branchCopiesHtml(t){const b=t.branch_copies||[];if(!b.length)return '';const g=new Map();b.forEach(c=>{const k=c.branch+' '+c.task;if(!g.has(k))g.set(k,[]);g.get(k).push(c)});
  const one=c=>`${esc(c.name)} ${esc(c.evr||'')}${c.follow?' <span class="warn" title="Ветка несёт старый релиз; после этой задачи обновить её (страница «Бранчи» → «Обновить из Сизифа»)">— обновить из этой задачи</span>':''}`;
  return `<div class="distros"><b>В ветках:</b> `+[...g.values()].map(l=>{const c=l[0],fol=l.filter(x=>x.follow);
-  return `${esc(c.branch)} <a href="${TASKURL}${c.task}/" target="_blank">#${c.task}</a> <span class="st ${esc(c.state)}">${esc(c.state)}</span> `+(l.length>3?`<span title="${esc(l.map(x=>x.name+' '+(x.evr||'')).join('\n'))}">${plural(l.length,'пакет','пакета','пакетов')}</span>${fol.length?' · '+fol.map(one).join(', '):''}`:l.map(one).join(', '))}).join(' · ')+'</div>'}
+  return `${esc(c.branch)} <a href="${TASKURL}${c.task}/" target="_blank">#${c.task}</a> <span class="st ${esc(c.state)}">${esc(c.state)}</span> `+(l.some(x=>x.behind)&&!['DONE','COMMITTING'].includes(c.state)?resyncBtn(c.task,l.filter(x=>x.behind).length)+' ':'')+(l.length>3?`<span title="${esc(l.map(x=>x.name+' '+(x.evr||'')).join('\n'))}">${plural(l.length,'пакет','пакета','пакетов')}</span>${fol.length?' · '+fol.map(one).join(', '):''}`:l.map(one).join(', '))}).join(' · ')+'</div>'}
+// the branch task's own card: which Sisyphus release each copy carries; a newer one there → «Обновить из Сизифа»
+function resyncBtn(task,n){return `<button class="sm primary" onclick="branchResync(${task},this)" title="В Сизифе (или в нашей задаче на Сизиф) уже новее: gita add ${task} с новым тегом, gita deps на задачу Сизифа, gita run; коммит — как обычно">Обновить из Сизифа (${n})</button>`}
+async function branchResync(task,btn){if(!await askConfirm('Обновить устаревшие пакеты задачи #'+task+' до релиза из Сизифа (gita add + deps + run)?'))return;
+ btn.disabled=true;btn.innerHTML='<span class="spin"></span>обновляю…';const r=await fetch('/api/branch-resync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
+ toast(r.ok?'Обновлено: #'+task:'Ошибка: '+(j.output||j.error||r.status),8000);btn.disabled=false;btn.textContent='Обновить из Сизифа';load(true)}
+function branchLinkHtml(t){const l=t.branch_link;if(!l||!(l.stale||[]).length)return '';
+ const behind=(l.packages||[]).filter(p=>p.newer);
+ return `<div class="distros"><b>Сизиф новее:</b> `+behind.map(p=>`${esc(p.name)} ${esc(p.evr||'?')} → ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}`).join(', ')+' '+resyncBtn(t.task,behind.length)+'</div>'}
 function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
  return Object.entries(x.packages||{}).map(([n,r])=>{
   if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
@@ -2774,7 +2784,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка для <a href="#card-${tr}">#${tr}</a></span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span></div>
   ${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${aheadHtml(t)}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
