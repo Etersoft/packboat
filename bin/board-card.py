@@ -169,6 +169,8 @@ def update_card(board, args):
         args.level = 'new'
     if not args.dir:  # the card's «Diff коммита» needs the checkouts: find them when not given
         args.dir = [str(d) for d in (settings.package_dir(line.split()[0]) for line in args.package) if d]
+    # a relative --dir (an agent passes «.» from the package checkout) would point at the board's own directory
+    args.dir = [str(Path(d).resolve()) for d in args.dir]
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     if getattr(args, 'source_warnings', None):
