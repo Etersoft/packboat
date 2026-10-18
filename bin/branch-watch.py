@@ -64,7 +64,7 @@ ROOT = Path(__file__).resolve().parent.parent
 import cache  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
-# security fixes go to c11f1 as well; c10f2 and c9f2 are still supported (docs/rules.md)
+# security fixes go to c11f1 and c10f2 as well; c9f2 is still supported (docs/rules.md)
 BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
 CACHE = {}
