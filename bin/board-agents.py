@@ -39,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import hostload  # noqa: E402
 import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
@@ -51,6 +52,11 @@ def now():
 
 def limit():
     return int(settings.get('AGENT_CONCURRENCY') or 4)
+
+
+def busy_host():
+    """Why the host can't take one more building agent now ('' when it can): scripts/hostload.py."""
+    return hostload.busy()
 
 
 def running(agents):
@@ -140,6 +146,12 @@ def take(directory):
     taken = []
     with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
         free = limit() - len(running(agents))
+        reason = busy_host()
+        if reason and free > 0:  # building agents wait for the host to calm down; review/research still go
+            print(f'host busy ({reason}): building jobs stay queued', file=sys.stderr)
+            free = 0
+        elif free > 1:
+            free = 1  # one new building agent at a time: its builds raise the load before the next one is judged
         rest = []
         for job in queue:
             if job.get('kind') in FREE_KINDS or free > 0:
@@ -246,13 +258,16 @@ def main():
                     print(f"{agent['id']}: {agent['description']} ({agent['started']})")
             return 0
         if args.command == 'slots':
-            print(max(0, limit() - len(running(agents))))
+            reason = busy_host()
+            print(0 if reason else max(0, limit() - len(running(agents))))
+            if reason:
+                print(f'host busy: {reason}', file=sys.stderr)
             return 0
         if args.command == 'start':
             if (args.kind not in FREE_KINDS and not args.force and args.id not in {a['id'] for a in running(agents)}
-                    and len(running(agents)) >= limit()):
-                print(f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running): '
-                      f'enqueue {args.id} (board-agents.py enqueue) instead', file=sys.stderr)
+                    and (len(running(agents)) >= limit() or busy_host())):
+                print(f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running) or host busy '
+                      f'({busy_host() or "no"}): enqueue {args.id} (board-agents.py enqueue) instead', file=sys.stderr)
                 return 4
             agents[:] = [a for a in agents if a['id'] != args.id]
             agents.append({'id': args.id, 'description': args.description, 'packages': args.package,
