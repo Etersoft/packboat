@@ -3168,7 +3168,13 @@ function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  $('#chips').innerHTML=[['mine','Мои'],['also','За других'+(DATA.also&&DATA.also.length?' ('+DATA.also.join(', ')+')':'')],['all','Все']].map(([m,l])=>`<span class="${MODE===m?'on':''}" onclick="setMode('${m}')">${esc(l)} · ${cnt[m]}</span>`).join('');
  const list=all.filter(inMode).filter(r=>!f||[r.name,r.evr,r.acl.join(' '),r.reason].join(' ').toLowerCase().includes(f));
  $('#n').textContent=' · '+list.length;$('#upd').textContent=(DATA.refreshing?'обновляется с beehive… ':'')+(DATA.updated?'данные beehive: '+DATA.updated:'');
- $('#rows').innerHTML=DATA.error?`<tr><td colspan="5" class="bad">${esc(DATA.error)}</td></tr>`:list.length?list.map(row).join(''):'<tr><td colspan="5" class="mute">ничего нет</td></tr>'}
+ $('#rows').innerHTML=DATA.error?`<tr><td colspan="5" class="bad">${esc(DATA.error)}</td></tr>`:list.length?ACATS.map(([k,l,tip])=>{const g=list.filter(r=>acat(r)===k);if(!g.length)return '';const shut=FCLOSED.has(k);
+  return `<tr class="cat"><th colspan="5" onclick="toggleCat('${k}')" title="${esc(tip)}" style="cursor:pointer;text-align:left;padding-top:14px">${shut?'▸':'▾'} ${esc(l)} · ${g.length}</th></tr>`+(shut?'':g.map(row).join(''))}).join(''):'<tr><td colspan="5" class="mute">ничего нет</td></tr>'}
+// ACL categories: @core first (its packages stay in @core even with other groups), then @nobody, @everybody, the rest
+const ACATS=[['nobody','@nobody','ACL с @nobody: пакет без сопровождающего'],['everybody','@everybody','ACL с @everybody: исправлять может любой'],['other','Остальные (кроме @core)','ACL без @nobody, @everybody и @core'],['core','@core','ACL с @core: базовая система']];
+function acat(r){const a=r.acl||[];return a.includes('@core')?'core':a.includes('@nobody')?'nobody':a.includes('@everybody')?'everybody':'other'}
+let FCLOSED=new Set();try{FCLOSED=new Set(JSON.parse(localStorage.getItem('rbFtbfsClosed')||'[]'))}catch(e){}
+function toggleCat(k){FCLOSED.has(k)?FCLOSED.delete(k):FCLOSED.add(k);try{localStorage.setItem('rbFtbfsClosed',JSON.stringify([...FCLOSED]))}catch(e){}render()}
 async function load(){const r=await fetch('/api/ftbfs');DATA=await r.json();render();renderAsks()}
 function renderAsks(){const a=DATA.asks||[];$('#asks').innerHTML=a.map(x=>`<div class="aq"><div class="q">${esc(x.text)}</div><div class="m">#${x.id} · ${esc((x.at||'').slice(0,16).replace('T',' '))} · пакетов: ${(x.packages||[]).length} · ${x.status==='done'?'ответ готов':x.status==='requested'?'<span class="spin"></span>агент разбирает…':esc(x.status)}</div>${x.answer?`<div class="a">${esc(x.answer)}</div>`:''}</div>`).join('')}
 async function sendAsk(btn){const text=$('#askq').value.trim();if(!text){toast('Введите вопрос');return}
