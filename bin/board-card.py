@@ -198,7 +198,7 @@ def update_card(board, args):
     for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
         if old and old.get(key):
             card[key] = old[key]
-    for fix in args.upstream or []:  # "TITLE|PROJECT|BUG,BUG" - a fix worth an upstream PR
+    for fix in [f for f in args.upstream or [] if f.strip('| ')]:  # "TITLE|PROJECT|BUG,BUG" - a fix worth an upstream PR (an empty value is skipped)
         title, _, rest = fix.partition('|')
         project, _, bugs = rest.partition('|')
         entries = card.setdefault('upstream', [])
