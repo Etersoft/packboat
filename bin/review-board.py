@@ -3285,6 +3285,7 @@ load();setInterval(load,60000);
 PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Мои PR</title>') + r"""
 .pr td{vertical-align:top;font-size:14px}.pr .repo{color:var(--mute);font-size:12px}.pr .act{color:var(--warn);font-weight:600}
 .chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
+.prpkg{font-size:17px;font-weight:700;margin-bottom:2px}.prpkg a{color:var(--ink);text-decoration:none}.prpkg a:hover{text-decoration:underline}
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 .pr .acts{white-space:nowrap;width:1%}.pr .acts button{display:block;width:100%;margin:0 0 4px}.pr td.dt .nw{white-space:nowrap}.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}
@@ -3324,7 +3325,7 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=' · '+rows.length;
- $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
+ $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td class="dt">${dtHtml(p.created)}</td><td class="dt">${dtHtml(p.updated)}</td>
   <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
