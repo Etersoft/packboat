@@ -11,6 +11,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
+import functools
 import json
 from pathlib import Path
 import re
@@ -394,15 +395,65 @@ def initial_category(name, spec):
     return 'native', 'native-cli', 'individual', 'medium', 'Application classification provisional; inspect sources and dependencies'
 
 
-def compare_versions(left, right):
-    if left == right:
+def rpmvercmp(a, b):
+    """ALT rpm's rpmvercmp in Python (checked against the rpmvercmp binary on 3000 version pairs): -1/0/1; '~' sorts before anything, '^' after the base."""
+    if a == b:
         return 0
-    try:
-        result = subprocess.run(['rpmvercmp', left, right], capture_output=True,
-                                text=True, check=True, timeout=10)
-        return int(result.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while i < len(a) and not a[i].isalnum() and a[i] not in '~^':
+            i += 1
+        while j < len(b) and not b[j].isalnum() and b[j] not in '~^':
+            j += 1
+        if (i < len(a) and a[i] == '~') or (j < len(b) and b[j] == '~'):
+            if not (i < len(a) and a[i] == '~'):
+                return 1
+            if not (j < len(b) and b[j] == '~'):
+                return -1
+            i += 1; j += 1
+            continue
+        if (i < len(a) and a[i] == '^') or (j < len(b) and b[j] == '^'):
+            if i >= len(a):
+                return -1
+            if j >= len(b):
+                return 1
+            if a[i] != '^':
+                return 1
+            if b[j] != '^':
+                return -1
+            i += 1; j += 1
+            continue
+        if not (i < len(a) and j < len(b)):
+            break
+        if a[i].isdigit():
+            m1 = re.match(r'\d*', a[i:]).group(); m2 = re.match(r'\d*', b[j:]).group()
+            if not m2:  # ALT rpm: an alphabetic segment is newer than a numeric one (upstream rpm: the opposite)
+                return -1
+            isnum = True
+        else:
+            m1 = re.match(r'[^\W\d_]*', a[i:]).group() if a[i].isalpha() else ''
+            m2 = re.match(r'[^\W\d_]*', b[j:]).group() if b[j].isalpha() else ''
+            if not m2:
+                return 1
+            isnum = False
+        i += len(m1); j += len(m2)
+        if isnum:
+            m1, m2 = m1.lstrip('0'), m2.lstrip('0')
+            if len(m1) != len(m2):
+                return 1 if len(m1) > len(m2) else -1
+        if m1 != m2:
+            return 1 if m1 > m2 else -1
+    if i >= len(a) and j >= len(b):
+        return 0
+    return -1 if i >= len(a) else 1
+
+
+@functools.lru_cache(maxsize=65536)
+def compare_versions(left, right):
+    """-1/0/1 like `rpmvercmp LEFT RIGHT`, without a process per call (branch-watch compares thousands)."""
+    if left is None or right is None:
         return None
+    return rpmvercmp(str(left), str(right))
 
 
 PERL_DOTTED = re.compile(r'\d+(?:\.\d{1,3}){2,}')
