@@ -1724,6 +1724,22 @@ class Board:
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(note.split())}" if note else '') + "\n")
         return 200, item
 
+    PR_ARCHIVE = settings.state_dir() / 'manifests/pr-archive.json'
+
+    def pr_archive(self, url=None, archive=True, user=None):
+        """{url: {at, user}} of PRs put away on /prs («В архив»); with URL — add or remove it."""
+        if url is None:
+            try:
+                return json.loads(self.PR_ARCHIVE.read_text())
+            except (OSError, ValueError):
+                return {}
+        with locked(self.PR_ARCHIVE, {}) as data:
+            if archive:
+                data[url] = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'user': user}
+            else:
+                data.pop(url, None)
+            return dict(data)
+
     def order_comment(self, ident, text, user):
         """«Прокомментировать» an order: stored with it, written to the package history; an order still in work
         (or sent: the task is on review) goes to the main session as order-comment — it passes the text on
@@ -2127,7 +2143,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/prs':
             self.send(200, PRS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/prs'):
-            self.send(200, {'prs': upstream_prs.pr_list(self.board.directory, force='force=1' in self.path),
+            archived = self.board.pr_archive()
+            prs = [{**p, 'archived': archived.get(p.get('url'))} for p in
+                   upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
+            self.send(200, {'prs': prs,
                             'user': upstream_prs.GITHUB_USER, 'unsent': len(self.board.unsent_upstream())})
         elif self.path == '/archive':
             self.send(200, ARCHIVE_PAGE.encode(), 'text/html; charset=utf-8')
@@ -2318,6 +2337,11 @@ class Handler(BaseHTTPRequestHandler):
                                                    packages=pr.get('packages', []), tasks=pr.get('tasks', []),
                                                    depends_on=[d['url'] for d in pr.get('depends_on', [])],
                                                    text=text, user=self.user))
+        if self.path == '/api/pr-archive':  # /prs «В архив» / «Из архива»: hidden from the other categories
+            url = upstream_prs.pr_url(str(body.get('url', '')))
+            if not url:
+                return self.send(400, {'error': 'нужна ссылка на PR'})
+            return self.send(200, {'archived': self.board.pr_archive(url, bool(body.get('archive', True)), self.user)})
         if self.path == '/api/pr-dep':  # this PR needs that one first (or drop the link)
             try:
                 record = upstream_prs.set_dep(str(body.get('url', '')), str(body.get('on', '')),
@@ -3290,18 +3314,24 @@ try{MODE=localStorage.getItem('rbPrMode')||'open';PF=localStorage.getItem('rbPrF
 // date and time may go on two lines, but neither is broken itself
 const dtHtml=x=>String(x||'').split(' ').map(w=>`<span class="nw">${esc(w)}</span>`).join(' ');
 const active=p=>p.state==='open'&&p.comments>0&&p.updated.slice(0,10)>p.created.slice(0,10);
+// open and nothing new for more than a week (no comment, push or review since)
+const silent=p=>p.state==='open'&&Date.now()-Date.parse(p.updated)>7*86400e3;
+// «В архив»: only in the «Архив» category, «Все» and the rest do not count it
+const inMode=(p,k)=>k==='archive'?!!p.archived:!p.archived&&(k==='all'||(k==='active'?active(p):k==='silent'?silent(p):p.state===k));
 function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
- const cnt=k=>k==='all'?all.length:k==='active'?all.filter(active).length:all.filter(p=>p.state===k).length;
- $('#chips').innerHTML=[['open','Открытые'],['active','С активностью'],['merged','Принятые'],['closed','Закрытые'],['all','Все']].map(([k,l])=>`<span class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l} · ${cnt(k)}</span>`).join('');
- const rows=all.filter(p=>MODE==='all'||(MODE==='active'?active(p):p.state===MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
+ const cnt=k=>all.filter(p=>inMode(p,k)).length;
+ $('#chips').innerHTML=[['open','Открытые'],['active','С активностью'],['silent','Не отвечают больше недели'],['merged','Принятые'],['closed','Закрытые'],['all','Все'],['archive','Архив']].map(([k,l])=>`<span class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l} · ${cnt(k)}</span>`).join('');
+ const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=' · '+rows.length;
  $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td><a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td class="dt">${dtHtml(p.created)}</td><td class="dt">${dtHtml(p.updated)}</td>
   <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
-  <td class="acts"><button class="sm" onclick='prRework(${JSON.stringify(p.url)},${JSON.stringify(p.title)})' title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick='prDep(${JSON.stringify(p.url)})' title="Этот PR требует другого PR (сначала тот)">+ зависимость</button></td></tr>`).join('')
+  <td class="acts"><button class="sm" onclick='prRework(${JSON.stringify(p.url)},${JSON.stringify(p.title)})' title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick='prDep(${JSON.stringify(p.url)})' title="Этот PR требует другого PR (сначала тот)">+ зависимость</button> <button class="sm" onclick='prArchive(${JSON.stringify(p.url)},${!p.archived})' title="${p.archived?'Вернуть PR из архива в обычные категории':'Убрать PR в архив: виден только в категории «Архив», «Все» его не считают'}">${p.archived?'Из архива':'В архив'}</button></td></tr>`).join('')
   :`<tr><td colspan="6" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
+async function prArchive(url,archive){const r=await fetch('/api/pr-archive',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,archive})});
+ if(!r.ok){toast('Ошибка: '+r.status);return}const p=(DATA.prs||[]).find(x=>x.url===url);if(p)p.archived=archive?{at:new Date().toISOString()}:null;toast(archive?'PR в архиве':'PR возвращён из архива');render()}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
 async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';
  const u=$('#unsent');u.hidden=!DATA.unsent;u.textContent='Не отправлено в апстрим: '+DATA.unsent+' →';render()}
