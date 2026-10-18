@@ -2167,11 +2167,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/orders':
             name, text = str(body.get('package', '')).strip(), str(body.get('text', '')).strip()
             source = str(body.get('source', 'api'))
+            source = source if source in ('form', 'queue', 'plan', 'api') else 'api'
             if not re.fullmatch(r'[\w.+-]+', name):
                 return self.send(400, {'error': 'нужно название пакета (буквы, цифры, . + - _)'})
-            return self.send(*self.board.add_order(name, text[:4000], self.user,
-                                                   source if source in ('form', 'queue', 'plan', 'api') else 'api',
-                                                   attach=bool(body.get('attach'))))
+            # an external client gets a busy package attached to the work going on (409 only with "attach": false);
+            # the page asks the user first
+            return self.send(*self.board.add_order(name, text[:4000], self.user, source,
+                                                   attach=bool(body.get('attach', source == 'api'))))
         if self.path == '/api/plan':  # «План на сборку»: add / remove / ordered (after «Собрать» made an order)
             action = str(body.get('action', 'add'))
             if action == 'add':
