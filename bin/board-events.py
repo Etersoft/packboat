@@ -108,6 +108,14 @@ def agents_module():
     return module
 
 
+def failed_tasks():
+    """Our FAILED tasks from the cached task list (girar_tasks; no request of its own)."""
+    import cache
+    import girar_tasks
+    has, tasks, _, _ = cache.status('taskoteka-tasks', json.dumps({'user': girar_tasks.USER}, sort_keys=True), ttl=None)
+    return [t for t in (tasks or []) if t.get('state') == 'FAILED'] if has else []
+
+
 def agent_wakeups(directory):
     """Lines that must wake the session: a free place with jobs queued, agents gone silent (each silence once)."""
     agents = agents_module()
@@ -127,6 +135,16 @@ def agent_wakeups(directory):
             not woke or time.time() - datetime.fromisoformat(woke).timestamp() > SLOT_WAKE):
         lines.append(f'slot: {max(free, 0)} free, {len(queue)} queued — take them: board-agents.py next')
         update(directory, slot_woke=now())
+    failed = failed_tasks()  # our tasks that went FAILED (each try once): nobody may leave them hanging
+    seen_failed = set(data.get('failed_told') or [])
+    new_failed = [t for t in failed if f"{t['id']}@{t['try']}.{t['iter']}" not in seen_failed]
+    for t in new_failed:
+        subs = ' '.join(sorted({(x.get('pkgname') or x.get('dir', '').rsplit('/', 1)[-1].removesuffix('.git'))
+                                for x in (t.get('subtasks') or {}).values() if isinstance(x, dict)} - {''}))
+        lines.append(f"failed: #{t['id']} {t.get('repo')} try {t['try']} FAILED ({subs}): read the log, fix and resend "
+                     '(rework into the same task)')
+    if new_failed:
+        update(directory, failed_told=sorted(seen_failed | {f"{t['id']}@{t['try']}.{t['iter']}" for t in new_failed})[-300:])
     told = set(data.get('stale_told') or [])
     silent = agents.stale(directory)
     for row in silent:
