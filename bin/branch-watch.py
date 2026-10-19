@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
-from altrepo_sync import rdb, versions  # noqa: E402
+from altrepo_sync import branch_versions, rdb, versions  # noqa: E402
 from girar_tasks import build_subtasks, listing, task_full, task_info  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,6 +67,7 @@ import package_groups  # noqa: E402
 import settings  # noqa: E402
 # security fixes go to c11f1 and c10f2 as well; c9f2 is still supported (docs/rules.md)
 BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
+BULK_FROM = 20  # more names than this: whole branch lists instead of per-package RDB requests
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
 CACHE = {}
 
@@ -102,7 +103,10 @@ def rdb_versions(name):
 
 
 def rdb_versions_many(names):
-    """{name: {branch: version-release}} for all names (cached answers reused, the rest requested together)."""
+    """{name: {branch: version-release}} for all names: many names - the whole package lists of Sisyphus and
+    the tracked branches (one RDB request per branch), a few - per package (cached answers reused)."""
+    if len(names) > BULK_FROM:
+        return branch_versions(names, ['sisyphus'] + BRANCHES)
     answers = versions(names)
     return {n: _versions_of(answers.get(n)) for n in names}
 

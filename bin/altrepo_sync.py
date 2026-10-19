@@ -210,6 +210,36 @@ def versions(names, ttl=...):
     return result
 
 
+def branch_packages(branch, ttl=...):
+    """{name: {'version', 'release', 'acl', 'maintainers'}} of all source packages of BRANCH in one request
+    (RDB packageset/repository_packages, ~3 s, cached as 'rdb-branch-packages' 10 min): cheaper than one
+    source_package_versions request per package when many are needed."""
+    import cache
+
+    def fetch():
+        data = rdb('get', '/packageset/repository_packages', {'branch': branch, 'package_type': 'source'}, timeout=180)
+        return {p['name']: {'version': p['version'], 'release': p['release'], 'acl': p.get('acl_list') or [],
+                            'maintainers': p.get('maintainers') or []} for p in data.get('packages', [])}
+    return cache.cached('rdb-branch-packages', branch, fetch, ttl=ttl)
+
+
+def branch_versions(names, branches, ttl=...):
+    """{name: {branch: 'version-release'}} for NAMES in BRANCHES through branch_packages(): one request per
+    branch instead of one per package (a branch whose list fails is left out)."""
+    import cache
+    result = {name: {} for name in names}
+    for branch in branches:
+        try:
+            packages = branch_packages(branch, ttl)
+        except cache.Unavailable:
+            continue
+        for name in names:
+            package = packages.get(name)
+            if package:
+                result[name][branch] = f"{package['version']}-{package['release']}"
+    return result
+
+
 def _raise_or(answer):
     if isinstance(answer, BaseException):
         raise answer

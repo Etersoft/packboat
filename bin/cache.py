@@ -51,6 +51,7 @@ TTL = {
     'girar-listing': 5 * 60,        # git.altlinux.org/tasks/N/build/ listings
     'girar-acl': DAY,               # ssh girar acl BRANCH NAME show
     'rdb-versions': 10 * 60,        # source_package_versions
+    'rdb-branch-packages': 10 * 60,  # all source packages of a branch at once (altrepo_sync.branch_packages)
     'rdb-rdeps': 12 * HOUR,         # what_depends_src
     'rdb-bugs': 12 * HOUR,          # bugs of a package
     'rdb-my-bugs': HOUR,            # bugs by maintainer
