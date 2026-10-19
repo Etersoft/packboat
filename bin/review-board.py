@@ -3179,7 +3179,7 @@ function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)|
  const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
 // ACL of the card's packages (girar, branch of the task): own packages plain, others highlighted
 function aclHtml(t){const a=t.acl||{},ks=Object.keys(a);if(!ks.length)return '';const me=(WHO||'').split('@')[0];
- const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:
+ const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:!m.length?`<span class="mute" title="В ACL ветки пакета нет: новый пакет">${ks.length>1?esc(n)+': ':''}нет (новый)</span>`:
   `<span class="${m[0]===me||!me?'':'acl-other'}" title="ACL ${esc(n)}: ${esc(m.join(' '))}">${ks.length>1?esc(n)+': ':''}${m.slice(0,4).map(x=>x===me?`<b>${esc(x)}</b>`:esc(x)).join(' ')}${m.length>4?' …':''}</span>`;
  return `<span class="badge acl" title="ACL пакетов в ${esc((t.live||{}).branch||'sisyphus')}">ACL: ${ks.map(n=>one(n,a[n])).join('; ')}</span>`}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
