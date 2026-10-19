@@ -2982,7 +2982,8 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${(()=>{const al=(LASTS||{}).allowed||{},[k,label,cls]=stopBtn(al,st,'Удалить');const ok=(al[k]||[]).includes(st);
    return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(st)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc((t.live||{}).branch||'')}',this)">${k==='cancel'?'Отменить':label}</button>`})()}
   ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div></div>`}
-async function commit(task,btn){const message=await askPrompt('gita commit '+task+'\nКомментарий для -m (необязательно; пусто — без -m):','');if(message===null)return;btn.disabled=true;btn.textContent='…';
+async function commit(task,btn){const cur=(((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===task)||{live:{}}).live.message||'';
+ const message=await askPrompt('gita commit '+task+'\nСообщение задачи для -m (в историю репозитория; без имени и версии пакета: «security fixes», «fix CVE-…»; пусто — без -m):',cur);if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
 let rwTask=0,rwHold=false;function rework(task){rwTask=task;rwPkg='';rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}

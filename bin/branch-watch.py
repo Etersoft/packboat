@@ -765,6 +765,10 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     branch lacks) go first as `copy` subtasks, DELETES (packages to remove from the branch) last;
     INTO: add to that open branch task instead of a new one (releases it already carries are skipped);
     run test-only, or committed with COMMIT; returns (rc, new_task, log)."""
+    bad = [n for n in list(names) + list(extra_copies) if message and n.lower() in message.lower()]
+    if bad:  # the message goes to the repository history; the task already names the packages (docs/rules.md)
+        return 1, None, [f"сообщение задачи без имени и версии пакета ({', '.join(bad)}): "
+                         "«security fixes» (несколько CVE), «fix CVE-…» (одна), иначе коротко суть"]
     data = {row['name']: row for row in rows(directory, gita_rows, committed_tasks, [branch])}
     log, adds, deps = [], [['copy', name] for name in extra_copies], set()
     sis_open = open_sisyphus(gita_rows)
