@@ -2641,7 +2641,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div id="toast"></div>
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
-function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};load()}
+function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};renderReview(true);load()}  // a filter change redraws from scratch: no greyed «gone» cards
 // the stop button: cancel for a running or queued task, remove otherwise
 const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
 const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: проверочная сборка (test-only) — в репозиторий НЕ попадёт; отправить — commit',crun:'gita commit: повторить отправку в репозиторий (не test-only) — после approve или сбоя',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
