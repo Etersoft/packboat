@@ -263,6 +263,20 @@ def gitery_tag_id(name, evr, fresh=False):
         return None  # unknown: not a reason to call the copy stale
 
 
+def gears_tag_id(name, evr):
+    """Object id of tag EVR in /gears (what Sisyphus built from), '' without it, None when unknown."""
+    def fetch():
+        result = subprocess.run(['git', 'ls-remote', f'https://git.altlinux.org/gears/{name[0]}/{name}.git',
+                                 f'refs/tags/{evr}'], capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise cache.Unavailable(f'git ls-remote gears {name} failed')
+        return result.stdout.split()[0] if result.stdout.strip() else ''
+    try:
+        return cache.cached('gitery-tag', f'gears:{name}={evr}', fetch)
+    except cache.Unavailable:
+        return None
+
+
 def tag_exists(name, evr):
     """Whether the personal gitery repo has tag EVR; a failed ssh (many in a row get refused now and then)
     is retried, only a clean answer counts."""
@@ -893,10 +907,17 @@ def links(gita_rows, fresh=False):
                     newer = c
             newer = {'evr': newer[0], 'task': newer[1]} if newer else None
             if not newer and kind == 'build' and tag_ids.get(name):  # same release, but the tag was made again
-                current = gitery_tag_id(name, evr, fresh)
-                if current and current != tag_ids[name]:
-                    newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
-                             'retagged': True}
+                if evr == sisyphus:
+                    # Sisyphus already built this release: the branch must carry that very source (girar refuses
+                    # another one, "source id check FAILED"), i.e. the /gears tag, whatever the personal tag is now
+                    built = gears_tag_id(name, evr)
+                    if built and built != tag_ids[name]:
+                        newer = {'evr': evr, 'task': 'sisyphus', 'retagged': True, 'copy': True}
+                else:
+                    current = gitery_tag_id(name, evr, fresh)
+                    if current and current != tag_ids[name]:
+                        newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
+                                 'retagged': True}
             packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source, 'newer': newer,
                              'sisyphus': sisyphus,  # what Sisyphus has now
                              'source_state': open_state.get(source) if isinstance(source, int) else None})
@@ -926,13 +947,14 @@ def resync(task, gita_rows, dry_run=False):
             continue
         if waits:
             deps.add(waits)
-        what = ['build', f'{name}.git={evr}'] if tag_exists(name, evr) else ['copy', name]
+        what = ['copy', name] if newer.get('copy') else \
+            ['build', f'{name}.git={evr}'] if tag_exists(name, evr) else ['copy', name]
         if what[0] == 'copy' and newer['task'] != 'sisyphus':
             log.append(f'{name}: {evr} is only in our Sisyphus task #{newer["task"]} without a tag in gitery - skipped')
             continue
         if newer['task'] != 'sisyphus':
             deps.add(newer['task'])
-        log.append(f"{name}: {package['evr']} -> {evr}{' (tag made again)' if newer.get('retagged') else ''} "
+        log.append(f"{name}: {package['evr']} -> {evr}{' (the source Sisyphus built, from /gears)' if newer.get('copy') else ' (tag made again)' if newer.get('retagged') else ''} "
                    f"({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
         if not dry_run:
             result = run(['gita', 'add', str(task), *what], log)
