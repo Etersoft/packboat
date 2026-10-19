@@ -2525,9 +2525,9 @@ PAGE = r'''<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/static/icon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/static/icon-32.png">
 <title>Задачи на проверку</title>
 <style>
-:root{--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;
+:root{--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;--perm:#7a4fd0;
 --l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229;--l4:#e6effc;--l4i:#1f4f9a}
-@media (prefers-color-scheme:dark){:root{--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;
+@media (prefers-color-scheme:dark){:root{--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;--perm:#b393ff;
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
@@ -2563,7 +2563,7 @@ button:disabled{opacity:.5;cursor:default}
 .badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
 .lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}
 .st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
-.st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED,.st.EPERM{color:var(--bad);border-color:var(--bad)}
+.st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED{color:var(--bad);border-color:var(--bad)}.st.EPERM{color:var(--perm);border-color:var(--perm)}
 .st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
 .comment{margin:10px 0 12px;white-space:pre-wrap}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.spacer{flex:1}
