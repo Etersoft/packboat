@@ -2372,6 +2372,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
+        elif self.path.startswith('/api/card-ids'):  # tasks having a board card: history links go to /review#card-N
+            self.send(200, {'tasks': [t['task'] for t in self.board.review() if isinstance(t, dict) and str(t.get('task', '')).isdigit()]})
         elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
             self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status()})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
@@ -2748,7 +2750,38 @@ dialog::backdrop{background:rgba(0,0,0,.35)}textarea{width:100%;min-height:140px
 pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border-radius:8px;max-height:50vh;overflow:auto}
 button.sm{padding:3px 9px;font-size:13px;margin:0 3px 3px 0}button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad)}
 .acts{white-space:nowrap}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
-dialog#hist{width:min(1000px,96vw)}
+dialog#hist{width:min(1180px,96vw)}
+.hmd{font-size:14px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word}.hmd p{margin:4px 0}
+.hbar{position:sticky;top:-18px;z-index:3;background:var(--card);padding:10px 0 8px;margin:-4px 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+.hbar input[type=search]{flex:1;min-width:160px;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+.hbar button.sm{margin:0}.hnl{display:flex;gap:4px;align-items:center;white-space:nowrap;color:var(--mute);font-size:13px}
+.hsec{border:1px solid var(--line);border-radius:10px;margin:0 0 10px}
+.hsec>summary{cursor:pointer;padding:8px 12px;font-weight:600;list-style:none;display:flex;gap:10px;align-items:baseline;justify-content:space-between}
+.hsec>summary::-webkit-details-marker{display:none}.hsec>summary .hst::before{content:"▸ ";color:var(--mute)}.hsec[open]>summary .hst::before{content:"▾ "}
+.hsec[open]>summary{border-bottom:1px solid var(--line);background:var(--bg);border-radius:10px 10px 0 0}
+.hcnt{color:var(--mute);font-weight:400;font-size:12px}.hbody{padding:6px 12px 10px}
+.hh{margin:12px 0 4px;font-size:14px;color:var(--mute);text-transform:none}.hh1{font-size:16px;color:var(--ink)}
+.hli{position:relative;margin:3px 0;padding-left:calc(14px + var(--l,0)*18px)}
+.hli::before{content:"•";position:absolute;left:calc(2px + var(--l,0)*18px);color:var(--mute)}
+.hli.l2::before,.hli.l4::before{content:"–"}.hnum{color:var(--mute);margin-left:-12px}
+.hli .hli{margin-left:0}.hcont{padding-left:calc(14px + var(--l,1)*18px);color:var(--ink)}
+.hdate{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute);margin-right:6px;white-space:nowrap}
+.hdec{margin:6px 0 6px calc(var(--l,0)*18px);padding:7px 11px 7px 12px;border-left:4px solid var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--card));border-radius:0 8px 8px 0}
+.hdec::before{display:none}.hdl{font-weight:700;color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+.hdq{margin:2px 0;color:var(--mute)}.hda{font-weight:600}
+.hbadge{display:inline-block;font-size:12px;font-weight:600;padding:0 7px;border-radius:9px;border:1px solid var(--line)}
+.hb-new{color:var(--ok);border-color:var(--ok)}.hb-del{color:var(--mute)}
+.hs{font-size:12px;font-weight:700;padding:0 6px;border-radius:5px;border:1px solid currentColor;white-space:nowrap}
+.hs-bad{color:var(--bad)}.hs-ok{color:var(--ok)}.hs-perm{color:var(--perm)}.hs-warn{color:var(--warn)}.hs-acc{color:var(--accent)}
+.herr{color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent);border-radius:4px;padding:0 3px}
+.hmd code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.hmd code.hpath{color:var(--accent)}.hmd code.hhash{color:var(--mute)}
+.hmd a.ht,.hmd a.hb,.hmd a.hu-link{text-decoration:none;font-weight:600}.hmd a.hg{font-size:11px;color:var(--mute);margin-left:1px;text-decoration:none}
+.hmd a.hb{color:var(--warn)}.hmd a.hu-link{font-weight:400;text-decoration:underline;text-decoration-color:var(--line)}
+.htw{overflow-x:auto;margin:6px 0}.ht-tab{border-collapse:collapse;width:100%;font-size:13px;border:0;background:transparent}
+.ht-tab th,.ht-tab td{border:1px solid var(--line);padding:4px 8px;vertical-align:top;text-align:left}.ht-tab th{background:var(--bg);color:var(--mute)}
+pre.hcode,pre.hraw{white-space:pre-wrap;word-break:break-word;max-height:none;margin:6px 0}
+.hq{margin:4px 0;padding:2px 10px;border-left:3px solid var(--line);color:var(--mute)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 .rework{border-left:3px solid var(--warn);padding:6px 10px;margin:0 0 12px;background:var(--bg);border-radius:6px;font-size:14px}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
@@ -2809,7 +2842,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin-top:0;margin-bottom:10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
 <div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel">Отмена</button><button id="rwsend" value="send" class="primary" title="Отправить комментарий агенту (Ctrl+Enter)">Отправить</button></div></form></dialog>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><div id="htext" class="hmd"></div><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><pre class="q" style="white-space:pre-wrap;font:inherit;margin:0 0 10px"></pre><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"><span class="spacer"></span><button value="cancel" class="c">Отмена</button><button value="ok" class="primary">OK</button></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -3168,7 +3201,106 @@ $('#rework').addEventListener('close',async()=>{if($('#rework').returnValue!=='s
   :rwTask?await fetch('/api/rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:rwTask,text})})
   :await fetch('/api/package-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:rwPkg,text})});
  toast(r.ok?(rwHold?'Отложено: '+rwPkg:'Передано агенту: '+(rwTask?'#'+rwTask:rwPkg)):'Ошибка отправки');rwPkg='';if(rwHold){rwHold=false;loadQueue();load();loadWork()}});
-async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');$('#htitle').textContent=n;$('#htext').innerHTML='<span class="spin"></span> загрузка истории…';if(!$('#hist').open)$('#hist').showModal();const r=await fetch('/history/'+encodeURIComponent(n));$('#htext').textContent=r.ok?await r.text():'нет истории'}
+const HX=(()=>{
+ const E=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ let CARDS=null,toks=[],ST={name:'',md:'',K:new Set(),raw:false};
+ const getCards=()=>CARDS||(CARDS=fetch('/api/card-ids').then(r=>r.ok?r.json():{tasks:[]}).then(j=>new Set((j.tasks||[]).map(Number))).catch(()=>new Set()));
+ const stash=h=>{toks.push(h);return '\u0001'+(toks.length-1)+'\u0002'};
+ const taskL=(n,K)=>stash(K.has(+n)?`<a class="ht" href="/review#card-${n}" title="карточка задачи на доске">#${n}</a><a class="hg" href="https://git.altlinux.org/tasks/${n}/" target="_blank" rel="noopener" title="задача в girar">↗</a>`:`<a class="ht" href="https://git.altlinux.org/tasks/${n}/" target="_blank" rel="noopener" title="задача в girar">#${n}</a>`);
+ const bugL=n=>stash(`<a class="hb" href="https://bugzilla.altlinux.org/${n}" target="_blank" rel="noopener" title="баг ${n} в ALT Bugzilla">#${n}</a>`);
+ const SC={FAILED:'bad',TESTED:'ok',DONE:'ok',EPERM:'perm',POSTPONED:'warn',AWAITING:'warn',BUILDING:'acc'};
+ function inl(raw,K){
+  toks=[];let s=E(raw);
+  s=s.replace(/`([^`]+)`/g,(m,c)=>stash(`<code>${c}</code>`));
+  s=s.replace(/https?:\/\/[^\s<>\u0001]+/g,u=>{let t='';for(;;){const m=u.match(/(&quot;|[.,;:!?\]»'])$/)||(!u.includes('(')&&u.match(/\)$/));if(!m)break;t=m[0]+t;u=u.slice(0,-m[0].length)}
+   const g=u.match(/^https?:\/\/github\.com\/([^\/]+\/[^\/]+)\/(?:pull|issues)\/(\d+)/);const lab=g?g[1]+'#'+g[2]:u.replace(/^https?:\/\//,'');
+   return stash(`<a class="hu-link" href="${u.replace(/&amp;/g,'&').replace(/&/g,'&amp;')}" target="_blank" rel="noopener">${lab}</a>`)+t});
+  s=s.replace(/\*\*([^*\n]+)\*\*/g,(m,c)=>stash(`<b>${c}</b>`));
+  s=s.replace(/(баг[иаов]*|bugs?|closes:?)(\s*)((?:\(?#?\d{4,6}\)?)(?:\s*(?:,|и|and)\s*#?\d{4,6})*)/gi,(m,k,sp,l)=>k+sp+l.replace(/#?(\d{4,6})/g,(x,n)=>bugL(n)));
+  s=s.replace(/(задач[аиуе]?|tasks?|таск[а-я]*)(\s+)((?:#?\d{6})(?:(?:,|\s+и|\s+and|\s*\/)\s*#?\d{6})*)/gi,(m,k,sp,l)=>k+sp+l.replace(/#?(\d{6})/g,(x,n)=>taskL(n,K)));
+  s=s.replace(/(?<![\w&;\/])#(\d{6})\b/g,(m,n)=>taskL(n,K));
+  s=s.replace(/(?<![\w&;\/])#(\d{5})\b/g,(m,n)=>bugL(n));
+  s=s.replace(/\b(FAILED|TESTED|DONE|EPERM|POSTPONED|AWAITING|BUILDING)\b/g,(m,w)=>stash(`<span class="hs hs-${SC[w]}">${w}</span>`));
+  s=s.replace(/(не удалось|Не удалось|ошибка сборки|failed to|Error:|error:|FTBFS|упал[а-я]*)/g,m=>stash(`<span class="herr">${m}</span>`));
+  s=s.replace(/(?<![\w\/.~-])((?:~|\/[\w.@+-]+)(?:\/[\w.@+-]+)+\/?)/g,(m,p)=>stash(`<code class="hpath">${p}</code>`));
+  s=s.replace(/(?<![\w\/.-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])([0-9a-f]{7,12}|[0-9a-f]{40})(?![\w.-])/g,m=>stash(`<code class="hhash">${m}</code>`));
+  return s.replace(/\u0001(\d+)\u0002/g,(m,i)=>toks[+i]);
+ }
+ const DATE=/^(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?(?:\s*UTC)?)(?=$|[\s:,;.)-])/;
+ function itemHtml(txt,K){
+  let m;
+  if(m=txt.match(/^Решение пользователя\s*(.*?)\s*на «(.*?)»:\s*(.*)$/s)){
+   const own=m[3].match(/^свой ответ\s*[—-]\s*(.*)$/s);
+   return {cls:' hdec',html:`<span class="hdl">Решение пользователя</span> <span class="mute">${E(m[1])}</span><div class="hdq">«${E(m[2])}»</div><div class="hda">${own?'<span class="mute">свой ответ:</span> ':''}${inl(own?own[1]:m[3],K)}</div>`};
+  }
+  if(txt.startsWith('Решение пользователя'))return {cls:' hdec',html:inl(txt,K)};
+  if(m=txt.match(/^Стенд #(\d+) (заведён|удалён)(.*)$/s))return {cls:'',html:`<span class="hbadge ${m[2]==='заведён'?'hb-new':'hb-del'}">${m[2]==='заведён'?'+':'−'} стенд #${m[1]}</span> <span class="mute">${m[2]}</span>${inl(m[3],K)}`};
+  let d='';const dm=txt.match(DATE);let dated=false;
+  if(dm){d=`<span class="hdate">${E(dm[1])}</span>`;txt=txt.slice(dm[0].length);dated=true}
+  return {cls:'',html:d+inl(txt,K),dated};
+ }
+ function parse(md,K,newest){
+  const L=md.replace(/\r/g,'').split('\n'),secs=[{h:null,units:[]}];let cur=secs[0],item=null,para=null,stack=[],i=0;
+  const add=(html,o={})=>{const u={html,dated:!!o.dated,item:!!o.item};cur.units.push(u);return u};
+  const lvl=ind=>{while(stack.length&&stack[stack.length-1]>ind)stack.pop();if(!stack.length||stack[stack.length-1]<ind)stack.push(ind);return stack.length-1};
+  while(i<L.length){
+   const line=L[i];let m;
+   if(!line.trim()){item=null;para=null;stack=[];i++;continue}
+   if(m=line.match(/^\s*```/)){const b=[];i++;while(i<L.length&&!/^\s*```/.test(L[i]))b.push(L[i++]);i++;add(`<pre class="hcode">${E(b.join('\n'))}</pre>`);item=para=null;continue}
+   if(/^\s*\|/.test(line)){const rows=[];while(i<L.length&&/^\s*\|/.test(L[i]))rows.push(L[i++]);
+    const cells=r=>r.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(c=>c.trim());
+    const sep=rows.length>1&&/^[\s|:-]+$/.test(rows[1]);const head=sep?cells(rows[0]):null,body=rows.slice(sep?2:0).map(cells);
+    add(`<div class="htw"><table class="ht-tab">${head?`<thead><tr>${head.map(c=>`<th>${inl(c,K)}</th>`).join('')}</tr></thead>`:''}<tbody>${body.map(r=>`<tr>${r.map(c=>`<td>${inl(c,K)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);item=para=null;continue}
+   if(m=line.match(/^(#{1,6})\s+(.*)$/)){
+    const n=m[1].length,o=itemHtml(m[2],K);
+    if(n===2){cur={h:o.html,units:[]};secs.push(cur)}else add(`<h${Math.min(n+1,6)} class="hh hh${n}">${o.html}</h${Math.min(n+1,6)}>`);
+    item=para=null;stack=[];i++;continue}
+   if(m=line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/)){
+    const ind=m[1].replace(/\t/g,'    ').length,n=lvl(ind),o=itemHtml(m[3],K),mk=/\d/.test(m[2])?m[2]:'';
+    const h=`<div class="hli l${Math.min(n,6)}${o.cls}" style="--l:${Math.min(n,6)}">${mk?`<span class="hnum">${E(mk)}</span> `:''}${o.html}</div>`;
+    if(n>0&&item)item.html+=h;else item=add(h,{dated:o.dated,item:true});
+    para=null;i++;continue}
+   if(m=line.match(/^>\s?(.*)$/)){add(`<blockquote class="hq">${inl(m[1],K)}</blockquote>`);i++;continue}
+   const ind=line.match(/^\s*/)[0].length;
+   if(item&&ind>0){item.html+=`<div class="hcont" style="--l:${Math.max(stack.length-1,0)+1}">${inl(line.trim(),K)}</div>`;i++;continue}
+   if(para)para.html=para.html.replace(/<\/p>$/,'<br>'+inl(line.trim(),K)+'</p>');else para=add(`<p>${inl(line.trim(),K)}</p>`);
+   i++;
+  }
+  const rev=us=>{const out=[];let run=[];const fl=()=>{out.push(...run.reverse());run=[]};for(const u of us){if(u.dated)run.push(u);else{fl();out.push(u)}}fl();return out};
+  let list=secs;
+  if(newest){list=[secs[0],...secs.slice(1).reverse()];list.forEach(s=>s.units=rev(s.units))}
+  const many=list.length>8;
+  return list.filter(s=>s.units.length||s.h).map((s,k)=>{const body=s.units.map(u=>`<div class="hu">${u.html}</div>`).join('');
+   if(s.h===null)return `<div class="hpre">${body}</div>`;
+   return `<details class="hsec"${!many||k<=3?' open':''}><summary><span class="hst">${s.h}</span><span class="hcnt">${s.units.filter(u=>u.item).length||''}</span></summary><div class="hbody">${body}</div></details>`}).join('');
+ }
+ let newest=true;try{newest=localStorage.getItem('rbHistNewest')!=='0'}catch(e){}
+ async function draw(){
+  const out=$('#hout');if(!out)return;
+  if(ST.raw){out.innerHTML=`<pre class="hraw">${E(ST.md)}</pre>`;return}
+  out.innerHTML=parse(ST.md,ST.K,newest);filter();
+ }
+ function filter(){
+  const q=($('#hq')||{value:''}).value.trim().toLowerCase(),out=$('#hout');if(!out||ST.raw)return;
+  out.querySelectorAll('.hu').forEach(u=>u.hidden=!!q&&!u.textContent.toLowerCase().includes(q));
+  out.querySelectorAll('details.hsec').forEach(d=>{const any=!!d.querySelector('.hu:not([hidden])'),hm=d.querySelector('summary').textContent.toLowerCase().includes(q);
+   if(q){d.hidden=!any&&!hm;if(hm&&!any)d.querySelectorAll('.hu').forEach(u=>u.hidden=false);if(any||hm)d.open=true}else d.hidden=false});
+ }
+ async function show(name,md){
+  const box=$('#htext');
+  if(md===null){box.innerHTML='<div class="mute">нет истории</div>';return}
+  ST={name,md,K:await getCards(),raw:false};
+  box.innerHTML=`<div class="hbar"><input type="search" id="hq" placeholder="поиск по истории" autocomplete="off"><label class="hnl" title="Свежие записи сверху: секции и датированные пункты в обратном порядке"><input type="checkbox" id="hnew"${newest?' checked':''}> сначала новые</label><button class="sm" id="hfold" title="Свернуть/развернуть все секции">свернуть</button><button class="sm" id="hraw" title="Исходный текст markdown — для копирования">Как текст</button><button class="sm" id="hcopy" hidden>Копировать</button></div><div id="hout"></div>`;
+  $('#hq').oninput=filter;
+  $('#hnew').onchange=e=>{newest=e.target.checked;try{localStorage.setItem('rbHistNewest',newest?'1':'0')}catch(x){}draw()};
+  $('#hfold').onclick=e=>{const ds=[...document.querySelectorAll('#hout details.hsec')],open=ds.some(d=>d.open);ds.forEach(d=>d.open=!open);e.target.textContent=open?'развернуть':'свернуть'};
+  $('#hraw').onclick=e=>{ST.raw=!ST.raw;e.target.textContent=ST.raw?'Разметка':'Как текст';$('#hcopy').hidden=!ST.raw;$('#hq').disabled=ST.raw;$('#hnew').disabled=ST.raw;$('#hfold').disabled=ST.raw;draw()};
+  $('#hcopy').onclick=async e=>{try{await navigator.clipboard.writeText(ST.md);e.target.textContent='Скопировано'}catch(x){const r=document.createRange();r.selectNodeContents($('#hout pre'));getSelection().removeAllRanges();getSelection().addRange(r);e.target.textContent='Выделено'}setTimeout(()=>e.target.textContent='Копировать',1500)};
+  draw();
+ }
+ return {show,parse,inl};
+ })();
+async function showHist(n){$('#htext').style.display='';$('#hdiff').innerHTML='';$('#hist').classList.remove('wide');$('#htitle').textContent=n;$('#htext').innerHTML='<span class="spin"></span> загрузка истории…';if(!$('#hist').open)$('#hist').showModal();const r=await fetch('/history/'+encodeURIComponent(n));HX.show(n,r.ok?await r.text():null)}
 let WHO='',AUTH={};function authHelp(){const p=AUTH.principal||'ИМЯ@REALM',d=AUTH.domain||location.hostname;showInfo('Действия доступны только после входа через Kerberos.\n\n1. Проверьте билет: klist\n2. Если билета нет: kinit '+p+'\n3. Firefox: about:config -> network.negotiate-auth.trusted-uris = '+d+'\n4. Откройте страницу по полному имени: http://'+(AUTH.fqdn||location.hostname)+':'+location.port+'/ и обновите её')}
 async function checkAuth(){const a=document.getElementById('auth');let j={};try{const r=await fetch('/api/whoami',{credentials:'include'});j=await r.json()}catch(e){}
  WHO=j.user||'';AUTH=j.help||{};const ok=!j.kerberos||(j.authenticated&&j.allowed);document.body.classList.toggle('noauth',!ok);
@@ -3413,7 +3545,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 <details id="updbox" style="margin-top:16px"><summary id="updh" style="cursor:pointer;font-weight:600" title="Пакеты UPDATE_ALSO_FOR с новой версией в апстриме: автоматически не обновляются, только по кнопке «Обновить» (дальше обычная процедура: агент, сборка, тесты, задача на проверку)">Обновления пакетов подопечных</summary>
 <table class="mt" style="margin-top:8px"><thead><tr><th>Пакет</th><th>За кого</th><th>Версия</th><th>Состояние</th><th></th></tr></thead><tbody id="updates"></tbody></table></details>
 </main>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><div id="htext" class="hmd"></div><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -3708,7 +3840,7 @@ ARCHIVE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на �
 #af{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 .arch td{vertical-align:top}.arch .upstream,.arch .bugs{margin:6px 0 0}.arch tr{scroll-margin-top:calc(var(--tb,64px) + 12px)}
 #upstream{margin-bottom:8px}#upstream table td{vertical-align:top}#upstream .q{display:block;font-size:13px}#more{margin:10px 0}
-dialog#ask{width:min(760px,96vw)}dialog#hist{width:min(1000px,96vw)}
+dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /archive Перечитать архив (карточки, итоги задач в girar)@@
 <header><h1>Архив задач<span id="n"></span></h1><span class="spacer"></span><input id="af" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off"></header>
@@ -3719,12 +3851,12 @@ dialog#ask{width:min(760px,96vw)}dialog#hist{width:min(1000px,96vw)}
 <tbody id="rows"><tr><td colspan="3" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
 <div id="more"></div>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
-<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><pre id="htext"></pre><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
+<dialog id="hist"><h3 style="margin:0 0 8px" id="htitle"></h3><div id="htext" class="hmd"></div><div id="hdiff"></div><div class="actions"><span class="spacer"></span><button onclick="hist.close()" title="Закрыть окно">Закрыть</button></div></dialog>
 <div id="toast"></div>
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 """ + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
-                       'function pkgEntry', 'function pkgsHead', 'async function showHist')) + r"""
+                       'function pkgEntry', 'function pkgsHead', 'const HX=', 'async function showHist')) + r"""
 const GIRAR='https://git.altlinux.org/tasks/';
 let DATA=null,AF='',LIMIT=100,JUMPED=false,TIMER=null;try{AF=localStorage.getItem('rbArchFilter')||''}catch(e){}
 const target=()=>location.hash.startsWith('#card-')?parseInt(location.hash.slice(6),10):0;
