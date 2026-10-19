@@ -3130,7 +3130,9 @@ function commentHtml(c,key){const s=String(c||''),i=s.search(/\n[ \t]*\n/);if(i<
 // "NAME OLD -> NEW", "NAME -> NEW", "NAME new -> VER", "NAME VER (new package)", "NAME VER"
 function pkgEntry(e){const w=String(e).split(' '),a=w.indexOf('->');
  if(w[0]==='delete'&&w[1])return {name:w[1],old:w.slice(2).join(' '),nw:'удаление'};  // «delete NAME [EVR]»: a removal subtask
- return a>0?{name:w[0],old:w.slice(1,a).join(' '),nw:w.slice(a+1).join(' ')}:{name:w[0],old:'',nw:w.slice(1).join(' ')}}
+ const old=a>0?w.slice(1,a).join(' '):'';
+ // «NAME new -> V» / «NAME - -> V»: a new package, not in the repository yet (no packages.altlinux.org page)
+ return a>0?{name:w[0],old:/^(new|-|—|none)$/i.test(old)?'':old,nw:w.slice(a+1).join(' ')}:{name:w[0],old:'',nw:w.slice(1).join(' ')}}
 // one row per package of a card: version, docker test, dependants, other distributions (links to their packaging)
 // a branch task's package: the Sisyphus release it copies (branch-watch.py links) — the «Сизиф» column
 function sisCell(t,n){const p=((t.branch_link||{}).packages||[]).find(x=>x.name===n);if(!p)return '<td class="mute">—</td>';
