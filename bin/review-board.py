@@ -960,6 +960,71 @@ class Board:
                 print(f'action history: {type(error).__name__}: {error}', flush=True)
         return record
 
+    GITERY_SCAN_HOURS = 24
+
+    def gitery_file(self):
+        return self.directory / 'evidence/gitery-cleanup.json'
+
+    def gitery_status(self):
+        """Last scan of removable gitery repos (gitery-cleanup.py) and the running action, for the quota table."""
+        try:
+            data = json.loads(self.gitery_file().read_text())
+        except (OSError, ValueError):
+            data = {}
+        return {**data, 'busy': getattr(self, 'gitery_busy', '')}
+
+    def gitery_scan(self, force=False):
+        """Re-scan in the background when the last scan is older than a day (or FORCE): `gitery-cleanup.py --json`."""
+        data = self.gitery_status()
+        fresh = data.get('at') and time.time() - datetime.fromisoformat(data['at']).timestamp() < self.GITERY_SCAN_HOURS * 3600
+        if getattr(self, 'gitery_busy', '') or (fresh and not force):
+            return
+        self.gitery_busy = 'scan'
+
+        def work():
+            try:
+                out = subprocess.run([sys.executable, str(ROOT / 'scripts/gitery-cleanup.py'), '--include-srpm', '--sizes',
+                                      '--json'], capture_output=True, text=True, timeout=3600).stdout
+                rows = json.loads(out or '[]')
+                removable = sorted(({k: r.get(k) for k in ('name', 'tag', 'mb', 'why')} for r in rows
+                                    if r.get('state') == 'published'), key=lambda r: -(r.get('mb') or 0))
+                counts = {}
+                for r in rows:
+                    counts[r['state']] = counts.get(r['state'], 0) + 1
+                with locked(self.gitery_file(), {}) as data:
+                    data.clear()
+                    data.update({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'counts': counts,
+                                 'removable': removable, 'mb': round(sum(r.get('mb') or 0 for r in removable))})
+            except Exception as error:
+                print(f'gitery scan: {type(error).__name__}: {error}', flush=True)
+            finally:
+                self.gitery_busy = ''
+        threading.Thread(target=work, daemon=True).start()
+
+    def gitery_delete(self, names, user):
+        """Remove the listed repos (they are re-checked: only still published ones go), then quota and a new scan."""
+        if getattr(self, 'gitery_busy', ''):
+            return 409, {'error': f'gitery: уже идёт {self.gitery_busy}'}
+        known = {r['name'] for r in self.gitery_status().get('removable', [])}
+        names = [n for n in names if n in known]
+        if not names:
+            return 400, {'error': 'нечего удалять: список устарел, обновите проверку'}
+        self.gitery_busy = 'delete'
+
+        def work():
+            try:
+                result = subprocess.run([sys.executable, str(ROOT / 'scripts/gitery-cleanup.py'), '--include-srpm',
+                                         '--delete', '--only', *names], capture_output=True, text=True, timeout=7200)
+                removed = result.stdout.count(' REMOVED')
+                self.event('gitery-cleanup', None, user=user, rc=result.returncode, removed=removed, asked=len(names),
+                           output='\n'.join(result.stdout.strip().splitlines()[:1] + result.stdout.strip().splitlines()[-3:]))
+                girar_quota.quotas(fresh=True)
+            finally:
+                self.gitery_busy = ''
+                self.gitery_scan(force=True)
+        threading.Thread(target=work, daemon=True).start()
+        return 200, {'started': len(names)}
+
     def events_log(self, limit=300):
         """The last LIMIT events of review-events.jsonl, newest first, with a one-line summary each; seen line."""
         try:
@@ -2282,7 +2347,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith('/api/state'):
             self.send(200, self.board.state(force='force=1' in self.path))
         elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
-            self.send(200, {'quotas': girar_quota.quotas(cached_only=True)})
+            self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status()})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
             self.send(200, EVENTS.summary(self.board.directory))
         elif self.path.startswith('/api/agents'):
@@ -2463,6 +2528,13 @@ class Handler(BaseHTTPRequestHandler):
                                                    packages=pr.get('packages', []), tasks=pr.get('tasks', []),
                                                    depends_on=[d['url'] for d in pr.get('depends_on', [])],
                                                    text=text, user=self.user))
+        if self.path == '/api/gitery-cleanup':  # «Убрать опубликованные» in the quota table: gitery-cleanup.py --delete
+            if body.get('rescan'):
+                self.board.gitery_scan(force=True)
+                return self.send(200, {'scanning': True})
+            code, answer = self.board.gitery_delete([str(n) for n in body.get('names', []) if re.fullmatch(r'[\w.+-]+', str(n))],
+                                                    self.user)
+            return self.send(code, answer)
         if self.path == '/api/pr-archive':  # /prs «В архив» / «Из архива»: hidden from the other categories
             url = upstream_prs.pr_url(str(body.get('url', '')))
             if not url:
@@ -3752,7 +3824,7 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
 loadWatch();setInterval(loadWatch,30000);
 // gitery/gyle quota: red when over the soft quota (grace runs) or at the hard limit (pushes and builds fail)
 async function loadQuota(){const el=document.getElementById('quotabar');if(!el)return;let q;
- try{const r=await fetch('/api/quota');if(!r.ok)return;q=(await r.json()).quotas||[]}catch(e){return}
+ let G={};try{const r=await fetch('/api/quota');if(!r.ok)return;const j=await r.json();q=j.quotas||[];G=j.gitery||{}}catch(e){return}
  const gb=x=>(x/1024).toFixed(1),bad=q.filter(x=>x.level=='over'||x.level=='full'||x.level=='near');
  // «Задачи girar»: the table always; the main page (above «В работе»): only when a quota is near/over/full
  for(const box of document.querySelectorAll('.quotabox'))if(q.length){if(box.dataset.compact&&!bad.length){box.innerHTML='';continue}const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
@@ -3760,7 +3832,7 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
    q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="4" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
     `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join('')+
-   '</tbody></table><p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
+   '</tbody></table>'+giteryHtml(G,box.dataset.compact)+'<p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
  // the top bar: a coloured dot and what is left up to the soft quota per host (minus: over the quota)
  const ok=q.filter(x=>!x.error);el.hidden=!ok.length;if(!ok.length)return;
  const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
@@ -3769,8 +3841,23 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
  el.className='watch'+(worst=='bad'?' alarm':worst=='warn'?' warn':'');
  el.title=q.map(x=>x.error?x.host+': '+x.error:x.host+' ('+x.what+'): занято '+gb(x.space_mb)+' ГБ, квота '+gb(x.quota_mb)+' ГБ, жёсткий предел '+gb(x.limit_mb)+' ГБ'
   +(x.grace?', льготный срок '+x.grace:'')+(x.level=='full'?' — новые push и сборки будут падать':x.level=='over'?' — сверх квоты':'')).join('\n')
-  +'\nОчистка: gyle — старые FAILED/тестовые задачи (scripts/task-remove.py), gitery — личные репозитории без задач (ssh gitery rm-db)'}
+  +'\nОчистка: gyle — старые FAILED/тестовые задачи (scripts/task-remove.py), gitery — личные репозитории без задач (ssh gitery rm-db)'+(G.mb?'\ngitery: можно освободить ~'+(G.mb/1024).toFixed(1)+' ГБ («Убрать опубликованные» на «Задачи girar»)':'')}
 loadQuota();setInterval(loadQuota,300000);
+// gitery: what gitery-cleanup.py can remove (scanned daily) and «Убрать опубликованные» (asks first, shows the list)
+let GITERY={};
+function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ if(G.busy)return `<p><b>gitery:</b> ${G.busy==='delete'?'удаляю опубликованные репозитории…':'проверяю, что можно удалить…'} <span class="spin"></span></p>`;
+ if(!G.at)return compact?'':`<p class="mute">gitery: проверка удаляемых репозиториев ещё не делалась <button class="sm" onclick="giteryRescan()">Проверить</button></p>`;
+ const n=(G.removable||[]).length,gb=((G.mb||0)/1024).toFixed(1),when=esc((G.at||'').replace('T',' ').slice(0,16));
+ return `<p><b>gitery:</b> можно освободить <b>${n}</b> репозиториев, ~<b>${gb} ГБ</b> <span class="mute">(последний тег уже в /gears; проверено ${when} UTC)</span> `+
+  (n?`<button class="sm" onclick="giteryClean()" title="Удалить из gitery личные репозитории, чей последний релиз уже опубликован (scripts/gitery-cleanup.py --delete); перед удалением — список">Убрать опубликованные</button> `:'')+
+  `<button class="sm" onclick="giteryRescan()" title="Проверить заново (около 10 минут)">Проверить</button></p>`}
+async function giteryRescan(){await fetch('/api/gitery-cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rescan:true})});loadQuota()}
+async function giteryClean(){const L=GITERY.removable||[];if(!L.length)return;
+ const top=L.slice(0,40).map(r=>`${r.name} ${r.tag}${r.mb!=null?' — '+r.mb+' МБ':''}`).join('\n');
+ if(!confirm(`Удалить из gitery ${L.length} репозиториев (~${((GITERY.mb||0)/1024).toFixed(1)} ГБ)?\nПоследний тег каждого уже в /gears; перед удалением каждый проверяется ещё раз.\n\n${top}${L.length>40?'\n… и ещё '+(L.length-40):''}`))return;
+ const r=await fetch('/api/gitery-cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names:L.map(r=>r.name)})});
+ const j=await r.json();if(!r.ok)alert('Ошибка: '+(j.error||r.status));loadQuota()}
 </script>'''
 
 
@@ -3858,6 +3945,7 @@ def main():
         while True:
             try:
                 girar_quota.quotas()
+                Handler.board.gitery_scan()  # once a day: what can be removed from gitery (gitery-cleanup.py)
             except Exception as error:
                 print(f'girar quota: {type(error).__name__}: {error}', flush=True)
             time.sleep(30 * 60)

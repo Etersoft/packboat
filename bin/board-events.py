@@ -34,7 +34,8 @@ from jsonstore import locked  # noqa: E402
 
 # kinds the board completes itself: logged for history, nothing for the session to do
 DONE_BY_BOARD = {'commit', 'gcommit', 'rm', 'run', 'cancel', 'ignore', 'hold', 'rdeps-task', 'group-commit',
-                 'group-cleanup', 'branch-resync', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh'}
+                 'group-cleanup', 'branch-resync', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh',
+                 'gitery-cleanup'}
 HEARTBEAT = 15
 CHECK = 120      # s: how often the wait looks at the agent queue and silent agents
 SLOT_WAKE = 600  # s: a free place in the agent queue wakes the session at most this often
