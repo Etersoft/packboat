@@ -66,6 +66,18 @@ def _search():
                         'draft': item.get('draft', False)})
         if len(items) < 100:
             break
+    # the search counts only conversation comments; review comments on the code (often the real feedback)
+    # need the PR itself: one request per open PR, inside the same hourly cache
+    for pr in prs:
+        if pr['state'] != 'open':
+            continue
+        request = urllib.request.Request(f"https://api.github.com/repos/{pr['repo']}/pulls/{pr['url'].rsplit('/', 1)[1]}",
+                                         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'alt-packaging-agents'})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                pr['review_comments'] = json.load(response).get('review_comments', 0)
+        except Exception:  # rate limit: keep the search answer
+            pass
     return prs
 
 
