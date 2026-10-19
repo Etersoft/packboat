@@ -960,6 +960,34 @@ class Board:
                 print(f'action history: {type(error).__name__}: {error}', flush=True)
         return record
 
+    def events_log(self, limit=300):
+        """The last LIMIT events of review-events.jsonl, newest first, with a one-line summary each; seen line."""
+        try:
+            lines = (self.directory / 'review-events.jsonl').read_text().splitlines()
+        except OSError:
+            lines = []
+        try:
+            seen = json.loads((self.directory / 'evidence/events-watch.json').read_text()).get('seen', 0)
+        except (OSError, ValueError):
+            seen = 0
+        result = []
+        for number in range(len(lines), max(0, len(lines) - limit), -1):
+            try:
+                e = json.loads(lines[number - 1])
+            except ValueError:
+                continue
+            parts = [str(e[k]) for k in ('package', 'title', 'answer', 'text', 'message', 'branch') if e.get(k)]
+            if e.get('packages') and not e.get('package'):
+                parts.insert(0, ' '.join(map(str, e['packages']))[:200])
+            if 'rc' in e:
+                parts.append(f"rc {e['rc']}")
+            output = str(e.get('output') or '')
+            result.append({'line': number, 'at': e.get('at'), 'kind': e.get('kind'), 'task': e.get('task'),
+                           'pending': number > seen and e.get('kind') not in EVENTS.DONE_BY_BOARD,
+                           'user': e.get('user'), 'summary': ' · '.join(parts)[:600],
+                           'output': '\n'.join(output.strip().splitlines()[-6:])[:800]})
+        return {'events': result, 'seen': seen, 'total': len(lines)}
+
     def action_history(self, kind, task, data):
         """«- DATE UTC USER: ACTION #TASK (-m …): result» in history/PKG.md of every package the action touched."""
         names = list(data.get('packages') or data.get('repos') or [])
@@ -2162,6 +2190,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, TASKS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/queue':
             self.send(200, QUEUE_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/events':
+            self.send(200, EVENTS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/events'):
+            limit = int((re.search(r'limit=(\d+)', self.path) or [0, 300])[1])
+            self.send(200, self.board.events_log(limit))
         elif self.path == '/api/girar-queue':
             try:
                 self.send(200, girar_queue.queue())
@@ -3643,6 +3676,28 @@ load();setInterval(load,60000);
 
 
 
+EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>События</title>') + r"""
+.ev{width:100%;border-collapse:collapse}.ev td{vertical-align:top;font-size:13px;padding:4px 6px;border-top:1px solid var(--line)}
+.ev td.t{white-space:nowrap;color:var(--mute)}.ev td.k{white-space:nowrap;font-weight:600}.ev td.s{word-break:break-word}
+.ev tr.new td{background:color-mix(in srgb,var(--warn) 10%,transparent)}.ev .out{color:var(--mute);font-size:12px;white-space:pre-wrap;max-height:6em;overflow:auto}
+</style></head><body><main>
+@@NAV /events Перечитать журнал@@
+<header><h1>События доски<span id="n"></span></h1><span class="spacer"></span><input id="f" type="search" placeholder="отбор: пакет, задача, вид, пользователь, текст…" autocomplete="off" style="min-width:280px"></header>
+<p class="mute" style="margin-top:0">Журнал review-events.jsonl: нажатия кнопок и решения на доске, новые от сессии. Жёлтым — ещё не разобранные основной сессией (после отметки «seen»). Новые сверху.</p>
+<table class="ev"><thead><tr><th>№</th><th>Когда (UTC)</th><th>Вид</th><th>Задача</th><th>Кто</th><th>Что</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> журнал…</td></tr></tbody></table>
+<script>
+const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let E=[],SEEN=0;
+function render(){const f=$('#f').value.trim().toLowerCase();const rows=E.filter(e=>!f||JSON.stringify(e).toLowerCase().includes(f));
+ $('#n').textContent=' · '+rows.length+(f?' из '+E.length:'');
+ $('#rows').innerHTML=rows.map(e=>`<tr class="${e.pending?'new':''}"><td class="t">${e.line}</td><td class="t">${esc((e.at||'').replace('T',' ').slice(0,16))}</td><td class="k">${esc(e.kind)}</td>`+
+  `<td>${e.task?`<a href="/review#card-${esc(e.task)}">#${esc(e.task)}</a>`:''}</td><td class="t">${esc(e.user||'')}</td>`+
+  `<td class="s">${esc(e.summary)}${e.output?`<div class="out">${esc(e.output)}</div>`:''}</td></tr>`).join('')||'<tr><td colspan="6" class="mute">нет событий</td></tr>'}
+async function load(){const r=await fetch('/api/events?limit=500');const j=await r.json();E=j.events;SEEN=j.seen||0;render()}
+$('#f').oninput=render;$('#refresh').onclick=load;load();setInterval(load,30000);
+</script></main></body></html>"""
+
+
 NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, мои баги, сводки задач'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
             ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
@@ -3653,7 +3708,8 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
-            ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы')]
+            ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы'),
+            ('/events', 'События', 'Журнал событий доски: нажатия кнопок, решения, заказы; что ещё не разобрано сессией')]
 
 
 PREFETCH_LOCK = threading.Lock()  # task_info_quick's background fetch list (not the board lock: gita_ls holds that)
@@ -3668,7 +3724,7 @@ def topbar(active, refresh_title):
                    for path, label, hint in NAV_TABS)
     return (f'<nav class="topbar" aria-label="Разделы Packboat"><a class="brand" href="/" title="Packboat"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat" width="420" height="420" loading="lazy"></span>Packboat</a>'
             f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
-            '<a id="quotabar" class="watch alarm" href="/tasks#quota" hidden></a><a id="watch" class="watch" href="/#events" hidden></a><span class="mute" id="upd"></span>'
+            '<a id="quotabar" class="watch alarm" href="/tasks#quota" hidden></a><a id="watch" class="watch" href="/events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
             # the pages refresh themselves; the button stays in the DOM (hidden) for the pages' scripts that wire it
             f'<button id="refresh" hidden title="{refresh_title}">Обновить</button></nav>'
@@ -3725,7 +3781,7 @@ BRANCH_TASKS_PAGE = BRANCH_PAGE.replace('<body><main>', '<body data-bview="tasks
     '@@NAV /branches ', '@@NAV /branch-tasks ', 1).replace('<title>Бранчи</title>', '<title>Задачи веток</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Packboat</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
               'ARCHIVE_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
     # window title: «Packboat · page»
