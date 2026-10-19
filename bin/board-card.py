@@ -137,8 +137,13 @@ def main():
     args = parser.parse_args()
     if args.from_task:
         packages, message, notes = task_packages(args.task)
+        try:  # an existing card keeps its comment: the default text is only for a task without a card
+            existing = any(int(t['task']) == args.task for t in json.loads(
+                ((Path(args.directory) if args.directory else settings.require_queue()) / 'review-board.json').read_text()).get('tasks', []))
+        except (OSError, ValueError):
+            existing = False
         args.package = (args.package or []) + packages
-        args.comment = ((args.comment or ((f'{message}. ' if message else '')
+        args.comment = '' if existing and not args.comment else ((args.comment or ((f'{message}. ' if message else '')
                                          + 'Карточка по задаче girar (board-card.py --from-task): описание и проверки — '
                                            'в истории пакетов и логах задачи.'))
                         + ''.join(f'\n\nChangelog {note}' for note in notes))
