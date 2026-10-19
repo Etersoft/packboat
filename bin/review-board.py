@@ -3659,8 +3659,7 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
  try{const r=await fetch('/api/quota');if(!r.ok)return;q=(await r.json()).quotas||[]}catch(e){return}
  const gb=x=>(x/1024).toFixed(1),bad=q.filter(x=>x.level=='over'||x.level=='full'||x.level=='near');
  // «Задачи girar»: the table always; the main page (above «В работе»): only when a quota is near/over/full
- for(const box of document.querySelectorAll('.quotabox'))if(q.length){if(box.dataset.compact){box.innerHTML=bad.length?'<div class="card quotacard"><b>Квота girar</b> <a href="/tasks#quota">подробнее</a>'+q.filter(x=>!x.error).map(x=>
-   `<div class="${x.level=='near'?'warn':x.level=='ok'?'':'alarm'}">${x.host} <span class="mute">${x.what}</span>: ${gb(x.space_mb)} из ${gb(x.limit_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span>${x.level=='full'?' — предел: push и сборки падают':x.level=='over'?' — сверх квоты'+(x.grace?' ('+x.grace+')':''):''}</div>`).join('')+'</div>':'';continue}const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
+ for(const box of document.querySelectorAll('.quotabox'))if(q.length){if(box.dataset.compact&&!bad.length){box.innerHTML='';continue}const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
   box.innerHTML='<h2'+(box.dataset.compact?'':' id="quota"')+'>Квота girar</h2><table class="tt quota"><thead><tr><th>Сервер</th><th>Занято</th><th>Квота / предел</th><th>Файлы</th><th></th></tr></thead><tbody>'+
    q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="4" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
@@ -3707,6 +3706,9 @@ def is_loopback(host):
 
 
 def main():
+    import faulthandler
+    import signal
+    faulthandler.register(signal.SIGUSR1, all_threads=True)  # kill -USR1 PID: stacks of all threads to the log (profiling)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
                         help='UPDATE_QUEUE (default: the newest STATE_DIR/manifests/updates-*)')

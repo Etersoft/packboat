@@ -227,11 +227,27 @@ class Settings:
         found = next((d for d in sorted(root.glob(f'*/{name}')) if (d / '.git').exists()), None)
         if found:
             return found
+        hit = self._dirs_index(root).get(name)
+        return root / hit if hit else None
+
+    def _dirs_index(self, root):
+        """{name: shallowest PATH} from PACKAGE_ROOT/dirs.cache, parsed once per change of the file (the board asks
+        for hundreds of packages a minute; reading the whole cache each time cost a CPU)."""
+        cache = root / 'dirs.cache'
         try:
-            hits = [line[2:-5] for line in (root / 'dirs.cache').read_text().splitlines() if line.endswith(f'/{name}/.git')]
+            stamp = cache.stat().st_mtime
         except OSError:
-            hits = []
-        return root / min(hits, key=lambda h: h.count('/')) if hits else None
+            return {}
+        if getattr(self, '_dirs', (None,))[0] != (cache, stamp):
+            index = {}
+            for line in cache.read_text(errors='replace').splitlines():
+                if line.endswith('/.git'):
+                    path = line[2:-5]
+                    name = path.rsplit('/', 1)[-1]
+                    if name not in index or path.count('/') < index[name].count('/'):
+                        index[name] = path
+            self._dirs = ((cache, stamp), index)
+        return self._dirs[1]
 
 
 SETTINGS = Settings.load()
