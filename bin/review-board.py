@@ -1111,15 +1111,17 @@ class Board:
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
     def group_commit(self, tasks, message, user=None):
-        """Selected TESTED review tasks -> one new task with all their gear subtasks, committed at once:
-        gita new BRANCH; gita add NEW build repo.git=tag ...; gita commit NEW [-m MESSAGE]."""
+        """Selected TESTED review tasks -> one new task with all their subtasks, committed at once:
+        gita new BRANCH; gita merge NEW from TASK... (gear tags, src.rpm re-uploaded, del, copy); gita commit NEW.
+        The checks answer at once; the work runs in the background and is shown in «В работе» (board-agents.py,
+        kind commit) until it ends, the result goes to the event log and the cards."""
         tasks = sorted(set(tasks))
         if len(tasks) < 2:
             return 400, {'error': 'отметьте хотя бы две задачи'}
         listed = {int(item['task']): item for item in self.review()}
         rows, _ = self.gita_ls(force=True)
         by_task = {row['task']: row for row in rows}
-        branches, repos = set(), []
+        branches = set()
         for task in tasks:
             if task not in listed:
                 return 400, {'error': f'задачи {task} нет в списке на согласование'}
@@ -1130,36 +1132,51 @@ class Board:
             if not live or live['state'] != 'TESTED':
                 return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
             branches.add(live['branch'])
-            if not live.get('items'):
-                return 500, {'error': f'не удалось прочитать подзадачи {task}'}
-            for item in live['items']:
-                if item['type'] != 'repo' or not item['tag'] or not item['dir']:
-                    return 409, {'error': f"задача {task}: подзадача {item['id']} не из gear-репозитория ({item['type']} {item['pkgname']}), объединять вручную"}
-                repos.append(f"{Path(item['dir']).name}={item['tag']}")
         if len(branches) != 1:
             return 409, {'error': 'задачи из разных веток: ' + ', '.join(sorted(branches))}
+        if getattr(self, 'group_busy', None):
+            return 409, {'error': f'уже идёт Commit одной задачей ({self.group_busy})'}
         branch = branches.pop()
-        log = []
+        packages = sorted({name for task in tasks for name in listed[task].get('packages') or []}) \
+            or [f'#{task}' for task in tasks]
+        ident = f"commit-{'-'.join(str(task) for task in tasks)}"[:80]
+        self.group_busy = ', '.join(f'#{task}' for task in tasks)
+        agents = [sys.executable, str(ROOT / 'scripts/board-agents.py')]
+        subprocess.run(agents + ['start', ident, '--kind', 'commit', '--force', '--description',
+                                 f'Commit одной задачей: {self.group_busy}'] + sum((['--package', name] for name in packages), []),
+                       capture_output=True, text=True, timeout=60)
 
-        def step(command, stdin=None):
-            result = subprocess.run(command, capture_output=True, text=True, timeout=300, input=stdin)
-            log.append('$ ' + ' '.join(command) + '\n' + (result.stdout + result.stderr).strip())
-            return result
+        def work():
+            log = []
 
-        created = step(['gita', 'new', branch])
-        match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
-        if created.returncode or not match:
-            output = '\n\n'.join(log)
-            self.event('group-commit', None, tasks=tasks, user=user, rc=created.returncode or 1, output=output[-2000:])
-            return 500, {'error': 'gita new не вернул номер задачи', 'output': output}
-        new = int(match[1])
-        rc = step(['gita', 'add', str(new), 'build'] + repos).returncode
-        if not rc:
-            rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
-        output = '\n\n'.join(log)
-        self.event('group-commit', new, tasks=tasks, repos=repos, message=message, user=user, rc=rc, output=output[-3000:])
-        self.refresh_after_change()
-        return (200 if not rc else 500), {'rc': rc, 'task': new, 'output': output}
+            def step(command):
+                result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
+                log.append('$ ' + ' '.join(command) + '\n' + (result.stdout + result.stderr).strip())
+                return result
+
+            new, rc = None, 1
+            try:
+                created = step(['gita', 'new', branch])
+                match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
+                if not created.returncode and match:
+                    new = int(match[1])
+                    subprocess.run(agents + ['note', ident, f'задача #{new}: переношу подзадачи'],
+                                   capture_output=True, timeout=60)
+                    rc = step(['gita', 'merge', str(new), 'from'] + [str(task) for task in tasks]).returncode
+                    if not rc:
+                        subprocess.run(agents + ['note', ident, f'задача #{new}: commit'], capture_output=True, timeout=60)
+                        rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
+            except Exception as error:
+                log.append(f'{type(error).__name__}: {error}')
+            finally:
+                output = '\n\n'.join(log)
+                self.event('group-commit', new, tasks=tasks, message=message, user=user, rc=rc, output=output[-3000:])
+                subprocess.run(agents + ['done', ident], capture_output=True, timeout=60)
+                self.group_busy = None
+                self.refresh_after_change()
+
+        threading.Thread(target=work, daemon=True).start()
+        return 202, {'started': True, 'tasks': tasks}
 
     def answer_decision(self, ident, answer, text, user=None):
         """User's answer to a "decision required" question: stored in review-board.json, logged as an event."""
@@ -3053,12 +3070,12 @@ function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
 function selectTested(){document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});updSel()}
 function clearSel(){SEL.clear();document.querySelectorAll('#review .sel').forEach(c=>c.checked=false);updSel()}
 async function groupCommit(btn){const list=[...SEL].sort();
- const message=await askPrompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita add NEW build repo.git=tag ...; gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
+ const message=await askPrompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita merge NEW from задачи (теги gear, src.rpm, del, copy); gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
  btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/group-commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:list,message})});const j=await r.json();
  btn.textContent='Commit одной задачей';
- toast(r.ok?('Создана и отправлена на commit #'+j.task+'\n'+(j.output||'').slice(-500)):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
- if(r.ok)SEL.clear();load()}
+ toast(r.ok?('Запущено: новая задача из '+list.map(x=>'#'+x).join(', ')+' — ход виден в «В работе», итог — в журнале событий'):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
+ if(r.ok)SEL.clear();load();loadWork()}
 function questionHtml(d,inCard){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
   <textarea id="${inCard?'dtc':'dt'}-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
@@ -3223,7 +3240,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:'<span class="st BUILDING">агент</span>')}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
