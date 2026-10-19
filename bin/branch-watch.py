@@ -861,6 +861,7 @@ def links(gita_rows, fresh=False):
     rows = [row for row in gita_rows if row['branch'] != 'sisyphus' and row['state'] != 'DONE']
     names = sorted({n for row in rows for n, _, _ in _subtask_releases(row)})
     versions = rdb_versions_many(names) if names else {}  # one batch for all tasks
+    open_state = {r['task']: r['state'] for r in gita_rows if r['branch'] == 'sisyphus'}  # our Sisyphus tasks
 
     def one(row):
         subtasks = (task_full(row['task']) or {}).get('subtasks') or {}
@@ -888,7 +889,9 @@ def links(gita_rows, fresh=False):
                 if current and current != tag_ids[name]:
                     newer = {'evr': evr, 'task': next((t for e, t in sis_open.get(name, []) if e == evr), 'sisyphus'),
                              'retagged': True}
-            packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source, 'newer': newer})
+            packages.append({'name': name, 'evr': evr, 'kind': kind, 'source': source, 'newer': newer,
+                             'sisyphus': sisyphus,  # what Sisyphus has now
+                             'source_state': open_state.get(source) if isinstance(source, int) else None})
         return {'task': row['task'], 'branch': row['branch'], 'state': row['state'], 'packages': packages,
                 'stale': [p['name'] for p in packages if p['newer']]}
 

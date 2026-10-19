@@ -2538,7 +2538,7 @@ body:not([data-view=main]){--side:300px}
 body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
 body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}.apr{color:var(--ok)}
-.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}.quotacard{margin:0 0 12px;line-height:1.7}.quotacard .alarm{color:#b00}.quotacard .warn{color:#a60}.quotacard a{font-size:13px;margin-left:6px}table.quota tr.warn td{color:#a60}
+:is([data-view=review],[data-view=tasks]) :is(.quotabox[data-compact],#stands){display:none}.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}.quotacard{margin:0 0 12px;line-height:1.7}.quotacard .alarm{color:#b00}.quotacard .warn{color:#a60}.quotacard a{font-size:13px;margin-left:6px}table.quota tr.warn td{color:#a60}
 .layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decsec,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
@@ -2789,9 +2789,14 @@ function resyncBtn(task,n){return `<button class="sm primary" onclick="branchRes
 async function branchResync(task,btn){if(!await askConfirm('Обновить устаревшие пакеты задачи #'+task+' до релиза из Сизифа (gita add + deps + run)?'))return;
  btn.disabled=true;btn.innerHTML='<span class="spin"></span>обновляю…';const r=await fetch('/api/branch-resync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?'Обновлено: #'+task:'Ошибка: '+(j.output||j.error||r.status),8000);btn.disabled=false;btn.textContent='Обновить из Сизифа';load(true)}
-function branchLinkHtml(t){const l=t.branch_link;if(!l||!(l.stale||[]).length)return '';
- const behind=(l.packages||[]).filter(p=>p.newer);
- return `<div class="distros"><b>Сизиф новее:</b> `+behind.map(p=>`${esc(p.name)} ${esc(p.evr||'?')} → ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}`).join(', ')+' '+resyncBtn(t.task,behind.length)+'</div>'}
+function branchLinkHtml(t){const l=t.branch_link;if(!l||!(l.packages||[]).length)return '';
+ // a branch task: each package is a copy of a Sisyphus release — which one, where it came from, what Sisyphus has now
+ const kind={copy:'copy из Сизифа',build:'тот же тег, что в Сизифе',srpm:'src.rpm из Сизифа'};
+ const src=p=>!p.source?'<span class="mute">источник в Сизифе не найден</span>':p.source_state?`из нашей задачи Сизифа <a href="/review#card-${p.source}">#${p.source}</a> (${esc(p.source_state)}, ещё не в Сизифе)`:`собран в Сизифе задачей <a href="https://packages.altlinux.org/ru/tasks/${p.source}" target="_blank">#${p.source}</a>`;
+ const rows=l.packages.map(p=>`<div>${esc(p.name)} <b>${esc(p.evr||'?')}</b> — ${esc(kind[p.kind]||p.kind)}, ${src(p)}; в Сизифе сейчас: ${p.sisyphus?esc(p.sisyphus):'нет'}`+
+  (p.newer?` · <span class="bad">Сизиф новее: ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}</span>`:'')+'</div>').join('');
+ const behind=l.packages.filter(p=>p.newer);
+ return `<div class="distros"><b>Копия из Сизифа</b> <span class="mute">(ветка ${esc(l.branch||'')})</span>${rows}${behind.length?resyncBtn(t.task,behind.length):''}</div>`}
 function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
  return Object.entries(x.packages||{}).map(([n,r])=>{
   if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
