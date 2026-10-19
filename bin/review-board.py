@@ -2943,7 +2943,7 @@ const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['canc
 const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: проверочная сборка (test-only) — в репозиторий НЕ попадёт; отправить — commit',crun:'gita commit: повторить отправку в репозиторий (не test-only) — после approve или сбоя',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in gita ls
 const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
-const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 // in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
 // opts: {html, buttons: [[value,label,class]...]} — the answer is then {value,text} or null (submitOrder uses it)
@@ -3063,7 +3063,7 @@ function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
  const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
- return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
+ return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${escUrl(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
@@ -3074,7 +3074,7 @@ function bugsHtml(t){return bugsList(t)+handledHtml(t)}
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
- const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
@@ -3145,7 +3145,7 @@ function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros
   dist=w.map(dn=>{const x=v[dn];if(!x)return '<td class="c mute">—</td>';const fx=f&&f[dn],seen=fx&&!fx.error,nw=seen?(fx.new||[]):[];news+=nw.length;
    const tip=(x.srcname||'')+' ('+(x.repo||'')+')'+(x.exact===false?', имя не совпадает: проверить':'')+(fx&&fx.error?', не скачано: '+fx.error:'')+(seen?', посмотрели: '+(fx.main||[]).join(' ')+' · '+(fx.patches||[]).length+' патчей':'');
    const ver=esc(String(x.version||'?').replace(/\.fc\d+$|\.mga\d+$/,''));
-   return `<td class="dv${seen?' seen':''}">${x.url?`<a href="${esc(x.url)}" target="_blank" title="${esc(tip)}">${ver}</a>`:`<span title="${esc(tip)}">${ver}</span>`}${x.exact===false?'<span class="warn" title="имя не совпадает: проверить">?</span>':''}${seen?' ✓':''}${nw.length?` <span class="warn" title="${esc(nw.join('\n'))}">NEW ${nw.length}</span>`:''}</td>`}).join('');
+   return `<td class="dv${seen?' seen':''}">${x.url?`<a href="${escUrl(x.url)}" target="_blank" title="${esc(tip)}">${ver}</a>`:`<span title="${esc(tip)}">${ver}</span>`}${x.exact===false?'<span class="warn" title="имя не совпадает: проверить">?</span>':''}${seen?' ✓':''}${nw.length?` <span class="warn" title="${esc(nw.join('\n'))}">NEW ${nw.length}</span>`:''}</td>`}).join('');
   if(news)warn.push('NEW-патчи');if(!f)warn.push('исходники не смотрели');
   if(!br)dist+=f?`<td class="mute">${esc((ds.at||'').replace('T',' ').slice(0,10))||'да'}</td>`:'<td class="bad">нет</td>'}
  if(br)dist+=sisCell(t,n);
@@ -3272,7 +3272,7 @@ function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${es
 // test stands (board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
 function standLine(x){const ago=Math.round((Date.now()-Date.parse(x.created))/3600000);
  return `<b>${esc({vm:'ВМ',ct:'контейнер',docker:'docker'}[x.kind]||x.kind)} ${esc(x.name)}</b>${x.vmid?' · VMID '+x.vmid:''}${x.ip?' · '+esc(x.ip):''}`+
-  `${x.proxmox_url?` · <a href="${esc(x.proxmox_url)}" target="_blank">Proxmox (gefest)</a>`:''}${x.url?` · <a href="${esc(x.url)}" target="_blank">открыть</a>`:''}`+
+  `${x.proxmox_url?` · <a href="${escUrl(x.proxmox_url)}" target="_blank">Proxmox (gefest)</a>`:''}${x.url?` · <a href="${escUrl(x.url)}" target="_blank">открыть</a>`:''}`+
   `${x.access?` · <code>${esc(x.access)}</code>`:''}${x.script?` · <span class="mute">${esc(x.script)}</span>`:''} <span class="mute">· ${ago<48?ago+' ч':Math.round(ago/24)+' дн'}</span>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}`}
 function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).map(p=>String(p).split(/[ =]/)[0].replace(/\.git$/,''))]);
  return ((LASTS||{}).stands||[]).filter(x=>(x.task&&parseInt(x.task,10)===parseInt(t.task,10))||(x.packages||[]).some(p=>pk.has(p)))}
@@ -3517,7 +3517,7 @@ body[data-bview=tasks] .pk-only,body:not([data-bview=tasks]) .bt-only{display:no
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
-const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 const TASKURL='https://packages.altlinux.org/ru/tasks/', PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';
 function toast(t,ms=8000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 // in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
@@ -3783,7 +3783,7 @@ dialog#ask{width:min(760px,96vw)}
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};
 // dependencies between PRs: this one waits for others / others wait for it
-const prRef=d=>`<a href="${esc(d.url)}" target="_blank">${esc(d.repo?d.repo+'#'+d.number:d.url.replace('https://github.com/','').replace('/pull/','#'))}</a>${d.state?' <span class="st-'+esc(d.state)+'">'+esc(ST[d.state]||d.state)+'</span>':''}`;
+const prRef=d=>`<a href="${escUrl(d.url)}" target="_blank">${esc(d.repo?d.repo+'#'+d.number:d.url.replace('https://github.com/','').replace('/pull/','#'))}</a>${d.state?' <span class="st-'+esc(d.state)+'">'+esc(ST[d.state]||d.state)+'</span>':''}`;
 function depsHtml(p){const w=(p.depends_on||[]).map(d=>prRef(d)+` <a href="#" title="Убрать зависимость" onclick="prDep('${esc(p.url)}','${esc(d.url)}',true);return false">×</a>`).join(', ');
  const n=(p.needed_by||[]).map(prRef).join(', ');
  return (w?`<div class="${(p.blocked||[]).length?'act':'mute'}">${(p.blocked||[]).length?'ждёт':'зависел от'}: ${w}</div>`:'')+(n?`<div class="mute">нужен для: ${n}</div>`:'')}
@@ -3807,7 +3807,7 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=' · '+rows.length;
- $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${esc(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span><div class="mute">Вы: ${esc(p.rework.text||'')}</div>${p.rework.answer?`<div class="ans">${esc(p.rework.answer)}</div>`:''}</div>`:''}</td>
+ $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${escUrl(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span><div class="mute">Вы: ${esc(p.rework.text||'')}</div>${p.rework.answer?`<div class="ans">${esc(p.rework.answer)}</div>`:''}</div>`:''}</td>
   <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
   <td class="dt">${dtHtml(p.created)}</td><td class="dt">${dtHtml(p.updated)}</td>
   <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
@@ -4031,7 +4031,7 @@ TESTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 <section id="cov"></section>
 </main>
 <script>
-const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 const TASKURL='https://git.altlinux.org/tasks/',BUG='https://bugzilla.altlinux.org/';
 const TK={service:'сервис',gui:'GUI',smoke:'smoke',hw:'железо',generic:'общий smoke',other:'другой'};
 let D=null,KIND='',JUMPED=false;
@@ -4051,7 +4051,7 @@ function row(e){const id=parseInt(e.id,10),t=e.test==='generic'?'общий smok
  return `<tr id="tf-${id}"${target()===id?' class="hl"':''}><td>#${id}<br><span class="mute">${esc((e.at||'').slice(0,10))}</span></td>
   <td><b>${esc(e.package)}</b> <a class="mute" href="/history/${encodeURIComponent(e.package)}" target="_blank">история</a><br>${card(e)}</td>
   <td><span class="badge">${esc(TK[e.test_kind]||e.test_kind||'')}</span><br><span class="mute">${t}</span></td>
-  <td><span class="badge">${esc((D.kinds||{})[e.kind]||e.kind)}</span>${e.bug?` <a href="${BUG}${parseInt(e.bug,10)}" target="_blank">баг #${parseInt(e.bug,10)}</a>`:''}${e.upstream?` · <a href="${esc(e.upstream)}" target="_blank">апстрим</a>`:''}<div class="txt">${esc(e.text||'')}</div><div class="mute">${esc(e.by||'')}</div></td></tr>`}
+  <td><span class="badge">${esc((D.kinds||{})[e.kind]||e.kind)}</span>${e.bug?` <a href="${BUG}${parseInt(e.bug,10)}" target="_blank">баг #${parseInt(e.bug,10)}</a>`:''}${e.upstream?` · <a href="${escUrl(e.upstream)}" target="_blank">апстрим</a>`:''}<div class="txt">${esc(e.text||'')}</div><div class="mute">${esc(e.by||'')}</div></td></tr>`}
 function renderCov(){const c=D.coverage||[],has=c.filter(x=>x.kind),no=c.filter(x=>!x.kind),by={};has.forEach(x=>by[x.kind]=(by[x.kind]||0)+1);
  $('#nc').textContent=' · '+has.length+' из '+c.length;
  const li=x=>`<a href="/review#card-${parseInt(x.task,10)}">${esc(x.package)}</a>`;
@@ -4078,7 +4078,7 @@ EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 <p class="mute" style="margin-top:0">Журнал review-events.jsonl: нажатия кнопок и решения на доске, новые от сессии. Жёлтым — ещё не разобранные основной сессией (после отметки «seen»). Новые сверху.</p>
 <table class="ev"><thead><tr><th>№</th><th>Когда (UTC)</th><th>Вид</th><th>Задача</th><th>Кто</th><th>Что</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> журнал…</td></tr></tbody></table>
 <script>
-const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 let E=[],SEEN=0;
 function render(){const f=$('#f').value.trim().toLowerCase();const rows=E.filter(e=>!f||JSON.stringify(e).toLowerCase().includes(f));
  $('#n').textContent=' · '+rows.length+(f?' из '+E.length:'');
@@ -4166,7 +4166,7 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
 loadQuota();setInterval(loadQuota,300000);
 // gitery: what gitery-cleanup.py can remove (scanned daily) and «Убрать опубликованные» (asks first, shows the list)
 let GITERY={};
-function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
  if(G.busy)return `<p><b>gitery:</b> ${G.busy==='delete'?'удаляю опубликованные репозитории…':'проверяю, что можно удалить…'} <span class="spin"></span></p>`;
  if(!G.at)return compact?'':`<p class="mute">gitery: проверка удаляемых репозиториев ещё не делалась <button class="sm" onclick="giteryRescan()">Проверить</button></p>`;
  const n=(G.removable||[]).length,gb=((G.mb||0)/1024).toFixed(1),when=esc((G.at||'').replace('T',' ').slice(0,16));
