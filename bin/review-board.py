@@ -65,6 +65,9 @@ from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
+_spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
+STANDS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(STANDS)  # test stands (VMs, containers) in use: shown so they get removed afterwards
 import package_busy  # noqa: E402
 import settings  # noqa: E402
 import watch_mismatches  # noqa: E402
@@ -901,7 +904,7 @@ class Board:
             d['branch'] = live_branch or (d.get('task') and task_info(int(d['task'])).get('branch')) or d.get('branch') or 'sisyphus'
         archived = self.archived_tasks(rows, error, groups)
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
-                'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
+                'stands': STANDS.load(), 'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
@@ -2586,7 +2589,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .brb.sis{background:var(--line);color:var(--ink)}.top>.brb:first-child{margin-left:0}
 .topbar .brand{display:inline-flex;align-items:center;gap:8px;position:relative}.topbar .brand img{border-radius:6px;display:block}/* the full logo over the left column (300px wide): the centre stays visible */
 .topbar .logopop{display:none;position:absolute;top:calc(100% + 8px);left:-8px;z-index:60;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.25)}.topbar .logopop img{width:min(270px,70vw);height:auto;border-radius:8px}.topbar .brand .ic:hover+.logopop{display:block}
-.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
+.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .dot.warn{background:#e80}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
@@ -2617,7 +2620,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
-<div class="quotabox" data-compact="1"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
+<div class="quotabox" data-compact="1"></div><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
@@ -2744,7 +2747,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
- LASTS=s;renderReview();
+ LASTS=s;renderReview();renderStands();
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
  $('#ncommitted').textContent=' · '+(s.committed||[]).length;setTimeout(jumpRow,0);$('#nother').textContent=' · '+s.other.length;
@@ -2951,11 +2954,21 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
+// test stands (board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
+function standLine(x){const ago=Math.round((Date.now()-Date.parse(x.created))/3600000);
+ return `<b>${esc({vm:'ВМ',ct:'контейнер',docker:'docker'}[x.kind]||x.kind)} ${esc(x.name)}</b>${x.vmid?' · VMID '+x.vmid:''}${x.ip?' · '+esc(x.ip):''}`+
+  `${x.proxmox_url?` · <a href="${esc(x.proxmox_url)}" target="_blank">Proxmox (gefest)</a>`:''}${x.url?` · <a href="${esc(x.url)}" target="_blank">открыть</a>`:''}`+
+  `${x.access?` · <code>${esc(x.access)}</code>`:''}${x.script?` · <span class="mute">${esc(x.script)}</span>`:''} <span class="mute">· ${ago<48?ago+' ч':Math.round(ago/24)+' дн'}</span>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}`}
+function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).map(p=>String(p).split(/[ =]/)[0].replace(/\.git$/,''))]);
+ return ((LASTS||{}).stands||[]).filter(x=>(x.task&&parseInt(x.task,10)===parseInt(t.task,10))||(x.packages||[]).some(p=>pk.has(p)))}
+function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
+function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
+ el.innerHTML=st.length?`<div class="card quotacard"><b>Стенды в работе · ${st.length}</b> <span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;return `<div class="card${tr?' testrb':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
@@ -3645,9 +3658,12 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
     `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join('')+
    '</tbody></table><p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
- el.hidden=!bad.length;if(!bad.length)return;
- el.innerHTML='<span class="dot bad"></span>квота: '+bad.map(x=>'<b>'+x.host+'</b> '+gb(x.space_mb)+'/'+gb(x.limit_mb)+' ГБ'+(x.level=='full'?' — предел!':'')).join(' · ');
- el.className='watch'+(bad.some(x=>x.level!='near')?' alarm':' warn');
+ // the top bar: a coloured dot and what is left up to the soft quota per host (minus: over the quota)
+ const ok=q.filter(x=>!x.error);el.hidden=!ok.length;if(!ok.length)return;
+ const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
+ const worst=bad.some(x=>x.level!='near')?'bad':bad.length?'warn':'ok';
+ el.innerHTML='<span class="dot '+worst+'"></span>'+ok.map(x=>x.host+' '+left(x)).join(' / ');
+ el.className='watch'+(worst=='bad'?' alarm':worst=='warn'?' warn':'');
  el.title=q.map(x=>x.error?x.host+': '+x.error:x.host+' ('+x.what+'): занято '+gb(x.space_mb)+' ГБ, квота '+gb(x.quota_mb)+' ГБ, жёсткий предел '+gb(x.limit_mb)+' ГБ'
   +(x.grace?', льготный срок '+x.grace:'')+(x.level=='full'?' — новые push и сборки будут падать':x.level=='over'?' — сверх квоты':'')).join('\n')
   +'\nОчистка: gyle — старые FAILED/тестовые задачи (scripts/task-remove.py), gitery — личные репозитории без задач (ssh gitery rm-db)'}
