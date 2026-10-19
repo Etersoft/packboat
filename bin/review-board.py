@@ -942,11 +942,51 @@ class Board:
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    # operator actions done by the board itself: each goes to the history of the task's packages too
+    OPERATOR_ACTIONS = {'commit': 'Commit', 'gcommit': 'Commit', 'run': 'Run', 'rm': 'Удалить', 'cancel': 'Отменить',
+                        'ignore': 'Скрыть', 'hold': 'Отложить', 'rdeps-task': 'Пересобрать зависимых',
+                        'group-commit': 'Commit группой', 'group-cleanup': 'Уборка группы', 'branch-send': 'Отправка в ветку',
+                        'branch-resync': 'Обновить из Сизифа', 'package-hold': 'Отложить пакет',
+                        'package-ignore': 'Игнорировать пакет'}
+
     def event(self, kind, task, **data):
         record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'kind': kind, 'task': task, **data}
         with open(self.directory / 'review-events.jsonl', 'a') as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + '\n')
+        if kind in self.OPERATOR_ACTIONS:
+            try:
+                self.action_history(kind, task, data)
+            except Exception as error:  # the history line must never break the action itself
+                print(f'action history: {type(error).__name__}: {error}', flush=True)
         return record
+
+    def action_history(self, kind, task, data):
+        """«- DATE UTC USER: ACTION #TASK (-m …): result» in history/PKG.md of every package the action touched."""
+        names = list(data.get('packages') or data.get('repos') or [])
+        if task and not names:
+            item = next((i for i in self.review() if int(i['task']) == int(task)), None)
+            names = list((item or {}).get('history') or [])
+            if not names:
+                row = next((r for r in (self.gita_ls()[0] or []) if r['task'] == int(task)), None)
+                names = [i.get('pkgname') for i in (row or {}).get('items', []) if i.get('pkgname')]
+        names = [n.split()[0].removeprefix('delete ').removeprefix('copy ') for n in names if n]
+        names = list(dict.fromkeys(n.split('=')[0].removesuffix('.git') for n in names))
+        if not names:
+            return
+        output = [line.strip() for line in str(data.get('output') or '').splitlines() if line.strip()]
+        notable = [line for line in output if re.search(r'DENIED|error|FAILED|AWAITING|POSTPONED|removed|added #', line)]
+        bad = [line for line in notable if re.search(r'DENIED|error|FAILED', line)]
+        result = '; '.join(dict.fromkeys(([bad[0]] if bad else []) + notable[-1:])) if notable else (output[-1] if output else '')
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+        what = self.OPERATOR_ACTIONS[kind] + (f' #{task}' if task else '') + \
+            (f" в {data['branch']}" if data.get('branch') else '') + (f" (-m «{data['message']}»)" if data.get('message') else '')
+        line = f"- {stamp} {data.get('user') or 'оператор'}: {what}" + (f" → rc {data['rc']}" if 'rc' in data else '') + \
+            (f": {result[:200]}" if result else '') + '\n'
+        for name in names:
+            path = HISTORY / f'{name}.md'
+            if path.parent.is_dir():
+                with open(path, 'a') as stream:
+                    stream.write(line)
 
     def note_history(self, task, text, user):
         """Append the user's rework comment to the history of every package of the task."""
