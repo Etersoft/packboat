@@ -903,6 +903,11 @@ class Board:
             live_branch = (card.get('live') or {}).get('branch')
             d['branch'] = live_branch or (d.get('task') and task_info(int(d['task'])).get('branch')) or d.get('branch') or 'sisyphus'
         archived = self.archived_tasks(rows, error, groups)
+        running = getattr(self, 'group_running', None)
+        if running:
+            for item in review:
+                if int(item['task']) in running['tasks']:
+                    item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'stands': STANDS.load(), 'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
@@ -1141,6 +1146,7 @@ class Board:
             or [f'#{task}' for task in tasks]
         ident = f"commit-{'-'.join(str(task) for task in tasks)}"[:80]
         self.group_busy = ', '.join(f'#{task}' for task in tasks)
+        self.group_running = {'tasks': tasks, 'new': None, 'step': 'создаю задачу'}
         agents = [sys.executable, str(ROOT / 'scripts/board-agents.py')]
         subprocess.run(agents + ['start', ident, '--kind', 'commit', '--force', '--description',
                                  f'Commit одной задачей: {self.group_busy}'] + sum((['--package', name] for name in packages), []),
@@ -1160,10 +1166,12 @@ class Board:
                 match = re.search(r'^\s*(\d{5,})\s*$', created.stdout, re.M)
                 if not created.returncode and match:
                     new = int(match[1])
+                    self.group_running.update(new=new, step='переношу подзадачи')
                     subprocess.run(agents + ['note', ident, f'задача #{new}: переношу подзадачи'],
                                    capture_output=True, timeout=60)
                     rc = step(['gita', 'merge', str(new), 'from'] + [str(task) for task in tasks]).returncode
                     if not rc:
+                        self.group_running.update(step='commit')
                         subprocess.run(agents + ['note', ident, f'задача #{new}: commit'], capture_output=True, timeout=60)
                         rc = step(['gita', 'commit', str(new)] + (['-m', message] if message else [])).returncode
             except Exception as error:
@@ -1173,6 +1181,7 @@ class Board:
                 self.event('group-commit', new, tasks=tasks, message=message, user=user, rc=rc, output=output[-3000:])
                 subprocess.run(agents + ['done', ident], capture_output=True, timeout=60)
                 self.group_busy = None
+                self.group_running = None
                 self.refresh_after_change()
 
         threading.Thread(target=work, daemon=True).start()
@@ -2762,6 +2771,8 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
 body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
+.card.ingroup{opacity:.55;filter:grayscale(1)}.card.ingroup button,.card.ingroup textarea,.card.ingroup input{pointer-events:none}
+.card.ingroup .igroup{filter:none;font-weight:600;margin-bottom:6px}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button,body.noauth #mybugs button.fix{opacity:.45;pointer-events:none}
 .decision.busy{opacity:.55;cursor:progress}.decision.busy *{cursor:progress}.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
@@ -3133,8 +3144,8 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
  el.innerHTML=st.length?`<div class="card quotacard"><b>Стенды в работе · ${st.length}</b> <span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;return `<div class="card${tr?' testrb':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">
-  <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group;return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${ig?`<div class="igroup">в групповом commit → ${ig.new?`<a href="${TASKURL}${ig.new}/" target="_blank">#${ig.new}</a>`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
+  <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span><span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
