@@ -68,6 +68,9 @@ import girar_quota  # noqa: E402
 _spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
 STANDS = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(STANDS)  # test stands (VMs, containers) in use: shown so they get removed afterwards
+_spec = importlib.util.spec_from_file_location('test_findings', Path(__file__).with_name('test-findings.py'))
+FINDINGS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(FINDINGS)  # journal of test findings (/tests) and the specific test of a package
 import package_busy  # noqa: E402
 import settings  # noqa: E402
 import watch_mismatches  # noqa: E402
@@ -717,6 +720,42 @@ class Board:
             result[words[0]] = record
         return result
 
+    @staticmethod
+    def card_findings(item, findings):
+        """Journal records of the card (scripts/test-findings.py): its task, or its packages when a record has no task."""
+        task, names = int(item.get('task') or 0), set(card_packages(item))
+        return [{k: f.get(k) for k in ('id', 'kind', 'package', 'test_kind', 'bug')} for f in findings
+                if (f.get('task') and int(f['task']) == task) or (not f.get('task') and f.get('package') in names)]
+
+    def tests(self):
+        """/tests: the journal of test findings with statistics, and the specific-test coverage of the current cards."""
+        entries = FINDINGS.load()
+        rows, error = self.gita_ls()
+        live = {row['task']: row for row in rows}
+        cards = {int(item['task']): item for item in self.review() if str(item.get('task', '')).isdigit()}
+        for entry in entries:
+            task = entry.get('task')
+            entry['where'] = ('' if not task else 'review' if task in live and task in cards
+                              else 'archive' if task in cards else 'girar')
+        coverage, seen = [], set()
+        for task, item in sorted(cards.items(), reverse=True):
+            if task not in live:
+                continue
+            for name in card_packages(item):
+                if name == 'rebuild' or name in seen:
+                    continue
+                seen.add(name)
+                found = FINDINGS.specific_test(name)
+                try:
+                    ran = json.loads((self.directory / 'evidence/docker-tests' / f'{name}.json').read_text()).get('kind')
+                except (OSError, ValueError):
+                    ran = None
+                coverage.append({'package': name, 'task': task, 'state': live[task].get('state'),
+                                 'kind': found[0] if found else None, 'test': found[1] if found else None, 'ran': ran})
+        entries.sort(key=lambda e: e['id'], reverse=True)
+        return {'entries': entries, 'stats': FINDINGS.stats(entries), 'coverage': coverage, 'kinds': FINDINGS.KINDS,
+                'error': error, 'updated': datetime.now().strftime('%H:%M:%S')}
+
     def review(self, key='tasks'):
         try:
             return json.loads((self.directory / 'review-board.json').read_text()).get(key, [])
@@ -826,6 +865,7 @@ class Board:
         except (OSError, ValueError):
             pass
         review, committed = [], []
+        findings = FINDINGS.load()
         # group commits: the new task replaces its members on the board while it is not FAILED
         group_state = {new: (by_task.get(new) or {}).get('state') or self.task_info(new).get('state', '')
                        for new in groups}
@@ -870,6 +910,7 @@ class Board:
             item['rdeps'] = self.rdeps(card_packages(item))
             item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
             item['docker'] = self.docker_tests(item)
+            item['findings'] = self.card_findings(item, findings)
             item['distros'] = self.distros(item)
             item['branch_copies'] = self.branch_copies(item)
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
@@ -2404,6 +2445,10 @@ class Handler(BaseHTTPRequestHandler):
                    for p in upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
             self.send(200, {'prs': prs,
                             'user': upstream_prs.GITHUB_USER, 'unsent': len(self.board.unsent_upstream())})
+        elif self.path == '/tests':
+            self.send(200, TESTS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/tests'):
+            self.send(200, self.board.tests())
         elif self.path == '/archive':
             self.send(200, ARCHIVE_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/archive'):
@@ -3108,6 +3153,10 @@ function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros
  const ver=e.old&&e.old!=='new'?`<span class="mute">${esc(e.old)}</span><br>→ ${esc(e.nw)}`:`${esc(e.nw)} <span class="badge">новый</span>`;
  return {name:n,bad,warn,rd:t.rdeps&&t.rdeps[n]?new Set([...(t.rdeps[n].runtime||[]),...(t.rdeps[n].build||[])]).size:0,docker:d,
   html:`<tr class="${bad.length?'pbad':warn.length?'pwarn':''}"><th scope="row">${e.nw&&!e.old?esc(n):`<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="пакет на packages.altlinux.org">${esc(n)}</a>`}${(t.history||[]).includes(n)?` <a class="mute" href="#" onclick="showHist('${esc(n)}');return false" title="история сборки пакета">история</a>`:''}${it&&typeof GIRAR!=='undefined'?` <a class="mute" href="${GIRAR}${t.task}/build/${it.id}/x86_64/log" target="_blank" title="лог сборки подзадачи ${it.id}">лог</a>`:''}</th><td class="v">${ver}</td>${dock}${rdc}${dist}</tr>`}}
+// the journal of test findings (scripts/test-findings.py): what the package tests of this card found, /tests#tf-ID
+const TFK={'bug-repro':'воспроизвёл баг','bug-found':'нашёл ошибку',regression:'регрессия',packaging:'ошибка сборки пакета'};
+function findingsHtml(t){const f=t.findings||[];if(!f.length)return '';
+ return `<div class="distros findings"><b>Тест нашёл:</b> ${f.map(x=>`<a href="/tests#tf-${parseInt(x.id,10)}" title="${esc(x.package||'')}: запись журнала тестов">#${parseInt(x.id,10)}</a> (${esc(TFK[x.kind]||x.kind)}${x.test_kind?', '+esc(x.test_kind):''}${x.bug?`, <a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">баг #${parseInt(x.bug,10)}</a>`:''})`).join(', ')}</div>`}
 function aheadHtml(t){const a=t.ahead||[];if(!a.length)return '';const br=x=>x.branch==='sisyphus'?'Sisyphus':x.branch;
  return `<div class="rework ahead"><b>В ${esc(br(a[0]))} уже такая же или новее версия:</b> ${a.map(x=>`${esc(x.package)} ${esc(x.have)} (у нас ${esc(x.version)})`).join(', ')} — работа опоздала или не нужна</div>`}
 function pkgTableHtml(t,key){const seen=new Set(),ents=[];
@@ -3234,7 +3283,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
@@ -3963,6 +4012,61 @@ load();setInterval(load,60000);
 </script></body></html>"""
 
 
+TESTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Журнал тестов</title>') + r"""
+#tff{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:260px}
+.tf td{vertical-align:top}.tf tr{scroll-margin-top:calc(var(--tb,64px) + 12px)}.tf .txt{white-space:pre-wrap}
+.kinds{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.kinds button.on{background:var(--ink);color:var(--card)}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0 14px}.stat{border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--card);min-width:150px}
+.stat b{display:block;font-size:22px}.stat .mute{font-size:13px}.cov td{vertical-align:top}
+</style></head><body><main>
+@@NAV /tests Перечитать журнал тестов@@
+<header><h1>Журнал тестов<span id="n"></span></h1><span class="spacer"></span><input id="tff" type="search" placeholder="отбор: пакет, задача, баг, текст…" autocomplete="off"></header>
+<p class="mute" style="margin-top:0">Случаи, когда специфический тест пакета (service-tests/, gui-tests/, smoke-tests/) воспроизвёл баг из Bugzilla или нашёл ошибку. Записи делают агенты: <code>scripts/test-findings.py add</code> (docs/package-testing.md).</p>
+<section id="stats"></section>
+<div class="kinds" id="kinds"></div>
+<table class="tt tf"><thead><tr><th>№</th><th>Пакет, задача</th><th>Тест</th><th>Что нашёл</th></tr></thead>
+<tbody id="rows"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+<h2 id="coverage">Покрытие текущих карточек<span id="nc"></span></h2>
+<p class="mute" style="margin-top:0">Пакеты задач на доске (в girar): есть ли у пакета свой тест или только общий smoke. Без своего теста <code>rpmbs -u</code> блокируется хуком.</p>
+<section id="cov"></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const TASKURL='https://git.altlinux.org/tasks/',BUG='https://bugzilla.altlinux.org/';
+const TK={service:'сервис',gui:'GUI',smoke:'smoke',hw:'железо',generic:'общий smoke',other:'другой'};
+let D=null,KIND='',JUMPED=false;
+const target=()=>location.hash.startsWith('#tf-')?parseInt(location.hash.slice(4),10):0;
+function stat(v,t,h){return `<div class="stat"${h?` title="${esc(h)}"`:''}><b>${v}</b><span class="mute">${t}</span></div>`}
+function line(o,names){return Object.entries(o||{}).map(([k,v])=>`${esc((names||{})[k]||k||'—')} ${v}`).join(' · ')||'—'}
+function renderStats(){const s=D.stats||{};
+ $('#stats').innerHTML='<div class="stats">'+stat(s.total||0,'записей')+stat(s.bugs_reproduced||0,'багов Bugzilla воспроизведено','разные номера багов с типом «воспроизвёл баг»')
+  +stat(s.errors_found||0,'ошибок найдено','нашёл ошибку, регрессия, ошибка сборки пакета')+stat(s.packages||0,'пакетов')+'</div>'
+  +`<div class="mute">по типу: ${line(s.by_kind,D.kinds)}<br>по виду теста: ${line(s.by_test,TK)}<br>по месяцам: ${line(s.by_month)}</div>`;
+ const k=s.by_kind||{};$('#kinds').innerHTML=[['','все · '+(s.total||0)],...Object.entries(D.kinds||{}).map(([x,t])=>[x,t+' · '+(k[x]||0)])]
+  .map(([x,t])=>`<button class="sm${KIND===x?' on':''}" onclick="KIND='${x}';render()">${esc(t)}</button>`).join('')}
+function card(e){const t=parseInt(e.task,10);if(!t)return '';
+ return e.where==='archive'?`<a href="/archive#card-${t}" title="карточка в архиве">#${t}</a> <span class="mute">архив</span>`
+  :e.where==='review'?`<a href="/review#card-${t}" title="карточка задачи">#${t}</a>`:`<a href="${TASKURL}${t}/" target="_blank" title="задача в girar (карточки нет)">#${t}</a>`}
+function row(e){const id=parseInt(e.id,10),t=e.test==='generic'?'общий smoke':`<a href="/docker-test/${encodeURIComponent(e.package)}" target="_blank" title="описание теста">${esc(e.test)}</a>`;
+ return `<tr id="tf-${id}"${target()===id?' class="hl"':''}><td>#${id}<br><span class="mute">${esc((e.at||'').slice(0,10))}</span></td>
+  <td><b>${esc(e.package)}</b> <a class="mute" href="/history/${encodeURIComponent(e.package)}" target="_blank">история</a><br>${card(e)}</td>
+  <td><span class="badge">${esc(TK[e.test_kind]||e.test_kind||'')}</span><br><span class="mute">${t}</span></td>
+  <td><span class="badge">${esc((D.kinds||{})[e.kind]||e.kind)}</span>${e.bug?` <a href="${BUG}${parseInt(e.bug,10)}" target="_blank">баг #${parseInt(e.bug,10)}</a>`:''}${e.upstream?` · <a href="${esc(e.upstream)}" target="_blank">апстрим</a>`:''}<div class="txt">${esc(e.text||'')}</div><div class="mute">${esc(e.by||'')}</div></td></tr>`}
+function renderCov(){const c=D.coverage||[],has=c.filter(x=>x.kind),no=c.filter(x=>!x.kind),by={};has.forEach(x=>by[x.kind]=(by[x.kind]||0)+1);
+ $('#nc').textContent=' · '+has.length+' из '+c.length;
+ const li=x=>`<a href="/review#card-${parseInt(x.task,10)}">${esc(x.package)}</a>`;
+ $('#cov').innerHTML=c.length?`<table class="tt cov"><tbody><tr><th>Свой тест · ${has.length}</th><td>${line(by,TK)}<div class="mute">${has.map(x=>li(x)+' <span class="mute">'+esc(TK[x.kind])+(x.ran&&x.ran!==x.kind?', прогнан '+esc(TK[x.ran]||x.ran):'')+'</span>').join(', ')}</div></td></tr>
+  <tr><th class="${no.length?'bad':''}">Только общий smoke · ${no.length}</th><td>${no.length?no.map(li).join(', '):'нет'}</td></tr></tbody></table>`:'<p class="mute">Карточек задач в girar нет'+(D.error?' (ошибка списка задач: '+esc(D.error)+')':'')+'.</p>'}
+function render(){if(!D)return;renderStats();renderCov();const f=$('#tff').value.trim().toLowerCase(),all=D.entries||[];
+ const list=all.filter(e=>(!KIND||e.kind===KIND)&&(!f||JSON.stringify(e).toLowerCase().includes(f)));
+ $('#n').textContent=' · '+all.length;
+ $('#rows').innerHTML=list.length?list.map(row).join(''):`<tr><td colspan="4" class="mute">${all.length?'Ничего не найдено.':'Журнал пуст.'}</td></tr>`;
+ const t=target();if(t&&!JUMPED){const el=document.getElementById('tf-'+t);if(el){JUMPED=true;el.scrollIntoView({block:'center'})}}}
+async function load(){const r=await fetch('/api/tests');D=await r.json();$('#upd').textContent='обновлено '+(D.updated||'');render()}
+$('#tff').oninput=render;addEventListener('hashchange',()=>{JUMPED=false;render()});
+$('#refresh').onclick=load;load();setInterval(load,60000);
+</script></body></html>"""
+
 
 EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>События</title>') + r"""
 .ev{width:100%;border-collapse:collapse}.ev td{vertical-align:top;font-size:13px;padding:4px 6px;border-top:1px solid var(--line)}
@@ -3996,6 +4100,7 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
+            ('/tests', 'Журнал тестов', 'Что нашли тесты пакетов: воспроизведённые баги, ошибки; покрытие специфическими тестами'),
             ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы'),
             ('/events', 'События', 'Журнал событий доски: нажатия кнопок, решения, заказы; что ещё не разобрано сессией')]
 
@@ -4085,7 +4190,7 @@ BRANCH_TASKS_PAGE = BRANCH_PAGE.replace('<body><main>', '<body data-bview="tasks
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Packboat</title>', 1)
 for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
-              'ARCHIVE_PAGE'):
+              'ARCHIVE_PAGE', 'TESTS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
     # window title: «Packboat · page»
     globals()[_name] = re.sub(r'<title>(?!Packboat</title>)([^<]+)</title>', r'<title>Packboat · \1</title>', globals()[_name], count=1)
