@@ -229,7 +229,7 @@ def main():
     check.add_argument('--report', action='store_true')
     check.add_argument('--json', action='store_true')
     # the old form "COMMAND ... UPDATE_QUEUE" (trailing directory) still works
-    if len(sys.argv) > 2 and Path(sys.argv[-1]).is_dir() and '--queue' not in sys.argv:
+    if len(sys.argv) > 2 and Path(sys.argv[-1]).is_dir() and '--queue' not in sys.argv and sys.argv[-2] != '--prompt-dir':
         sys.argv[1:1] = ['--queue', sys.argv.pop()]
     args = parser.parse_args()
     directory = args.directory or settings.require_queue()
