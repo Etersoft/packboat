@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """The main session's watch over the board events (UPDATE_QUEUE/review-events.jsonl).
 
-  board-events.py wait [--from N]     wait for new events to handle after line N (default: the last seen line)
+  board-events.py wait [--from N]     wait for events not yet marked seen (--from can only go back, never skip:
+                                      every event is printed again until `seen` marks it handled)
                                       and print them (line numbers first); while waiting, a heartbeat every 15 s
                                       tells the board "the session is watching". Starting a wait marks lines up
                                       to N as taken. It also wakes the session (exits) when the agent queue
@@ -160,12 +161,14 @@ def agent_wakeups(directory):
 
 
 def wait(directory, start, agent=None):
-    update(directory, seen=start, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
+    # the seen mark moves only with `seen N` after the events are handled: a restarted wait shows them again
+    update(directory, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
     checked = 0
     while True:
         found = events(directory, start)
         if found:
-            print(f'lines {start + 1}..{line_count(directory)}')
+            print(f'{len(found)} event(s) to handle, lines {start + 1}..{line_count(directory)} - handle EVERY line '
+                  f'below, then `board-events.py seen {line_count(directory)}`')
             for number, event in found:
                 print(number, json.dumps(event, ensure_ascii=False)[:600])
             return 0
@@ -198,7 +201,8 @@ def main():
     args = parser.parse_args()
     directory = args.queue or settings.require_queue()
     if args.command == 'wait':
-        start = args.start if args.start is not None else state(directory).get('seen', line_count(directory))
+        seen = state(directory).get('seen', line_count(directory))
+        start = min(args.start, seen) if args.start is not None else seen  # never past an unhandled event
         return wait(directory, start, args.agent)
     if args.command == 'seen':
         update(directory, seen=args.line)
