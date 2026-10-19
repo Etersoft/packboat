@@ -4,7 +4,12 @@
   board-events.py wait [--from N]     wait for new events to handle after line N (default: the last seen line)
                                       and print them (line numbers first); while waiting, a heartbeat every 15 s
                                       tells the board "the session is watching". Starting a wait marks lines up
-                                      to N as taken.
+                                      to N as taken. It also wakes the session (exits) when the agent queue
+                                      has a free place (board-agents.py: slots > 0 and jobs waiting) —
+                                      «slot:» line, at most every SLOT_WAKE s — and when a running agent is
+                                      silent past AGENT_STALE_MINUTES — «stale:» lines, once per silence.
+                                      So the session never sleeps with work queued: after each wait it handles
+                                      the events, takes `board-agents.py next`, checks stale agents, waits again.
   board-events.py seen N              mark the events up to line N as taken
   board-events.py status [TEXT]       what the session is busy with (e.g. "переделываю кэш"); no TEXT - clear
   board-events.py pending [--json]    events not taken yet
@@ -15,6 +20,7 @@ Events the board itself completes (commit, rm, run, cancel, ignore, hold, rdeps-
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -30,6 +36,8 @@ from jsonstore import locked  # noqa: E402
 DONE_BY_BOARD = {'commit', 'gcommit', 'rm', 'run', 'cancel', 'ignore', 'hold', 'rdeps-task', 'group-commit',
                  'group-cleanup', 'branch-resync', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh'}
 HEARTBEAT = 15
+CHECK = 120      # s: how often the wait looks at the agent queue and silent agents
+SLOT_WAKE = 600  # s: a free place in the agent queue wakes the session at most this often
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
 
 
@@ -93,8 +101,48 @@ def summary(directory):
             'agent': data.get('agent') or ''}
 
 
+def agents_module():
+    spec = importlib.util.spec_from_file_location('board_agents', Path(__file__).with_name('board-agents.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def agent_wakeups(directory):
+    """Lines that must wake the session: a free place with jobs queued, agents gone silent (each silence once)."""
+    agents = agents_module()
+    lines, data = [], state(directory)
+    try:
+        queue = json.loads((directory / 'agent-queue.json').read_text())
+    except (OSError, ValueError):
+        queue = []
+    try:
+        running = json.loads((directory / 'agents.json').read_text())
+    except (OSError, ValueError):
+        running = []
+    building = [job for job in queue if job.get('kind') not in agents.FREE_KINDS]
+    free = 0 if agents.busy_host() else agents.limit() - len(agents.running(running))
+    woke = data.get('slot_woke') or ''
+    if queue and (free > 0 or len(building) < len(queue)) and (
+            not woke or time.time() - datetime.fromisoformat(woke).timestamp() > SLOT_WAKE):
+        lines.append(f'slot: {max(free, 0)} free, {len(queue)} queued — take them: board-agents.py next')
+        update(directory, slot_woke=now())
+    told = set(data.get('stale_told') or [])
+    silent = agents.stale(directory)
+    for row in silent:
+        key = f"{row['id']}@{row['last_activity']}"
+        if key not in told:
+            lines.append(f"stale: {row['id']} silent {row['minutes']} min ({row['description']}): check it (ListAgents), "
+                         'resume or done + enqueue')
+            told.add(key)
+    if silent:
+        update(directory, stale_told=sorted(told)[-200:])
+    return lines
+
+
 def wait(directory, start, agent=None):
     update(directory, seen=start, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
+    checked = 0
     while True:
         found = events(directory, start)
         if found:
@@ -102,6 +150,16 @@ def wait(directory, start, agent=None):
             for number, event in found:
                 print(number, json.dumps(event, ensure_ascii=False)[:600])
             return 0
+        if time.time() - checked > CHECK:
+            checked = time.time()
+            try:
+                wake = agent_wakeups(directory)
+            except Exception as error:  # the queue check must never stop the watch over events
+                wake = []
+                print(f'agent check: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+            if wake:
+                print('\n'.join(wake))
+                return 0
         update(directory, heartbeat=now(), pid=os.getpid())
         time.sleep(HEARTBEAT)
 
