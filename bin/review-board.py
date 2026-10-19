@@ -1533,8 +1533,12 @@ class Board:
 
     # top level only: bundled/vendored trees carry their own *.patch files
     # vendored dependencies (.gear/predownloaded-*: node_modules, composer vendor) are sources, not packaging
-    PACKAGING_PATHS = ['.gear', ':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', 'patches',
-                       ':(exclude,glob).gear/predownloaded*/**']
+    # what the Diff shows: spec, patches and the gear control files; vendored trees (.gear/vendor, predownloaded)
+    # and source imports are only listed
+    PACKAGING_PATHS = [':(glob)*.spec', ':(glob)*.patch', ':(glob)*.diff', ':(glob)patches/**',
+                       ':(glob).gear/rules', ':(glob).gear/tags/list', ':(glob).gear/upstream/*', ':(glob).gear/*hook*',
+                       ':(glob).gear/*.patch', ':(glob).gear/*.diff', ':(glob).gear/*.spec']
+    DIFF_MAX_LINES = 3000  # a bigger packaging change of one commit: --stat only
 
     def release_diff(self, directory, name, label, tag, since=None):
         """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
@@ -1565,9 +1569,12 @@ class Board:
             merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
             packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *paths)
             listing.append(f"{short} {subject} ({author})" + ('' if packaging else
-                           '  [слияние upstream, diff не показан]' if merge else '  [исходники, diff не показан]'))
+                           '  [слияние upstream, diff не показан]' if merge else '  [исходники или вендоринг, diff не показан]'))
             if packaging:
                 show = git('show', '--first-parent', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', *paths)
+                if show.count('\n') > self.DIFF_MAX_LINES:
+                    show = git('show', '--first-parent', '--stat', '--format=%h %an %ad%n%n%B', full, '--', *paths) \
+                        + f'\n\n[изменения больше {self.DIFF_MAX_LINES} строк: показана только статистика]'
                 parts.append(f'### {name}: {short} {subject}\n{show}')
         title = (f'### {name} {label}\nКоммиты релиза' + (f' после {previous or base[:9]}' if base else '')
                  + f' · {len(commits)}:\n')
