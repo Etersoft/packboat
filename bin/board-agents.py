@@ -225,6 +225,8 @@ def main():
     nxt.add_argument('--prompt-dir', type=Path,
                      help='write each job\'s prompt to DIR/job-ID.md and print «ID model type file» lines (for the session)')
     sub.add_parser('queue')
+    bump = sub.add_parser('bump', help='move a waiting job to the head of the queue (it is taken first)')
+    bump.add_argument('id')
     check = sub.add_parser('stale')
     check.add_argument('--report', action='store_true')
     check.add_argument('--json', action='store_true')
@@ -252,6 +254,16 @@ def main():
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         for row in [] if args.json else rows:
             print(f"{row['id']}: no sign of life for {row['minutes']} min (since {row['last_activity']}): {row['description']}")
+        return 0
+    if args.command == 'bump':
+        with locked(directory / 'agent-queue.json', []) as queue:
+            job = next((j for j in queue if j['id'] == args.id), None)
+            if job is None:
+                sys.exit(f'{args.id}: not in the queue')
+            queue.remove(job)
+            job['bumped'] = now()
+            queue.insert(0, job)
+        print(f"{args.id}: first in the queue")
         return 0
     if args.command == 'queue':
         try:

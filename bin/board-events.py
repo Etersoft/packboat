@@ -34,7 +34,7 @@ import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
 # kinds the board completes itself: logged for history, nothing for the session to do
-DONE_BY_BOARD = {'commit', 'gcommit', 'rm', 'run', 'cancel', 'ignore', 'hold', 'rdeps-task', 'group-commit',
+DONE_BY_BOARD = {'agent-bump', 'commit', 'gcommit', 'rm', 'run', 'cancel', 'ignore', 'hold', 'rdeps-task', 'group-commit',
                  'group-cleanup', 'branch-resync', 'mentee-approve', 'package-ignore', 'package-hold', 'branch-send', 'refresh',
                  'gitery-cleanup'}
 HEARTBEAT = 15

@@ -1013,7 +1013,7 @@ class Board:
     # operator actions done by the board itself: each goes to the history of the task's packages too
     OPERATOR_ACTIONS = {'commit': 'Commit', 'gcommit': 'Commit', 'run': 'Run', 'rm': 'Удалить', 'cancel': 'Отменить',
                         'ignore': 'Скрыть', 'hold': 'Отложить', 'rdeps-task': 'Пересобрать зависимых',
-                        'group-commit': 'Commit группой', 'group-cleanup': 'Уборка группы', 'branch-send': 'Отправка в ветку',
+                        'group-commit': 'Commit группой', 'agent-bump': 'Приоритет задания', 'group-cleanup': 'Уборка группы', 'branch-send': 'Отправка в ветку',
                         'branch-resync': 'Обновить из Сизифа', 'package-hold': 'Отложить пакет',
                         'package-ignore': 'Игнорировать пакет'}
 
@@ -2664,6 +2664,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.send(400, {'error': str(error)})
             return self.send(200, record)
+        if self.path == '/api/agent-bump':  # «Поднять приоритет»: the waiting agent job goes first in the queue
+            ident = str(body.get('id', ''))
+            if not re.fullmatch(r'[\w.+-]+', ident):
+                return self.send(400, {'error': 'bad id'})
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'bump', ident],
+                                    capture_output=True, text=True, timeout=60)
+            self.board.event('agent-bump', None, id=ident, user=self.user, rc=result.returncode,
+                             output=(result.stdout + result.stderr).strip()[-500:])
+            return self.send(200 if result.returncode == 0 else 409,
+                             {'ok': result.returncode == 0, 'error': result.stderr.strip()[-300:]})
         if self.path == '/api/upstream-pr':
             # card upstream fix: action "pr" (prepare and send the PR) or "link" (post the PR link to the bugs)
             try:
@@ -3479,13 +3489,15 @@ function toggleQ(st){QOPEN.has(st)?QOPEN.delete(st):QOPEN.add(st);renderQueue()}
 $('#qf').value=QF;$('#qf').oninput=e=>{QF=e.target.value;try{localStorage.setItem('rbQueueFilter',QF)}catch(e){};renderQueue()};
 let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
+async function agentBump(id,btn){btn.disabled=true;const r=await fetch('/api/agent-bump',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});const j=await r.json().catch(()=>({}));
+ toast(r.ok?'Задание '+id+' первое в очереди':'Ошибка: '+(j.error||r.status));loadWork()}
 let AGENTS=[];async function loadWork(){try{const r=await fetch('/api/work');WORK=await r.json();const a=await fetch('/api/agents');AGENTS=a.ok?await a.json():[];renderWork()}catch(e){}}
 function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.package));
  const note=n=>PENDING.find(t=>pkgOf(t)===n);
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
  const n=live.length+waiting.length+AGENTS.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td></td></tr>`).join('');
+ const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
  if(!n){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
