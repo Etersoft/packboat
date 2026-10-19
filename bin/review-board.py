@@ -2538,7 +2538,7 @@ body:not([data-view=main]){--side:300px}
 body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
 body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}.apr{color:var(--ok)}
-:is([data-view=review],[data-view=tasks]) :is(.quotabox[data-compact],#stands){display:none}.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}.quotacard{margin:0 0 12px;line-height:1.7}.quotacard .alarm{color:#b00}.quotacard .warn{color:#a60}.quotacard a{font-size:13px;margin-left:6px}table.quota tr.warn td{color:#a60}
+:is([data-view=review],[data-view=tasks]) :is(.quotabox[data-compact],#stands){display:none}.pkt td.dk{white-space:nowrap;font-size:12px}.pkt td.sis{font-size:12px;white-space:nowrap}.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}.quotacard{margin:0 0 12px;line-height:1.7}.quotacard .alarm{color:#b00}.quotacard .warn{color:#a60}.quotacard a{font-size:13px;margin-left:6px}table.quota tr.warn td{color:#a60}
 .layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decsec,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
 @media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
@@ -2789,14 +2789,9 @@ function resyncBtn(task,n){return `<button class="sm primary" onclick="branchRes
 async function branchResync(task,btn){if(!await askConfirm('Обновить устаревшие пакеты задачи #'+task+' до релиза из Сизифа (gita add + deps + run)?'))return;
  btn.disabled=true;btn.innerHTML='<span class="spin"></span>обновляю…';const r=await fetch('/api/branch-resync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?'Обновлено: #'+task:'Ошибка: '+(j.output||j.error||r.status),8000);btn.disabled=false;btn.textContent='Обновить из Сизифа';load(true)}
-function branchLinkHtml(t){const l=t.branch_link;if(!l||!(l.packages||[]).length)return '';
- // a branch task: each package is a copy of a Sisyphus release — which one, where it came from, what Sisyphus has now
- const kind={copy:'copy из Сизифа',build:'тот же тег, что в Сизифе',srpm:'src.rpm из Сизифа'};
- const src=p=>!p.source?'<span class="mute">источник в Сизифе не найден</span>':p.source_state?`из нашей задачи Сизифа <a href="/review#card-${p.source}">#${p.source}</a> (${esc(p.source_state)}, ещё не в Сизифе)`:`собран в Сизифе задачей <a href="https://packages.altlinux.org/ru/tasks/${p.source}" target="_blank">#${p.source}</a>`;
- const rows=l.packages.map(p=>`<div>${esc(p.name)} <b>${esc(p.evr||'?')}</b> — ${esc(kind[p.kind]||p.kind)}, ${src(p)}; в Сизифе сейчас: ${p.sisyphus?esc(p.sisyphus):'нет'}`+
-  (p.newer?` · <span class="bad">Сизиф новее: ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}</span>`:'')+'</div>').join('');
- const behind=l.packages.filter(p=>p.newer);
- return `<div class="distros"><b>Копия из Сизифа</b> <span class="mute">(ветка ${esc(l.branch||'')})</span>${rows}${behind.length?resyncBtn(t.task,behind.length):''}</div>`}
+function branchLinkHtml(t){const l=t.branch_link;if(!l||!(l.stale||[]).length)return '';  // where it came from: the «Сизиф» column
+ const behind=(l.packages||[]).filter(p=>p.newer);
+ return `<div class="distros"><b>Сизиф новее:</b> `+behind.map(p=>`${esc(p.name)} ${esc(p.evr||'?')} → ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''} ${p.newer.task==='sisyphus'?'в Сизифе':`<a href="/review#card-${p.newer.task}">#${p.newer.task}</a>`}`).join(', ')+' '+resyncBtn(t.task,behind.length)+'</div>'}
 function distrosHtml(t){const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME);
  return Object.entries(x.packages||{}).map(([n,r])=>{
   if(!r)return `<div class="distros"><b>Другие системы${Object.keys(x.packages).length>1?' '+esc(n):''}:</b> <span class="bad">не смотрели</span> <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></div>`;
@@ -2828,26 +2823,33 @@ function pkgEntry(e){const w=String(e).split(' '),a=w.indexOf('->');
  if(w[0]==='delete'&&w[1])return {name:w[1],old:w.slice(2).join(' '),nw:'удаление'};  // «delete NAME [EVR]»: a removal subtask
  return a>0?{name:w[0],old:w.slice(1,a).join(' '),nw:w.slice(a+1).join(' ')}:{name:w[0],old:'',nw:w.slice(1).join(' ')}}
 // one row per package of a card: version, docker test, dependants, other distributions (links to their packaging)
-function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros||{}).packages||{})[n],bad=[],warn=[];
+// a branch task's package: the Sisyphus release it copies (branch-watch.py links) — the «Сизиф» column
+function sisCell(t,n){const p=((t.branch_link||{}).packages||[]).find(x=>x.name===n);if(!p)return '<td class="mute">—</td>';
+ const how={copy:'copy',build:'тег Сизифа',srpm:'src.rpm'}[p.kind]||p.kind;
+ const from=!p.source?'<span class="mute">источник не найден</span>':p.source_state?`<a href="/review#card-${p.source}">#${p.source}</a> <span class="warn" title="наша задача Сизифа, ещё не закоммичена">${esc(p.source_state)}</span>`:`<a href="https://packages.altlinux.org/ru/tasks/${p.source}" target="_blank" title="задача, собравшая этот релиз в Сизифе">#${p.source}</a>`;
+ const now=p.newer?`<span class="bad" title="в Сизифе новее: нужна «Обновить из Сизифа»">в Сизифе ${esc(p.newer.evr)}${p.newer.retagged?' (тег пересоздан)':''}</span>`:p.sisyphus===p.evr?'<span class="ok" title="в Сизифе тот же релиз">= Сизиф</span>':`<span class="mute">в Сизифе ${esc(p.sisyphus||'нет')}</span>`;
+ return `<td class="sis">${esc(how)} из ${from}<br>${now}</td>`}
+function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros||{}).packages||{})[n],bad=[],warn=[],br=!!t.branch_link;
  const run=m=>{const x=d&&(d.runs||[]).find(x=>x.mode===m);if(!x)return '<td class="c mute">—</td>';
   if(x.result==='failed'){bad.push('docker '+m+' ✗');return `<td class="c bad" title="${esc(x.details||'')}">✗</td>`}
   return x.result==='passed'?`<td class="c ok" title="${esc(x.details||'')}">✓</td>`:`<td class="c mute" title="${esc(x.details||'')}">—</td>`};
  let dock;if(d){const c=run('clean'),u=run('upgrade');if(d.stale)warn.push('другая версия');
   const failed=(d.runs||[]).filter(x=>x.result==='failed').map(x=>x.mode+': '+x.details).join('; ');
-  dock=c+u+`<td title="${esc(d.details||'')}">${esc(d.kind||'')} <span class="mute">${esc((d.at||'').replace('T',' ').slice(5,16))}</span>${d.stale?` <span class="warn" title="Тест прошёл на другой версии пакета (${esc(d.version||'')}), чем в карточке: нужен повторный тест">другая версия</span>`:''} · <a href="/docker-log/${encodeURIComponent(n)}" target="_blank" title="Шаги и результаты теста">лог</a> · <a href="/docker-test/${encodeURIComponent(n)}" target="_blank" title="Описание теста: что именно проверяется">что</a>${failed?`<div class="det">${esc(failed)}</div>`:''}</td>`}
+  dock=c+u+`<td class="dk" title="${esc((d.kind||'')+' · '+(d.at||'').replace('T',' ').slice(0,16)+' UTC'+(d.details?'\n'+d.details:''))}">${esc(d.kind||'')}${d.stale?` <span class="warn" title="Тест прошёл на другой версии пакета (${esc(d.version||'')}), чем в карточке: нужен повторный тест">другая версия</span>`:''} <br><a href="/docker-log/${encodeURIComponent(n)}" target="_blank" title="Шаги и результаты теста">лог</a> · <a href="/docker-test/${encodeURIComponent(n)}" target="_blank" title="Описание теста: что именно проверяется">что</a>${failed?`<div class="det">${esc(failed)}</div>`:''}</td>`}
  else if(n in dd){bad.push('нет docker-теста');dock='<td colspan="3" class="bad">нет docker-теста</td>'}else dock='<td colspan="3" class="mute">—</td>';
  let rdc;if(!t.rdeps)rdc='<td class="mute"><span class="spin"></span></td>';else{const r=t.rdeps[n]||{},rt=r.runtime||[],bd=r.build||[];
   if(!rt.length&&!bd.length)rdc='<td class="c mute">—</td>';else{warn.push('зависимые');
    const l=(h,x)=>`<div><b>${h} · ${x.length}:</b> ${x.length?x.map(esc).join(', '):'нет'}</div>`;
    rdc=`<td><details class="rdl"${dk(key+':rd:'+n)}><summary title="бинарные (Requires) / сборочные (BuildRequires)">${rt.length} / ${bd.length}</summary>${l('бинарные (Requires)',rt)}${l('сборочные (BuildRequires)',bd)}</details></td>`}}
- let dist;if(!ds){warn.push('исходники не смотрели');dist=`<td colspan="${w.length+1}" class="bad">не смотрели <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></td>`}
+ let dist;if(!ds&&br)dist=`<td colspan="${w.length}" class="mute">—</td>`;else if(!ds){warn.push('исходники не смотрели');dist=`<td colspan="${w.length+1}" class="bad">не смотрели <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></td>`}
  else{const v=ds.versions||{},f=ds.fetched;let news=0;
   dist=w.map(dn=>{const x=v[dn];if(!x)return '<td class="c mute">—</td>';const fx=f&&f[dn],seen=fx&&!fx.error,nw=seen?(fx.new||[]):[];news+=nw.length;
    const tip=(x.srcname||'')+' ('+(x.repo||'')+')'+(x.exact===false?', имя не совпадает: проверить':'')+(fx&&fx.error?', не скачано: '+fx.error:'')+(seen?', посмотрели: '+(fx.main||[]).join(' ')+' · '+(fx.patches||[]).length+' патчей':'');
    const ver=esc(String(x.version||'?').replace(/\.fc\d+$|\.mga\d+$/,''));
    return `<td class="dv${seen?' seen':''}">${x.url?`<a href="${esc(x.url)}" target="_blank" title="${esc(tip)}">${ver}</a>`:`<span title="${esc(tip)}">${ver}</span>`}${x.exact===false?'<span class="warn" title="имя не совпадает: проверить">?</span>':''}${seen?' ✓':''}${nw.length?` <span class="warn" title="${esc(nw.join('\n'))}">NEW ${nw.length}</span>`:''}</td>`}).join('');
   if(news)warn.push('NEW-патчи');if(!f)warn.push('исходники не смотрели');
-  dist+=f?`<td class="mute">${esc((ds.at||'').replace('T',' ').slice(0,10))||'да'}</td>`:'<td class="bad">нет</td>'}
+  if(!br)dist+=f?`<td class="mute">${esc((ds.at||'').replace('T',' ').slice(0,10))||'да'}</td>`:'<td class="bad">нет</td>'}
+ if(br)dist+=sisCell(t,n);
  const it=((t.live||{}).items||[]).find(x=>x.pkgname===n&&x.type!=='delete');
  const ver=e.old&&e.old!=='new'?`<span class="mute">${esc(e.old)}</span><br>→ ${esc(e.nw)}`:`${esc(e.nw)} <span class="badge">новый</span>`;
  return {name:n,bad,warn,rd:t.rdeps&&t.rdeps[n]?new Set([...(t.rdeps[n].runtime||[]),...(t.rdeps[n].build||[])]).size:0,docker:d,
@@ -2859,7 +2861,7 @@ function pkgTableHtml(t,key){const seen=new Set(),ents=[];
  [...Object.keys(t.docker||{}),...Object.keys(t.rdeps||{}),...Object.keys((t.distros||{}).packages||{})].forEach(n=>{if(!seen.has(n)){seen.add(n);ents.push({name:n,old:'',nw:''})}});
  if(!ents.length)return '';
  const x=t.distros||{},w=x.watch&&x.watch.length?x.watch:Object.keys(DNAME),rows=ents.map(e=>pkgRow(t,e,key,w));
- const table=`<div class="pkt"><table><thead><tr><th>Пакет</th><th>Версия</th><th title="docker: чистая установка">clean</th><th title="docker: обновление с версии Sisyphus">upgrade</th><th>Docker-тест</th><th title="зависимые пакеты: бинарные (Requires) / сборочные (BuildRequires)">Зависимые</th>${w.map(d=>`<th>${esc(DNAME[d]||d)}</th>`).join('')}<th title="когда агент смотрел спеки и патчи других дистрибутивов (scripts/distro_sources.py)">Исходники</th></tr></thead><tbody>${rows.map(r=>r.html).join('')}</tbody></table></div>`;
+ const table=`<div class="pkt"><table><thead><tr><th>Пакет</th><th>Версия</th><th title="docker: чистая установка">clean</th><th title="docker: обновление с версии Sisyphus">upgrade</th><th>Docker-тест</th><th title="зависимые пакеты: бинарные (Requires) / сборочные (BuildRequires)">Зависимые</th>${w.map(d=>`<th>${esc(DNAME[d]||d)}</th>`).join('')}${t.branch_link?'<th title="копия какого релиза Сизифа: как попала (copy / тег Сизифа / src.rpm), задача Сизифа, что в Сизифе сейчас">Сизиф</th>':'<th title="когда агент смотрел спеки и патчи других дистрибутивов (scripts/distro_sources.py)">Исходники</th>'}</tr></thead><tbody>${rows.map(r=>r.html).join('')}</tbody></table></div>`;
  if(ents.length<=3)return `<div class="pkts">${table}</div>`;
  const runs=m=>rows.filter(r=>r.docker&&(r.docker.runs||[]).some(x=>x.mode===m&&x.result==='passed')).length,fails=m=>rows.filter(r=>r.docker&&(r.docker.runs||[]).some(x=>x.mode===m&&x.result==='failed')).length;
  const fl=m=>fails(m)?` <span class="bad">${fails(m)} ✗</span>`:'';
