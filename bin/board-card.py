@@ -157,6 +157,12 @@ def main():
         print(f'source check failed: {error}', file=sys.stderr)
     with locked(path, {'tasks': []}) as board:
         update_card(board, args)
+        card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)
+    if card:  # agents want to see that the card is there
+        print(f"card #{args.task}: {'; '.join(card.get('packages', [])) or '-'} · level {card.get('level')}"
+              + (f" · upstream {len(card['upstream'])}" if card.get('upstream') else ''))
+    elif args.hide:
+        print(f'card #{args.task}: hidden')
     for warning in args.source_warnings:
         print(f'WARNING: {warning}', file=sys.stderr)
     return 3 if args.source_warnings else 0
