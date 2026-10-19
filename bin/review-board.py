@@ -1230,21 +1230,34 @@ class Board:
             if not getattr(self, 'branch_busy', False):
                 self.branch_busy = True
 
+                def stage(text):  # shown on the page while the data is collected
+                    done = self.branch_stages[-1] if self.branch_stages else None
+                    if done:
+                        done['took'] = round(time.time() - done['at'], 1)
+                    if text:
+                        self.branch_stages.append({'text': text, 'at': time.time()})
+
                 def work():
                     try:
+                        stage('задачи girar (taskoteka)')
                         rows, _ = self.gita_ls(force=True)
                         committed = self.committed_tasks(rows)
+                        stage('отслеживаемые пакеты: версии Sisyphus и веток (RDB, списки веток), спеки, changelog')
                         self.branch_cache = (time.time(), BRANCH.rows(self.directory, rows, committed))
+                        stage('задачи веток: какой релиз Сизифа несут (теги gitery)')
                         self.branch_links = {r['task']: r for r in BRANCH.links(rows)}  # copies vs Sisyphus
+                        stage('пачки: многопакетные задачи Сизифа')
                         self.branch_batches = BRANCH.batches(self.directory, rows, committed)  # multi-package tasks
+                        stage(None)
                     except Exception as error:  # keep the old table, show the error
                         self.branch_error = str(error)
                     finally:
                         self.branch_busy = False
+                self.branch_stages = []
                 thread = threading.Thread(target=work, daemon=True)
                 thread.start()
                 if not cached:
-                    thread.join(timeout=240)
+                    thread.join(timeout=3)  # the page polls and shows the stages meanwhile
         cached = getattr(self, 'branch_cache', None)
         rows_ls, _ = self.gita_ls()
         live = {row['task']: row for row in rows_ls}
@@ -1273,6 +1286,8 @@ class Board:
             x['links'] = links.get(int(x['task']))
         sent.sort(key=lambda x: -int(x['task']))
         return {'rows': cached[1] if cached else [], 'sent': sent, 'allowed': {a: sorted(v) for a, v in ALLOWED.items()}, 'busy': getattr(self, 'branch_busy', False),
+                'stages': [{'text': x['text'], 'took': x.get('took'), 'running': round(time.time() - x['at'], 1)}
+                           for x in getattr(self, 'branch_stages', [])],
                 'updated': datetime.fromtimestamp(cached[0]).strftime('%H:%M:%S') if cached else '',
                 'error': getattr(self, 'branch_error', None), 'branches': BRANCH.BRANCHES,
                 'batches': getattr(self, 'branch_batches', [])}
@@ -3504,8 +3519,11 @@ function render(){renderSent();renderBatches();const B=DATA.branches;$('#bwhead'
   <div class="grp"><a href="#" onclick="watch('${esc(r.name)}','exclude');return false">не отслеживать</a></div></td>
   <td class="ver">${esc(r.ours)}</td><td class="ver">${esc(r.sisyphus||'—')}</td>${B.map(b=>`<td>${cell(r,b)}</td>`).join('')}</tr>`).join('')
   :`<tr><td colspan="${3+B.length}" class="mute">Нет пакетов по фильтру.</td></tr>`}
+function stagesHtml(st){return (st||[]).map(x=>`<div>${x.took==null?'<span class="spin"></span>':'✓'} ${esc(x.text)} <span class="mute">${x.took==null?x.running+' с…':x.took+' с'}</span></div>`).join('')}
 async function load(force){const r=await fetch('/api/branches'+(force?'?force=1':''));DATA=await r.json();
- $('#upd').textContent=(DATA.busy?'обновляется… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');render()}
+ $('#upd').textContent=(DATA.busy?'обновляется: '+(((DATA.stages||[]).slice(-1)[0]||{}).text||'')+'… ':'')+(DATA.updated?'данные '+DATA.updated:'')+(DATA.error?' · ошибка: '+DATA.error:'');
+ if(DATA.busy){setTimeout(()=>load(),1500);if(!(DATA.rows||[]).length){$('#rows').innerHTML=`<tr><td colspan="7" class="mute"><b>Сбор данных</b>${stagesHtml(DATA.stages)}</td></tr>`;return}}
+ render()}
 function depItem(where,i,branch){const s=i.sisyphus||{};
  return `<li><b>${esc(i.dep)}</b> <span class="mute">(${where==='build'?'сборка':'установка'})</span> — ${i.need?'нужно '+esc(i.need)+', ':''}в ${esc(branch)} ${i.have?esc(i.have):'нет'}`+
   (s.package?`; Sisyphus: ${esc(s.package)} ${esc(s.version)} из <b>${esc(s.source||'?')}</b>${s.ok?'':' <span class="chk-bad">(не подходит)</span>'}`:'; в Sisyphus тоже нет')+
