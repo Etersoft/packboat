@@ -168,7 +168,16 @@ def take(directory):
     return taken
 
 
-def show(jobs, as_json):
+def show(jobs, as_json, prompt_dir=None):
+    if prompt_dir:  # the session launches each job from its file: nothing to parse, nothing lost
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        for job in jobs:
+            path = prompt_dir / f"job-{job['id']}.md"
+            path.write_text(job['prompt'])
+            print(f"{job['id']} {job.get('model') or '-'} {job.get('type') or 'general-purpose'} {path}")
+        if not jobs:
+            print('nothing to start')
+        return
     if as_json:
         print(json.dumps(jobs, ensure_ascii=False, indent=1))
         return
@@ -213,6 +222,8 @@ def main():
                          'the «В работе» row shows the question and the answer')
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
+    nxt.add_argument('--prompt-dir', type=Path,
+                     help='write each job\'s prompt to DIR/job-ID.md and print «ID model type file» lines (for the session)')
     sub.add_parser('queue')
     check = sub.add_parser('stale')
     check.add_argument('--report', action='store_true')
@@ -233,7 +244,7 @@ def main():
             print(f'{args.id} queued ({len(queue)} waiting)')
         return 0
     if args.command == 'next':
-        show(take(directory), args.json)
+        show(take(directory), args.json, getattr(args, 'prompt_dir', None))
         return 0
     if args.command == 'stale':
         rows = stale(directory, args.report)
@@ -283,7 +294,7 @@ def main():
                 agent['done'] = now()
         agents[:] = prune(agents)
     if args.command == 'done' and args.next:
-        show(take(directory), args.json)
+        show(take(directory), args.json, getattr(args, 'prompt_dir', None))
     return 0
 
 
