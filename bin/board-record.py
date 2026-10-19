@@ -56,6 +56,8 @@ def main():
     p.add_argument('--note')
     p.add_argument('--draft')
     p.add_argument('--package')
+    p.add_argument('--replied', action='store_true', help='our comment is posted in the bug (lavtomate)')
+    p.add_argument('--closed', metavar='RESOLUTION', help='we closed the bug: FIXED, WORKSFORME, ...')
     p = sub.add_parser('ftbfs')
     p.add_argument('name')
     p.add_argument('--status', required=True)
@@ -78,6 +80,7 @@ def main():
     p.add_argument('--bugs', default='')
     p.add_argument('--status', default='proposed')
     p.add_argument('--pr')
+    p.add_argument('--by', help='author of the upstream fix when it is not ours (GitHub login, or "upstream")')
     p.add_argument('--note')
     p = sub.add_parser('order')
     p.add_argument('id', type=int)
@@ -116,6 +119,10 @@ def main():
                     entry['note'] = text(args.note)
                 if args.draft:
                     entry['draft'] = text(args.draft)
+                if args.replied:
+                    entry['replied'] = now()
+                if args.closed:
+                    entry['closed'] = {'resolution': args.closed.upper(), 'at': now()}
     elif args.command == 'ftbfs':
         with locked(evidence / 'ftbfs-fix.json', {}) as data:
             entry = data.setdefault(args.name, {})
@@ -144,6 +151,8 @@ def main():
             if args.pr:
                 fix['pr'] = args.pr
                 upstream_prs.note_history(upstream_prs.card_names(card), f"- upstream PR «{fix['title']}»: {args.pr}")
+            if args.by:
+                fix['by'] = args.by
             if args.note:
                 fix['note'] = text(args.note)
     elif args.command == 'order':

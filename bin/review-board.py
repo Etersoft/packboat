@@ -627,7 +627,15 @@ class Board:
                 result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee', 'product')}
                                 for bug in record.get('bugs', [])]
         ftbfs = self.ftbfs()
-        return {'packages': result, 'closes': self.closes(item),
+        try:  # bugs we answered or closed ourselves (board-record.py bug --replied/--closed): RDB lists only open ones
+            fixes = json.loads((self.directory / 'evidence/bug-fix.json').read_text())
+        except (OSError, ValueError):
+            fixes = {}
+        names = set(card_packages(item))
+        handled = [{'id': int(bug), **{k: entry.get(k) for k in ('package', 'note', 'replied', 'closed', 'status')}}
+                   for bug, entry in fixes.items() if str(bug).isdigit() and entry.get('package') in names
+                   and (entry.get('replied') or entry.get('closed'))]
+        return {'packages': result, 'closes': self.closes(item), 'handled': handled,
                 'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
 
     @staticmethod
@@ -3010,12 +3018,15 @@ function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
  const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
- return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(st[x.status]||x.status||'')}</span>${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
+ return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${esc(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
-function bugsHtml(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
+function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
+ return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
+function bugsHtml(t){return bugsList(t)+handledHtml(t)}
+function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
  const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${esc(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
@@ -3596,7 +3607,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + """
 const GIRAR='https://git.altlinux.org/tasks/';
-""" + js_blocks(PAGE, ('function ftbfsHtml', 'function bugsHtml', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
+""" + js_blocks(PAGE, ('function ftbfsHtml', 'function handledHtml', 'function bugsHtml', 'function bugsList', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
 let DATA={tasks:[],mentees:[]},MF='';try{MF=localStorage.getItem('rbMenteeFilter')||''}catch(e){}
 function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}catch(e){}render()}
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
