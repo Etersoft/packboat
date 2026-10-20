@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tracked packages for stable branches (p11, c11f1, c10f2, c9f2): versions, changelog, branch tasks, send.
+"""Tracked packages for stable branches (p11, c11f1, p10, c10f2, c9f2): versions, changelog, branch tasks, send.
 
 Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py send BRANCH PKG [PKG ...] -m REASON [UPDATE_QUEUE] [--dry-run] [--copy SRC ...] [--commit]
@@ -66,7 +66,7 @@ import cache  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
 # security fixes go to c11f1 and c10f2 as well; c9f2 is still supported (docs/rules.md)
-BRANCHES = ['p11', 'c11f1', 'c10f2', 'c9f2']
+BRANCHES = ['p11', 'c11f1', 'p10', 'c10f2', 'c9f2']
 BULK_FROM = 20  # more names than this: whole branch lists instead of per-package RDB requests
 SECURITY = re.compile(r'CVE-\d{4}-\d+|GHSA-[\w-]+|security', re.I)
 CACHE = {}
