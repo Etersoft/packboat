@@ -126,6 +126,8 @@ def main():
                     entry['resolution'] = args.resolution
                 if args.replied:
                     entry['replied'] = now()
+                    if entry.get('reply'):  # the board shows «ответ отправляется» until the reply is marked posted
+                        entry['reply']['status'] = 'posted'
                 if args.closed:
                     entry['closed'] = {'resolution': args.closed.upper(), 'at': now()}
     elif args.command == 'ftbfs':

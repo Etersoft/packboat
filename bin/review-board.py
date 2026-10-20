@@ -3100,7 +3100,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 @media (max-width:900px){#queue,#mybugs{position:static;max-height:none;overflow:visible}}
 #mybugs .bi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}#mybugs .bi .c{font-weight:600}#mybugs .bi .r{color:var(--mute);font-size:12px}#mybugs .bi.hot .c{color:var(--accent)}
 #mybugs details.bg{border-bottom:1px solid var(--line);padding:4px 0}#mybugs details.bg summary{cursor:pointer;font-size:13px}#mybugs details.bg .bi{margin-left:14px}#mybugs details.bg.hot summary .c{color:var(--accent)}
-#mybugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
+#mybugs details.draft,.bugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary,.bugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt,.bugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
@@ -3116,7 +3116,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <table id="committedt" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
 <h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table id="othert" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="other"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
-</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
+</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin-top:0;margin-bottom:10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
@@ -3273,7 +3273,7 @@ function bugsHtml(t){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsL
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
- const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}</li>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}${cardDraft(x)}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
@@ -3619,10 +3619,19 @@ checkAuth().then(()=>load());
 const QST={'in-progress':'в работе','ready':'готовы к сборке','built':'собраны','needs-review':'на ревью','pending':'задача girar уже есть','tested':'TESTED/отправлены','needs-disambiguation':'неясна цель','blocked':'заблокированы','held':'отложены','done':'готово','up-to-date':'актуальны','ignored':'не проверять','current-version-unavailable':'нет текущей версии в Sisyphus'};
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
-let BDATA=null,BF='';try{BF=localStorage.getItem('rbBugFilter')||''}catch(e){}
-async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs()}catch(e){}}
+let BDATA=null,BF='',BSTATE='';try{BF=localStorage.getItem('rbBugFilter')||'';BSTATE=localStorage.getItem('rbBugState')||''}catch(e){}
+// «Мои баги» by state: not taken yet (К решению), an answer is ready or sent (Есть ответ), the rest is in work
+function bugBucket(r){return !r?'todo':(r.draft||r.reply)?'answer':'work'}
+const BSTATES={todo:'К решению',work:'В работе',answer:'Есть ответ'};
+function setBugState(k){BSTATE=BSTATE===k?'':k;try{localStorage.setItem('rbBugState',BSTATE)}catch(e){}renderMyBugs()}
+async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs();if(LASTS)renderReview(true)}catch(e){}}
+// the reply draft of a bug is shown on the task card too: «Мои баги» are not on /review (the user, 2026-10-20)
+function cardDraft(x){const r=((BDATA||{}).requested||{})[x.id]||{};return r.draft?draftHtml({component:x.pkg,id:x.id},r):''}
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
-function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};if(rp.status)return {requested:'ответ отправляется',posted:'ответ в баге'}[rp.status]||rp.status;
+function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};
+ const cl=r.closed?', закрыт '+(r.closed.resolution||''):'';
+ if(rp.status==='posted'||r.replied)return 'ответ в баге'+cl;  // replied: posted through lavtomate, board-record --replied
+ if(rp.status)return {requested:'ответ отправляется'}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
  return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку» (нет карточки — задача в girar)">#${t}</a>`}
@@ -3637,11 +3646,13 @@ function revTask(n){const t=parseInt(((BDATA||{}).review||{})[n],10);return t>0?
 function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+bugStateHtml(r)+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)" title="Решить баг: план (bug-fix-plan.py) → обновление или патч в отдельной задаче; если пакет уже на проверке — в той же сборке">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
- const list=f?all.filter(b=>(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)):all;
+ const counts={};all.forEach(b=>{const k=bugBucket(req[b.id]);counts[k]=(counts[k]||0)+1});
+ $('#bstate').innerHTML=Object.keys(BSTATES).map(k=>`<button class="badge filt${BSTATE===k?' on':''}" onclick="setBugState('${k}')" title="показать только «${BSTATES[k]}» (ещё раз — все)">${BSTATES[k]} · ${counts[k]||0}</button>`).join('');
+ const list=all.filter(b=>(!BSTATE||bugBucket(req[b.id])===BSTATE)&&(!f||(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)));
  const pk=new Set(all.map(b=>b.component));
  $('#btitle').innerHTML=`Мои баги · ${all.length} · ${pk.size} пакетов <button class="sm" style="float:right" onclick="toggleBugGroup()" title="Переключить вид: плоский список багов или группировка по пакетам («Решить» на группу)">${BGROUP?'плоский список':'по пакетам'}</button>`;
  $('#bmeta').textContent=(BDATA.maintainer?'сопровождающий '+BDATA.maintainer+' (ACL)':'')+(BDATA.at?' · RDB '+BDATA.at:' · загрузка из RDB…');
- let html=f&&!list.length?'<div class="mute">ничего не найдено</div>':'';
+ let html=(f||BSTATE)&&!list.length?'<div class="mute">ничего не найдено</div>':'';
  if(BGROUP){const g=new Map();for(const b of list){if(!g.has(b.component))g.set(b.component,[]);g.get(b.component).push(b)}
   const groups=[...g.entries()].sort((a,b)=>(inwork.has(b[0])-inwork.has(a[0]))||(b[1].length-a[1].length)||a[0].localeCompare(b[0]));
   html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${revTask(n)}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)" title="Решить все ещё не взятые баги этого пакета одним агентом и одной задачей">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
