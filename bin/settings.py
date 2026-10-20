@@ -218,9 +218,14 @@ class Settings:
         return self.path('HASHER_DIR') or self.tmp_base() / 'hasher-sisyphus-64'
 
     def package_dir(self, name):
-        """Local checkout of package NAME: PACKAGE_ROOT/CATEGORY/NAME, else the shallowest match in
+        """Local checkout of package NAME: PACKAGE_EXTRA_ROOTS/NAME first, then PACKAGE_ROOT/CATEGORY/NAME, else the shallowest match in
         PACKAGE_ROOT/dirs.cache (what dirs_search.sh reads; deeper ones are old copies like DONE.1.39/NAME);
         None when there is none."""
+        # roots the user keeps some packages in instead of PACKAGE_ROOT (the wine family: ~/Projects/WINE/NAME) win
+        for extra in self.get_list('PACKAGE_EXTRA_ROOTS'):
+            candidate = Path(extra).expanduser() / name
+            if (candidate / '.git').exists():
+                return candidate
         root = self.path('PACKAGE_ROOT')
         if not root:
             return None
