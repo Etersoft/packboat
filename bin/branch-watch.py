@@ -758,12 +758,6 @@ def format_check(result):
 NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
 
 
-def build_order(branch):
-    """girar checks the neighbour version (Sisyphus >= p11 >= p10...) only for p-branches: a c11f1/c10f2/c9f2
-    task needs no gita deps on the Sisyphus task that builds the release (the user, 2026-10-20)."""
-    return branch.lower().startswith('p')
-
-
 def above_newer_branch(name, evr, branch, gita_rows):
     """(refusal, task): a p-branch must not get a release newer than the next branch has (RDB) or gets from
     our open task there; refusal is why sending NAME EVR to BRANCH is refused (None when allowed), task is
@@ -828,7 +822,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             adds.append(['copy', name])
         else:
             return 1, None, [f'{name}: нет тега {evr} в личном репозитории и в Sisyphus другая версия ({row["sisyphus"]})']
-        if row['sisyphus'] != evr and row.get('sisyphus_task') and build_order(branch):
+        if row['sisyphus'] != evr and row.get('sisyphus_task'):
             deps.add(row['sisyphus_task'])
     adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
@@ -958,7 +952,7 @@ def resync(task, gita_rows, dry_run=False):
         if what[0] == 'copy' and newer['task'] != 'sisyphus':
             log.append(f'{name}: {evr} is only in our Sisyphus task #{newer["task"]} without a tag in gitery - skipped')
             continue
-        if newer['task'] != 'sisyphus' and build_order(record['branch']):
+        if newer['task'] != 'sisyphus':
             deps.add(newer['task'])
         log.append(f"{name}: {package['evr']} -> {evr}{' (the source Sisyphus built, from /gears)' if newer.get('copy') else ' (tag made again)' if newer.get('retagged') else ''} "
                    f"({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
