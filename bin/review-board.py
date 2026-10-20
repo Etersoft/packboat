@@ -617,19 +617,44 @@ class Board:
                 'known': bool(rows) and not error, 'loading': getattr(self, 'final_fetching', False),
                 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
-    def bug_reply(self, name, bug, text, close, user):
+    def bug_reply(self, name, bug, text, close, user, after=None):
         """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate; «Ответить и закрыть»
-        closes with the resolution the draft proposed (FIXED by default)."""
+        closes with the resolution the draft proposed (FIXED by default). AFTER: «Ответить после коммита» —
+        the reply waits until girar task AFTER is DONE (due_bug_replies sends the event then)."""
         with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
             entry = requests.setdefault(str(bug), {'package': name})
             if close:
                 close = entry.get('resolution') or 'FIXED'
-            entry.update(reply={'text': text, 'close': close, 'status': 'requested', 'user': user,
-                                'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+            entry.update(reply={'text': text, 'close': close, 'status': 'after-commit' if after else 'requested',
+                                'user': user, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+                         | ({'task': int(after)} if after else {}))
         with open(HISTORY / f'{name}.md', 'a') as stream:
-            stream.write(f"- Ответ в баг #{bug}{' и закрыть ' + close if close else ''} (пользователь{' ' + user if user else ''}): "
+            stream.write(f"- Ответ в баг #{bug}{' и закрыть ' + close if close else ''}"
+                         f"{f' после коммита #{after}' if after else ''} (пользователь{' ' + user if user else ''}): "
                          f"{' '.join(text.split())}\n")
+        if after:
+            return {'ok': True, 'after': int(after)}
         return self.event('bug-reply', None, package=name, bug=bug, text=text, close=close, user=user)
+
+    def due_bug_replies(self):
+        """Replies waiting for «после коммита»: once their task is DONE, send the bug-reply event (once)."""
+        path = self.directory / 'evidence/bug-fix.json'
+        try:
+            waiting = {b: e for b, e in json.loads(path.read_text()).items()
+                       if (e.get('reply') or {}).get('status') == 'after-commit'}
+        except (OSError, ValueError):
+            return
+        for bug, entry in waiting.items():
+            reply = entry['reply']
+            if (self.task_info(reply['task']) or {}).get('state') != 'DONE':
+                continue
+            with locked(path, {}) as requests:
+                current = (requests.get(bug) or {}).get('reply') or {}
+                if current.get('status') != 'after-commit':
+                    continue
+                current['status'] = 'requested'
+            self.event('bug-reply', reply['task'], package=entry.get('package', ''), bug=int(bug), text=reply['text'],
+                       close=reply.get('close'), user=reply.get('user'), after_commit=True)
 
     def bug_fix(self, name, ids, text, user):
         """"Решить": ask the agent to fix the bugs of a package (event bug-fix, history, evidence/bug-fix.json)."""
@@ -878,6 +903,10 @@ class Board:
                 self.branch_bugs_sent = sent
             except (subprocess.TimeoutExpired, ValueError) as error:
                 print(f'branch bugs: {error}', flush=True)
+            try:  # «Ответить после коммита»: the task is DONE now — the reply goes to the session
+                self.due_bug_replies()
+            except Exception as error:
+                print(f'deferred bug replies: {error}', flush=True)
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
@@ -2879,7 +2908,9 @@ class Handler(BaseHTTPRequestHandler):
                 bug = 0
             if not re.fullmatch(r'[\w.+-]+', name) or not bug or not text:
                 return self.send(400, {'error': 'нужны пакет, баг и текст'})
-            return self.send(200, self.board.bug_reply(name, bug, text, bool(body.get('close')), self.user))
+            after = body.get('after')
+            after = int(after) if str(after or '').isdigit() else None
+            return self.send(200, self.board.bug_reply(name, bug, text, bool(body.get('close')), self.user, after))
         if self.path == '/api/bug-fix':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             try:
@@ -3282,7 +3313,7 @@ function bugsHtml(t){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsL
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
- const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}${cardDraft(x)}</li>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}${cardDraft(x,t.task)}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
@@ -3636,22 +3667,22 @@ const BSTATES={todo:'К решению',work:'В работе',draft:'Готов
 function setBugState(k){BSTATE=BSTATE===k?'':k;try{localStorage.setItem('rbBugState',BSTATE)}catch(e){}renderMyBugs()}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs();if(LASTS)renderReview(true)}catch(e){}}
 // the reply draft of a bug is shown on the task card too: «Мои баги» are not on /review (the user, 2026-10-20)
-function cardDraft(x){const r=((BDATA||{}).requested||{})[x.id]||{};return r.draft?draftHtml({component:x.pkg,id:x.id},r):''}
+function cardDraft(x,task){const r=((BDATA||{}).requested||{})[x.id]||{};return r.draft?draftHtml({component:x.pkg,id:x.id},r,task):''}
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};
  const cl=r.closed?', закрыт '+(r.closed.resolution||''):'';
  if(rp.status==='posted'||r.replied)return 'ответ в баге'+cl;  // replied: posted through lavtomate, board-record --replied
- if(rp.status)return {requested:'ответ отправляется'}[rp.status]||rp.status;
+ if(rp.status)return {requested:'ответ отправляется','after-commit':'ответ после коммита #'+(rp.task||'')}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
  return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку» (нет карточки — задача в girar)">#${t}</a>`}
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
 function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
-function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>`}</details>`}
-async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
- btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
- toast(x.ok?'Передано: ответ в #'+bug:'Ошибка: '+(j.error||x.status));loadMyBugs()}
+function draftHtml(b,r,task){const rp=r.reply||{};task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}`}</details>`}
+async function replyBug(name,bug,close,btn,after){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''}${after?' — уйдёт после коммита #'+after+' (задача DONE)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
+ btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close,after:after||null})});const j=await x.json();
+ toast(x.ok?(after?'Ответ в #'+bug+' уйдёт после коммита #'+after:'Передано: ответ в #'+bug):'Ошибка: '+(j.error||x.status));loadMyBugs()}
 function revTask(n){const t=parseInt(((BDATA||{}).review||{})[n],10);return t>0?` <a class="badge" href="/review#card-${t}" onclick="return goCard(${t})" title="пакет уже в «Задачах на проверку» (карточка): «Решить» доделает эту сборку">в #${t}</a>`:''}
 function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+bugStateHtml(r)+'</span>':''}${btn&&!r?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)" title="Решить баг: план (bug-fix-plan.py) → обновление или патч в отдельной задаче; если пакет уже на проверке — в той же сборке">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
 function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
