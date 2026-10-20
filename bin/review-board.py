@@ -714,7 +714,11 @@ class Board:
             if not words or words[0] == 'rebuild':  # "rebuild A, B": rdeps rebuilt in the task, not tested
                 continue
             try:
-                record = json.loads((self.directory / 'evidence/docker-tests' / f'{words[0]}.json').read_text())
+                branch = (((item.get('live') or {}).get('branch')) or 'sisyphus').lower()
+                path = self.directory / 'evidence/docker-tests' / f'{words[0]}@{branch}.json'
+                if not path.exists():
+                    path = self.directory / 'evidence/docker-tests' / f'{words[0]}.json'
+                record = json.loads(path.read_text())
             except (OSError, ValueError):
                 record = None
             if record:
