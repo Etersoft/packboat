@@ -945,6 +945,7 @@ class Board:
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
             item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
+            item['branch_bugs'] = self.branch_bugs(int(item['task']))
             # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
             item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
             item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
@@ -1186,6 +1187,15 @@ class Board:
         for name in item.get('history', []):
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
+
+    def branch_bugs(self, task):
+        """Branch bugs (scripts/branch-bugs.py) waiting for this task to be DONE: answered and closed then."""
+        try:
+            items = json.loads((settings.state_dir() / 'manifests/branch-bugs.json').read_text())
+        except (OSError, ValueError):
+            return []
+        return [{k: x.get(k) for k in ('id', 'bug', 'branch', 'status')} for x in items
+                if x.get('task') == task and x.get('status') == 'waiting']
 
     def branch_waits(self, task):
         """Branch tasks (branch-watch links) carrying releases of Sisyphus TASK that are not DONE yet:
@@ -3119,7 +3129,8 @@ async function upstreamAct(task,index,action,btn){if(!await askConfirm(action===
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
 function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
  return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
-function bugsHtml(t){return bugsList(t)+handledHtml(t)}
+function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
+function bugsHtml(t){return bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
