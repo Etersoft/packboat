@@ -1225,11 +1225,15 @@ class Board:
                 if not carried:
                     missing.append({'package': name, 'branch': branch, 'have': have[branch]})
         if missing:
-            key = (int(item['task']), tuple(sorted((m['package'], m['branch']) for m in missing)))
-            sent = getattr(self, 'security_sent', set())
+            key = f"{int(item['task'])}:" + ','.join(sorted(f"{m['package']}@{m['branch']}" for m in missing))
+            path = self.directory / 'evidence/security-branches-sent.json'
+            try:  # kept in a file: a board restart must not send the same event again
+                sent = set(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                sent = set()
             if key not in sent:
                 sent.add(key)
-                self.security_sent = sent
+                path.write_text(json.dumps(sorted(sent), indent=1) + '\n')
                 self.event('security-branches', int(item['task']), missing=missing)
         return missing
 
