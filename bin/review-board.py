@@ -601,13 +601,16 @@ class Board:
                 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
     def bug_reply(self, name, bug, text, close, user):
-        """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate."""
+        """«Ответить в баге»: the (edited) draft goes to the agent to post via lavtomate; «Ответить и закрыть»
+        closes with the resolution the draft proposed (FIXED by default)."""
         with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
             entry = requests.setdefault(str(bug), {'package': name})
+            if close:
+                close = entry.get('resolution') or 'FIXED'
             entry.update(reply={'text': text, 'close': close, 'status': 'requested', 'user': user,
                                 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         with open(HISTORY / f'{name}.md', 'a') as stream:
-            stream.write(f"- Ответ в баг #{bug}{' и закрыть' if close else ''} (пользователь{' ' + user if user else ''}): "
+            stream.write(f"- Ответ в баг #{bug}{' и закрыть ' + close if close else ''} (пользователь{' ' + user if user else ''}): "
                          f"{' '.join(text.split())}\n")
         return self.event('bug-reply', None, package=name, bug=bug, text=text, close=close, user=user)
 
@@ -3562,7 +3565,7 @@ function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
 function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
-function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его">Ответить и закрыть</button>`}</details>`}
+function draftHtml(b,r){const rp=r.reply||{};return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>`}</details>`}
 async function replyBug(name,bug,close,btn){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close})});const j=await x.json();
  toast(x.ok?'Передано: ответ в #'+bug:'Ошибка: '+(j.error||x.status));loadMyBugs()}

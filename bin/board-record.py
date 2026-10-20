@@ -55,6 +55,9 @@ def main():
     p.add_argument('--task', type=int)
     p.add_argument('--note')
     p.add_argument('--draft')
+    p.add_argument('--resolution', type=str.upper,
+                   choices=('FIXED', 'WONTFIX', 'INVALID', 'NOTABUG', 'WORKSFORME', 'DUPLICATE', 'NOTOURBUG', 'LATER'),
+                   help='the resolution the draft proposes: «Ответить и закрыть» on the board closes with it')
     p.add_argument('--package')
     p.add_argument('--replied', action='store_true', help='our comment is posted in the bug (lavtomate)')
     p.add_argument('--closed', metavar='RESOLUTION', help='we closed the bug: FIXED, WORKSFORME, ...')
@@ -119,6 +122,8 @@ def main():
                     entry['note'] = text(args.note)
                 if args.draft:
                     entry['draft'] = text(args.draft)
+                if args.resolution:
+                    entry['resolution'] = args.resolution
                 if args.replied:
                     entry['replied'] = now()
                 if args.closed:
