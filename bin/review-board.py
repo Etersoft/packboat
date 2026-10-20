@@ -355,6 +355,13 @@ def branch_only(reason):
     return all(re.fullmatch(r'задача #\d+ \S+ \((?!sisyphus\))[^)]+\)', part) for part in parts)
 
 
+
+def rebuilt_after(rework, live):
+    """The task was rebuilt to TESTED after the rework request: the rework reached girar (an agent may forget
+    rework-done), so Commit is not blocked any more (the user, 2026-10-20)."""
+    return bool(rework.get('status') in ('requested', 'working') and live and live.get('state') == 'TESTED'
+                and (live.get('build_time') or '')[:19] > (rework.get('at') or '9')[:19])
+
 class Board:
     def __init__(self, directory):
         self.directory = directory
@@ -911,6 +918,11 @@ class Board:
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
                 continue  # committed (DONE) or removed: no longer awaits review
+            rework = item.get('rework') or {}
+            if rebuilt_after(rework, live):
+                # rebuilt to TESTED after the request: the rework reached girar, Commit is not blocked any more
+                item['rework'] = {**rework, 'status': 'done',
+                                  'note': rework.get('note') or f"задача пересобрана после запроса (try {live.get('try')})"}
             # girar keeps [test-only] for a while after the commit: a later successful Commit counts too,
             # unless the task was run test-only again after it (build_time is UTC, like the event times)
             commit_at = commits.get(int(item['task']), '')
@@ -1180,7 +1192,7 @@ class Board:
         if task not in listed and not (live and '[test-only]' in live['subtasks']):
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
         rework = (next((i for i in self.review() if int(i['task']) == task), {}) or {}).get('rework') or {}
-        if rework.get('status') in ('requested', 'working'):
+        if rework.get('status') in ('requested', 'working') and not rebuilt_after(rework, live):
             return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован'}
         if not live or live['state'] != 'TESTED':
             return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
@@ -1207,9 +1219,9 @@ class Board:
             if task not in listed:
                 return 400, {'error': f'задачи {task} нет в списке на согласование'}
             rework = listed[task].get('rework') or {}
-            if rework.get('status') in ('requested', 'working'):
-                return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")})'}
             live = by_task.get(task)
+            if rework.get('status') in ('requested', 'working') and not rebuilt_after(rework, live):
+                return 409, {'error': f'по задаче {task} идёт переделка ({rework.get("status")})'}
             if not live or live['state'] != 'TESTED':
                 return 409, {'error': f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})'}
             branches.add(live['branch'])
@@ -3315,7 +3327,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
   ${(()=>{const al=(LASTS||{}).allowed||{},[k,label,cls]=stopBtn(al,st,'Удалить');const ok=(al[k]||[]).includes(st);
-   return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(st)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc((t.live||{}).branch||'')}',this)">${k==='cancel'?'Отменить':label}</button>`})()}
+   return `<button class="${cls.trim()}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(st)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc((t.live||{}).branch||'')}',this)">${k==='cancel'?'Отменить':label}</button>`})()}
   ${tr?'':`<button class="primary" ${t.rework&&['requested','working'].includes(t.rework.status)?'disabled title="идёт переделка: дождитесь «готово»"':st==='TESTED'?'':'disabled title="только для TESTED"'} onclick="commit(${t.task},this)">Commit</button>`}</div></div></div>`}
 async function commit(task,btn){const cur=(((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===task)||{live:{}}).live.message||'';
  const message=await askPrompt('gita commit '+task+'\nСообщение задачи для -m (в историю репозитория; без имени и версии пакета: «security fixes», «fix CVE-…»; пусто — без -m):',cur);if(message===null)return;btn.disabled=true;btn.textContent='…';
