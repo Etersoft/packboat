@@ -360,7 +360,19 @@ def rebuilt_after(rework, live):
     """The task was rebuilt to TESTED after the rework request: the rework reached girar (an agent may forget
     rework-done), so Commit is not blocked any more (the user, 2026-10-20)."""
     return bool(rework.get('status') in ('requested', 'working') and live and live.get('state') == 'TESTED'
-                and (live.get('build_time') or '')[:19] > (rework.get('at') or '9')[:19])
+                and (live.get('build_time') or '')[:19] > (rework.get('asked') or rework.get('at') or '9')[:19])
+
+def rework_answers(item, requests):
+    """{request time: answer} of a card. Cards answered before `answers` existed keep only the last answer
+    in `rework` (its `at` is the answer time): it belongs to the latest request made before it."""
+    answers = dict(item.get('answers') or {})
+    rework = item.get('rework') or {}
+    if rework.get('note') and not rework.get('asked'):
+        before = [e['at'] for e in requests if e['at'] <= rework.get('at', '')]
+        if before and before[-1] not in answers:
+            answers[before[-1]] = {'status': rework.get('status', 'done'), 'note': rework['note'], 'at': rework['at']}
+    return answers
+
 
 class Board:
     def __init__(self, directory):
@@ -877,12 +889,13 @@ class Board:
         self.upstream_check()
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
-        requests, commits, groups, cleaned = {}, {}, {}, set()
+        requests, asked, commits, groups, cleaned = {}, {}, {}, {}, set()
         try:
             for line in (self.directory / 'review-events.jsonl').read_text().splitlines():
                 event = json.loads(line)
                 if event.get('kind') == 'rework' and event.get('task'):  # package reworks have no task
                     requests[int(event['task'])] = event
+                    asked.setdefault(int(event['task']), []).append(event)
                 elif event.get('kind') in ('commit', 'gcommit') and event.get('rc') == 0 and event.get('task'):
                     commits[int(event['task'])] = event['at']
                 elif event.get('kind') == 'group-commit' and event.get('rc') == 0 and event.get('task'):
@@ -918,10 +931,16 @@ class Board:
             if int(item['task']) in member_of:
                 continue  # shown inside its group commit
             request = requests.get(int(item['task']))
-            if request and not item.get('rework'):
-                item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
-            elif request and item.get('rework', {}).get('at', '') < request['at']:
-                item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
+            answers = rework_answers(item, asked.get(int(item['task']), []))
+            if request and answers.get(request['at']):
+                item['rework'] = {'status': 'requested', 'text': request.get('text', ''),
+                                  **answers[request['at']], 'asked': request['at']}
+            elif request and (not item.get('rework') or item['rework'].get('at', '') < request['at']):
+                item['rework'] = {'status': 'requested', 'at': request['at'], 'asked': request['at'],
+                                  'text': request.get('text', '')}
+            # earlier requests with their answers: the result is read on the card, not in the history (the user)
+            item['rework_log'] = [{'at': e['at'], 'text': e.get('text', ''), **answers.get(e['at'], {})}
+                                  for e in asked.get(int(item['task']), [])[:-1]][::-1]
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
                 waits = self.branch_waits(int(item['task']))
@@ -933,7 +952,8 @@ class Board:
             if rebuilt_after(rework, live):
                 # rebuilt to TESTED after the request: the rework reached girar, Commit is not blocked any more
                 item['rework'] = {**rework, 'status': 'done',
-                                  'note': rework.get('note') or f"задача пересобрана после запроса (try {live.get('try')})"}
+                                  'note': rework.get('note') or f"задача пересобрана после запроса (try {live.get('try')}); "
+                                                                "итог агент не записал — см. историю пакета"}
             # girar keeps [test-only] for a while after the commit: a later successful Commit counts too,
             # unless the task was run test-only again after it (build_time is UTC, like the event times)
             commit_at = commits.get(int(item['task']), '')
@@ -3040,7 +3060,7 @@ pre.hcode,pre.hraw{white-space:pre-wrap;word-break:break-word;max-height:none;ma
 .hq{margin:4px 0;padding:2px 10px;border-left:3px solid var(--line);color:var(--mute)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 .rework{border-left:3px solid var(--warn);padding:6px 10px;margin:0 0 12px;background:var(--bg);border-radius:6px;font-size:14px}
-.rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}
+.rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}.rework .rwans{white-space:pre-wrap;margin-top:4px}.rework>div{white-space:pre-wrap}.rwlog{font-size:14px;margin:-6px 0 12px}.rwlog summary{cursor:pointer;color:var(--mute)}.rwlog .rework{margin:6px 0 0}
 button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
 .stale{opacity:.45;text-decoration:line-through}
 .kids{margin:-6px 0 12px 28px;border-left:3px solid var(--line,#ccc);padding-left:10px}.card .fold{margin-left:6px;padding:0 6px;line-height:1.2}
@@ -3108,6 +3128,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 let BFILTER='';try{BFILTER=localStorage.getItem('rbBranchFilter')||''}catch(e){}
 function cardBranch(t){return ((t.live||{}).branch||t.branch||'sisyphus').toLowerCase()}
+function rwLog(t){const l=t.rework_log||[];return l.length?`<details class="rwlog"><summary>Прежние переделки · ${l.length}</summary>${l.map(r=>`<div class="rework rw-${esc(r.status||'done')}"><span class="mute">${esc((r.at||'').replace('T',' ').slice(0,16))}</span><div>${esc(r.text||'')}</div>${r.note?`<div class="rwans"><b>Ответ:</b> ${esc(r.note)}</div>`:'<div class="mute">ответ не записан — см. историю пакета</div>'}</div>`).join('')}</details>`:''}
 function setBranchFilter(b){BFILTER=BFILTER===b?'':b;try{localStorage.setItem('rbBranchFilter',BFILTER)}catch(e){};renderReview(true);load()}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};renderReview(true);load()}  // a filter change redraws from scratch: no greyed «gone» cards
 // the stop button: cancel for a running or queued task, remove otherwise
@@ -3224,7 +3245,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#ncommitted').textContent=' · '+(s.committed||[]).length;setTimeout(jumpRow,0);$('#nother').textContent=' · '+s.other.length;
  tasksSummary(s);
  const cm=s.committed||[];$('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));
+ patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));
  patch($('#other'),s.other.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));}
 // gita ls row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
@@ -3471,7 +3492,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}
-  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="mute">${esc(t.rework.note)}</div>`:''}</div>`:''}
+  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
   ${(()=>{const al=(LASTS||{}).allowed||{},[k,label,cls]=stopBtn(al,st,'Удалить');const ok=(al[k]||[]).includes(st);

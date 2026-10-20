@@ -6,6 +6,7 @@ Usage:
   board-decision.py list [--all] [UPDATE_QUEUE]
   board-decision.py close ID [UPDATE_QUEUE]
   board-decision.py rework-done TASK --note TEXT [UPDATE_QUEUE]
+  board-decision.py rework-note TASK --note TEXT [UPDATE_QUEUE]
 
 Every question that needs the user's decision goes here instead of (or in addition
 to) the chat: the first --option is the recommendation. The answer (option and/or
@@ -13,7 +14,10 @@ comment) comes back as event "decision" in review-events.jsonl, is stored in the
 item and appended to history/PKG.md of every --package. `close` removes an item
 that became moot. `rework-done` marks a "Переделать" request of a review card as done
 (the Commit button stays blocked while a rework is requested/working): run it after
-every resend that answers a rework. UPDATE_QUEUE defaults to the newest manifests/updates-*.
+every resend that answers a rework. `rework-note` puts an answer on the card at once while the work goes on
+(status «в работе»: the answer to a question in the request, what is being done). Every request keeps its
+answer on the card (`answers`, keyed by the request time): older ones stay under «Прежние переделки», so the
+result is read on the card, not in the history. UPDATE_QUEUE defaults to the newest manifests/updates-*.
 """
 
 import argparse
@@ -73,12 +77,22 @@ def main():
     close = sub.add_parser('close')
     close.add_argument('id')
     close.add_argument('directory', nargs='?')
-    done = sub.add_parser('rework-done')
-    done.add_argument('task', type=int)
-    done.add_argument('--note', required=True)
-    done.add_argument('directory', nargs='?')
+    for command in ('rework-done', 'rework-note'):
+        done = sub.add_parser(command)
+        done.add_argument('task', type=int)
+        done.add_argument('--note', required=True)
+        done.add_argument('directory', nargs='?')
     args = parser.parse_args()
     path = board_path(args.directory)
+    if args.command in ('rework-done', 'rework-note'):  # «Переделать» on a task without a card: make it from girar first (before the lock)
+        try:
+            has_card = any(int(t['task']) == args.task for t in json.loads(path.read_text()).get('tasks', []))
+        except (OSError, ValueError):
+            has_card = True
+        if not has_card:
+            import subprocess
+            subprocess.run([sys.executable, str(Path(__file__).with_name('board-card.py')), str(args.task), '--from-task',
+                            str(path.parent)], check=False, timeout=300)
     board = load(path)
     decisions = board.setdefault('decisions', [])
     if args.command == 'add':
@@ -97,18 +111,28 @@ def main():
                 state = f"answered: {d['answer']}" + (f" ({d.get('answer_text')})" if d.get('answer_text') else '') \
                     if d.get('answer') else 'open'
                 print(f"{d['id']}: {d['title']} [{state}]")
-    elif args.command == 'rework-done':
+    elif args.command in ('rework-done', 'rework-note'):
         card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)
         if not card:
-            sys.exit(f'no review card for task {args.task}')
+            sys.exit(f'no review card for task {args.task} (and board-card.py --from-task could not make one)')
         events = path.parent / 'review-events.jsonl'
-        text = ''
+        text, asked, times = '', '', []
         for line in events.read_text().splitlines() if events.exists() else []:
             event = json.loads(line)
             if event.get('kind') == 'rework' and event.get('task') == args.task:
-                text = event.get('text', '')
-        card['rework'] = {'status': 'done', 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                          'text': text, 'note': args.note}
+                text, asked = event.get('text', ''), event.get('at', '')
+                times.append(asked)
+        old = card.get('rework') or {}
+        if old.get('note') and not old.get('asked'):  # an answer from before `answers`: keep it with its request
+            before = [t for t in times if t <= old.get('at', '')]
+            if before:
+                card.setdefault('answers', {}).setdefault(before[-1], {'status': old.get('status', 'done'),
+                                                                       'note': old['note'], 'at': old['at']})
+        now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        status = 'done' if args.command == 'rework-done' else 'working'
+        if asked:  # the answer stays with its request when the next one comes
+            card.setdefault('answers', {})[asked] = {'status': status, 'note': args.note, 'at': now}
+        card['rework'] = {'status': status, 'at': now, 'asked': asked, 'text': text, 'note': args.note}
         save(path, board)
     elif args.command == 'branch':
         question = next((d for d in decisions if d['id'] == args.id), None)
