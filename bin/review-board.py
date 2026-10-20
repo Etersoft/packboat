@@ -4253,6 +4253,7 @@ def main():
     import faulthandler
     import signal
     faulthandler.register(signal.SIGUSR1, all_threads=True)  # kill -USR1 PID: stacks of all threads to the log (profiling)
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))  # a restart (kill PID) is a clean stop, not an error
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
                         help='UPDATE_QUEUE (default: the newest STATE_DIR/manifests/updates-*)')
