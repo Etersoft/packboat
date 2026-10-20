@@ -61,6 +61,7 @@ TTL = {
     'beehive-log': None,            # build logs of an EVR never change
     'github-prs': HOUR,
     'github-pr': HOUR,              # one PR (fork-accept-pr.py)
+    'github-repo': DAY,             # repository About of a PR target (pr-target-check.py)
     'repology': DAY,
     'repocop': 12 * HOUR,           # repocop findings through RDB
     'osv': DAY,
