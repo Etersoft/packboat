@@ -3105,6 +3105,9 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div id="toast"></div>
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
+let BFILTER='';try{BFILTER=localStorage.getItem('rbBranchFilter')||''}catch(e){}
+function cardBranch(t){return ((t.live||{}).branch||t.branch||'sisyphus').toLowerCase()}
+function setBranchFilter(b){BFILTER=BFILTER===b?'':b;try{localStorage.setItem('rbBranchFilter',BFILTER)}catch(e){};renderReview(true);load()}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};renderReview(true);load()}  // a filter change redraws from scratch: no greyed «gone» cards
 // the stop button: cancel for a running or queued task, remove otherwise
 const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
@@ -3169,7 +3172,7 @@ function patchKids(el,news){
 let LASTS=null,RF='';try{RF=localStorage.getItem('rbReviewFilter')||''}catch(e){}
 function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[])].join(' ').toLowerCase().includes(f)}
 function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase();
- const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&rmatch(t,f));
+ const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&(!BFILTER||cardBranch(t)===BFILTER)&&rmatch(t,f));
  // POSTPONED tasks waiting for a shown task go under it (folded by default)
  const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
  const parentOf=t=>t.test_rebuild&&ids.has(parseInt(t.test_rebuild,10))?parseInt(t.test_rebuild,10)
@@ -3177,7 +3180,7 @@ function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowe
  shown.forEach(t=>{const p=parentOf(t);if(p)(kids[p]=kids[p]||[]).push(t)});
  const top=shown.filter(t=>!parentOf(t));
  const html=top.length?top.map(t=>reviewCard(t)+((kids[t.task]||[]).length?`<div class="kids">${kids[t.task].map(k=>reviewCard(k)).join('')}</div>`:'')).join('')
-  :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER?'Нет задач этого уровня.':'Нет задач на согласование.'}</div>`;
+  :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER||BFILTER?'Нет задач с этим отбором.':'Нет задач на согласование.'}</div>`;
  if(plain)$('#review').innerHTML=html;else patch($('#review'),html);
  $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
  reviewSummary(s.review);
@@ -3210,7 +3213,10 @@ function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUI
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
- $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
+ const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
+ const border=['sisyphus','p11','c11f1','p10','c10f2','c9f2'],bkeys=Object.keys(bcounts).sort((a,b)=>(border.indexOf(a)+1||99)-(border.indexOf(b)+1||99));
+ $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('')
+  +(bkeys.length>1||BFILTER?' <span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}')" title="показать только задачи ветки ${b}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}</button>`).join(''):'');
  LASTS=s;renderReview();renderStands();
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
