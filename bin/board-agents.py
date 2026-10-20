@@ -227,6 +227,8 @@ def main():
     sub.add_parser('queue')
     bump = sub.add_parser('bump', help='move a waiting job to the head of the queue (it is taken first)')
     bump.add_argument('id')
+    drop = sub.add_parser('drop', help='remove a waiting job from the queue (not started)')
+    drop.add_argument('id')
     check = sub.add_parser('stale')
     check.add_argument('--report', action='store_true')
     check.add_argument('--json', action='store_true')
@@ -264,6 +266,14 @@ def main():
             job['bumped'] = now()
             queue.insert(0, job)
         print(f"{args.id}: first in the queue")
+        return 0
+    if args.command == 'drop':
+        with locked(directory / 'agent-queue.json', []) as queue:
+            job = next((j for j in queue if j['id'] == args.id), None)
+            if job is None:
+                sys.exit(f'{args.id}: not in the queue')
+            queue.remove(job)
+        print(f"{args.id}: removed from the queue")
         return 0
     if args.command == 'queue':
         try:
