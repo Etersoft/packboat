@@ -917,6 +917,10 @@ class Board:
                 item['rework'] = {'status': 'requested', 'at': request['at'], 'text': request.get('text', '')}
             live = by_task.get(int(item['task']))
             if not live and rows and not error:
+                waits = self.branch_waits(int(item['task']))
+                if waits:  # in Sisyphus, but its branch copies are not done yet: the card stays, dimmed (the user, 2026-10-20)
+                    review.append({**item, 'branch_wait': waits, 'bugs': {'handled': self.bugs(item).get('handled', [])},
+                                   'live': {'state': 'DONE', 'try': '', 'branch': 'sisyphus', 'subtasks': ''}})
                 continue  # committed (DONE) or removed: no longer awaits review
             rework = item.get('rework') or {}
             if rebuilt_after(rework, live):
@@ -1181,6 +1185,14 @@ class Board:
         for name in item.get('history', []):
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
+
+    def branch_waits(self, task):
+        """Branch tasks (branch-watch links) carrying releases of Sisyphus TASK that are not DONE yet:
+        [{task, branch, state}]."""
+        return [{'task': record['task'], 'branch': record['branch'], 'state': record['state']}
+                for record in getattr(self, 'branch_links', {}).values()
+                if record.get('state') not in ('DONE', 'DELETED')
+                and any(str(p.get('source')) == str(task) for p in record.get('packages', []))]
 
     def commit(self, task, user=None, message=''):
         if task in self.test_rebuilds():
@@ -2930,6 +2942,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
 .badge.acl{font-weight:normal}.badge.acl .acl-other{color:var(--perm)}
 .card.ingroup{opacity:.55;filter:grayscale(1)}.card.ingroup button,.card.ingroup textarea,.card.ingroup input{pointer-events:none}
+.card.bwait{opacity:.7;border-left:4px solid var(--ok)}.card.bwait .bw{font-weight:600;margin-bottom:6px;color:var(--ok)}
 .card.ingroup .igroup{filter:none;font-weight:600;margin-bottom:6px}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button,body.noauth #mybugs button.fix{opacity:.45;pointer-events:none}
 .decision.busy{opacity:.55;cursor:progress}.decision.busy *{cursor:progress}.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
@@ -3298,7 +3311,7 @@ function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)|
  const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
 // ACL of the card's packages (girar, branch of the task): own packages plain, others highlighted
 function aclHtml(t){const a=t.acl||{},ks=Object.keys(a);if(!ks.length)return '';const me=(WHO||'').split('@')[0];
- const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:!m.length?`<span class="mute" title="В ACL ветки пакета нет: новый пакет">${ks.length>1?esc(n)+': ':''}нет (новый)</span>`:
+ const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:!m.length?(((t.live||{}).branch||'sisyphus')==='sisyphus'?`<span class="mute" title="В ACL Сизифа пакета нет: новый пакет">${ks.length>1?esc(n)+': ':''}нет (новый)</span>`:`<span class="mute" title="У пакета нет своего ACL в ветке ${esc(t.live.branch)}: в ветках это обычно, пакет не новый">${ks.length>1?esc(n)+': ':''}в ветке пусто</span>`):
   `<span class="${m[0]===me||!me?'':'acl-other'}" title="ACL ${esc(n)}: ${esc(m.join(' '))}">${ks.length>1?esc(n)+': ':''}${m.slice(0,4).map(x=>x===me?`<b>${esc(x)}</b>`:esc(x)).join(' ')}${m.length>4?' …':''}</span>`;
  return `<span class="badge acl" title="ACL пакетов в ${esc((t.live||{}).branch||'sisyphus')}">ACL: ${ks.map(n=>one(n,a[n])).join('; ')}</span>`}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
@@ -3316,7 +3329,7 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
  el.innerHTML=st.length?`<div class="card quotacard"><b>Стенды в работе · ${st.length}</b> <span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group;return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${ig?`<div class="igroup">в групповом commit → ${ig.new?`<a href="${TASKURL}${ig.new}/" target="_blank">#${ig.new}</a>`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group;return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} <a href="${TASKURL}${w.task}/" target="_blank">#${w.task}</a> <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`<a href="${TASKURL}${ig.new}/" target="_blank">#${ig.new}</a>`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
