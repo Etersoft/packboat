@@ -3356,7 +3356,8 @@ async function rdepsTask(task,n,btn){if(!await askConfirm(`Тестовая пе
  if(r.status===409&&j.too_many&&await askConfirm(j.error+'\nВсё равно пересобрать все?')){r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,force:true})});j=await r.json()}
  toast(r.ok?'Тестовая пересборка создана':'Ошибка: '+(j.error||j.output||r.status),10000);load(true)}
 // a task number: link to our card (/review#card-N; a gone card - the archive), girar as a small arrow
-function taskA(t,cls){t=parseInt(t,10);return `<a${cls?' class="'+cls+'"':''} href="/review#card-${t}" title="Карточка задачи на доске">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`}
+function cardHere(t){const c=document.getElementById('card-'+t);if(!c||!c.offsetParent)return true;c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
+function taskA(t,cls){t=parseInt(t,10);return `<a${cls?' class="'+cls+'"':''} href="/review#card-${t}" onclick="return cardHere(${t})" title="Карточка задачи на доске">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`}
 // a source package name as a link to its packages.altlinux.org page (dependent packages lists)
 function pkgA(n){return `<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="${esc(n)} на packages.altlinux.org">${esc(n)}</a>`}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute"><span class="spin"></span> зависимые пакеты: загрузка из RDB…</div>':'';
