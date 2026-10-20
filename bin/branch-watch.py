@@ -845,7 +845,8 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             return result.returncode, new, log
     for task in sorted(deps):
         result = run(['gita', 'deps', str(new), 'add', str(task)], log)
-        if result.returncode:
+        # the Sisyphus task got committed meanwhile («task #N not found»): nothing to wait for
+        if result.returncode and 'not found' not in result.stdout + result.stderr:
             return result.returncode, new, log
     result = run(['gita', final, str(new), '-m', message], log)
     card(new, message, log)
@@ -984,8 +985,10 @@ def resync(task, gita_rows, dry_run=False):
     for dep in sorted(deps):
         if dry_run:
             log.append(f'gita deps {task} add {dep}')
-        elif run(['gita', 'deps', str(task), 'add', str(dep)], log).returncode:
-            return 1, log
+        else:
+            result = run(['gita', 'deps', str(task), 'add', str(dep)], log)
+            if result.returncode and 'not found' not in result.stdout + result.stderr:
+                return 1, log
     if dry_run:
         return 0, log + [f'gita run {task}']
     result = run(['gita', 'run', str(task)], log)
