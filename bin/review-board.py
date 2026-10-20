@@ -2580,6 +2580,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.state(force='force=1' in self.path))
         elif self.path.startswith('/api/card-ids'):  # tasks having a board card: history links go to /review#card-N
             self.send(200, {'tasks': [t['task'] for t in self.board.review() if isinstance(t, dict) and str(t.get('task', '')).isdigit()]})
+        elif self.path.startswith('/api/girar-task-sizes'):  # «10 самых больших задач» in the quota table
+            try:
+                self.send(200, {'tasks': girar_quota.biggest_tasks(top=10)})
+            except Exception as error:
+                self.send(200, {'tasks': [], 'error': f'{type(error).__name__}: {error}'})
         elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
             self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status()})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
@@ -3861,7 +3866,7 @@ let DATA={rows:[]},MODE='mine',FF='';try{MODE=localStorage.getItem('rbFtbfsMode'
 function setMode(m){MODE=m;try{localStorage.setItem('rbFtbfsMode',m)}catch(e){}render()}
 function inMode(r){return MODE==='all'||(MODE==='mine'?r.mine===DATA.me:MODE==='also'?r.mine&&r.mine!==DATA.me:true)}
 function row(r){const q=r.request;const st={requested:'исправление запрошено',sent:'отправлено',fixed:'исправлено',held:'отложено'};
- return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
+ return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="/review#card-${t.task}" title="Карточка задачи на доске">#${t.task}</a> <a class="mute" href="${TASKURL}${t.task}/" target="_blank" title="Задача в girar">↗</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
  <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${a}/latest/error/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} на beehive">${a}</a>`).join(' · ')||'—'}</div></td>
@@ -4288,7 +4293,7 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
    q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="4" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
     `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join('')+
-   '</tbody></table>'+giteryHtml(G,box.dataset.compact)+'<p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
+   '</tbody></table>'+(box.dataset.compact?'':'<p><button class="sm" onclick="bigTasks(this)" title="Наши открытые задачи girar (любая ветка, кроме DONE), упорядоченные по размеру собранных RPM и src.rpm (оценка по листингам git.altlinux.org/tasks/N/build/repo/)">10 самых больших задач</button></p><div id="bigtasks"></div>')+giteryHtml(G,box.dataset.compact)+'<p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
  // the top bar: a coloured dot and what is left up to the soft quota per host (minus: over the quota)
  const ok=q.filter(x=>!x.error);el.hidden=!ok.length;if(!ok.length)return;
  const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
@@ -4308,6 +4313,12 @@ function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/
  return `<p><b>gitery:</b> можно освободить <b>${n}</b> репозиториев, ~<b>${gb} ГБ</b> <span class="mute">(последний тег уже в /gears; проверено ${when} UTC)</span> `+
   (n?`<button class="sm" onclick="giteryClean()" title="Удалить из gitery личные репозитории, чей последний релиз уже опубликован (scripts/gitery-cleanup.py --delete); перед удалением — список">Убрать опубликованные</button> `:'')+
   `<button class="sm" onclick="giteryRescan()" title="Проверить заново (около 10 минут)">Проверить</button></p>`}
+async function bigTasks(btn){const out=document.getElementById('bigtasks');btn.disabled=true;out.innerHTML='<span class="spin"></span> считаю размеры задач (до минуты)…';
+ try{const r=await fetch('/api/girar-task-sizes');const j=await r.json();
+  if(j.error){out.innerHTML='<p class="bad">'+esc(j.error)+'</p>';return}
+  const t=j.tasks||[],sum=t.reduce((a,x)=>a+x.mb,0);
+  out.innerHTML='<table class="tt"><thead><tr><th>Задача</th><th>Размер</th><th>Состояние</th><th>Подзадачи</th><th>Создана</th></tr></thead><tbody>'+t.map(x=>`<tr><td><a href="${TASKURL}${x.task}/" target="_blank">#${x.task}</a>${branchBadge(x.branch)}</td><td><b>${x.mb>=1024?(x.mb/1024).toFixed(1)+' ГБ':Math.round(x.mb)+' МБ'}</b></td><td><span class="st ${esc(x.state)}">${esc(x.state)}</span></td><td class="sub">${esc((x.subtasks||'').slice(0,160))}</td><td class="mute">${esc((x.created||'').slice(0,10))}</td></tr>`).join('')+`</tbody></table><p class="mute">Всего ${(sum/1024).toFixed(1)} ГБ в 10 задачах. Оценка по собранным RPM и src.rpm; удалить задачу — кнопка remove на странице задач (scripts/task-remove.py).</p>`}
+ catch(e){out.innerHTML='<p class="bad">'+esc(String(e))+'</p>'}finally{btn.disabled=false}}
 async function giteryRescan(){await fetch('/api/gitery-cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rescan:true})});loadQuota()}
 async function giteryClean(){const L=GITERY.removable||[];if(!L.length)return;
  const top=L.slice(0,40).map(r=>`${r.name} ${r.tag}${r.mb!=null?' — '+r.mb+' МБ':''}`).join('\n');
