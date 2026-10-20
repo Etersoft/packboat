@@ -3275,7 +3275,7 @@ function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros
  else if(n in dd){bad.push('нет docker-теста');dock='<td colspan="3" class="bad">нет docker-теста</td>'}else dock='<td colspan="3" class="mute">—</td>';
  let rdc;if(!t.rdeps)rdc='<td class="mute"><span class="spin"></span></td>';else{const r=t.rdeps[n]||{},rt=r.runtime||[],bd=r.build||[];
   if(!rt.length&&!bd.length)rdc='<td class="c mute">—</td>';else{warn.push('зависимые');
-   const l=(h,x)=>`<div><b>${h} · ${x.length}:</b> ${x.length?x.map(esc).join(', '):'нет'}</div>`;
+   const l=(h,x)=>`<div><b>${h} · ${x.length}:</b> ${x.length?x.map(pkgA).join(', '):'нет'}</div>`;
    rdc=`<td><details class="rdl"${dk(key+':rd:'+n)}><summary title="бинарные (Requires) / сборочные (BuildRequires)">${rt.length} / ${bd.length}</summary>${l('бинарные (Requires)',rt)}${l('сборочные (BuildRequires)',bd)}</details></td>`}}
  let dist;if(!ds&&br)dist=`<td colspan="${w.length}" class="mute">—</td>`;else if(!ds){warn.push('исходники не смотрели');dist=`<td colspan="${w.length+1}" class="bad">не смотрели <span class="mute">(scripts/distro_sources.py fetch ${esc(n)})</span></td>`}
  else{const v=ds.versions||{},f=ds.fetched;let news=0;
@@ -3319,8 +3319,10 @@ async function rdepsTask(task,n,btn){if(!await askConfirm(`Тестовая пе
  btn.disabled=true;btn.innerHTML='<span class="spin"></span>создаю задачу…';let r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})}),j=await r.json();
  if(r.status===409&&j.too_many&&await askConfirm(j.error+'\nВсё равно пересобрать все?')){r=await fetch('/api/rdeps-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,force:true})});j=await r.json()}
  toast(r.ok?'Тестовая пересборка создана':'Ошибка: '+(j.error||j.output||r.status),10000);load(true)}
+// a source package name as a link to its packages.altlinux.org page (dependent packages lists)
+function pkgA(n){return `<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="${esc(n)} на packages.altlinux.org">${esc(n)}</a>`}
 function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.length)return (t.packages||[]).length?'<div class="rdeps mute"><span class="spin"></span> зависимые пакеты: загрузка из RDB…</div>':'';
- const part=(title,list)=>{const body=list.length?list.map(esc).join(', '):'нет';const head=`${title} · ${list.length}`;
+ const part=(title,list)=>{const body=list.length?list.map(pkgA).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
  return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>${names.length>1?"Зависят от "+esc(n):"Зависят от него"}:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
 async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm',cancel:'gita cancel'}[kind];let message='';
