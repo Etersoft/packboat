@@ -1,0 +1,242 @@
+#!/usr/bin/python3
+"""Stuck work on the board: things marked as being done («PR готовится», «ответ отправляется», «решается»,
+«переделка запрошена», a working order...) with no sign of activity for a long time.
+
+  stuck-check.py [UPDATE_QUEUE] [--hours H] [--json] [--report]
+
+Sources (each with the time of the request):
+  upstream    card upstream entries pr-requested / link-requested (time: the upstream-pr / upstream-pr-link event)
+  bug-reply   bug-fix.json: reply requested (Ответить), not posted (no `replied`)
+  bug-fix     bug-fix.json: status requested / working («Решить» taken, no result)
+  rework      review card: rework requested / working (Переделать)
+  order       orders.json: requested / attached / working
+  ftbfs       ftbfs-fix.json: requested / working («Исправить» on /ftbfs)
+  pr-rework   pr-reworks.json: requested / working («Переделать» on /prs)
+  mentee      mentee-reviews/TASK.json: requested («Проверить» on /mentees)
+  agent-queue agent-queue.json: a job waiting in the agent queue
+  event       review-events.jsonl lines the session has not marked seen
+
+An item is stuck when its request and every later sign of life of its packages (history/PKG.md, the git of
+the package checkout, the docker test) are older than --hours (STUCK_HOURS, default 3), and no running agent
+has the package. --report: write evidence/stuck.json and send the event `stuck` {items} for the items not
+reported before (the board does this every 10 minutes); the session then resumes or restarts that work.
+"""
+import argparse
+import importlib.util
+import json
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import settings  # noqa: E402
+from jsonstore import locked  # noqa: E402
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def agents_module():
+    spec = importlib.util.spec_from_file_location('board_agents', SCRIPTS / 'board-agents.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def ts(value):
+    try:
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+    except (TypeError, ValueError):
+        return 0
+
+
+def load(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def card_packages(card):
+    return [str(p).split()[0] for p in card.get('packages') or []]
+
+
+def collect(directory):
+    """[{key, kind, title, packages, task, since}]: everything that claims to be in progress."""
+    items = []
+    events = []
+    for line in (directory / 'review-events.jsonl').read_text().splitlines() \
+            if (directory / 'review-events.jsonl').exists() else []:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    board = load(directory / 'review-board.json', {})
+    try:  # a rework counts only for a task still in girar (cards of DONE/removed tasks stay in the file)
+        from girar_tasks import task_rows
+        live = {int(r['task']) for r in task_rows()}
+    except Exception:
+        live = None
+    upstream_asked = {}
+    for e in events:
+        if e.get('kind') in ('upstream-pr', 'upstream-pr-link') and e.get('task') is not None:
+            upstream_asked[(int(e['task']), int(e.get('index', 0)), e['kind'])] = e.get('at', '')
+    for card in board.get('tasks', []):
+        task = int(card['task'])
+        for i, entry in enumerate(card.get('upstream') or []):
+            status = entry.get('status')
+            if status == 'pr-requested' and not entry.get('pr'):
+                at = upstream_asked.get((task, i, 'upstream-pr'), '')
+                items.append({'kind': 'upstream', 'title': f"PR готовится: {entry.get('title', '')}",
+                              'project': entry.get('project', ''), 'task': task, 'index': i, 'since': at})
+            elif status == 'link-requested':
+                at = upstream_asked.get((task, i, 'upstream-pr-link'), '')
+                items.append({'kind': 'upstream', 'title': f"ссылка на PR отправляется в баг: {entry.get('title', '')}",
+                              'task': task, 'index': i, 'since': at})
+            else:
+                continue
+            items[-1]['packages'] = card_packages(card)
+        rework = card.get('rework') or {}
+        if rework.get('status') in ('requested', 'working') and (live is None or task in live):
+            items.append({'kind': 'rework', 'title': f"переделка: {(rework.get('text') or '')[:120]}",
+                          'task': task, 'packages': card_packages(card),
+                          'since': rework.get('at') or rework.get('asked') or ''})
+    # rework requests newer than the card record (the board merges them on the fly)
+    seen_rework = {i['task'] for i in items if i['kind'] == 'rework'}
+    cards = {int(c['task']): c for c in board.get('tasks', [])}
+    last_rework = {}
+    for e in events:
+        if e.get('kind') == 'rework' and e.get('task'):
+            last_rework[int(e['task'])] = e
+    for task, e in last_rework.items():
+        card = cards.get(task)
+        if not card or task in seen_rework or (live is not None and task not in live):
+            continue
+        answers = card.get('answers') or {}
+        done = (card.get('rework') or {}).get('at', '') >= e.get('at', '') or answers.get(e.get('at'))
+        if not done:
+            items.append({'kind': 'rework', 'title': f"переделка: {(e.get('text') or '')[:120]}", 'task': task,
+                          'packages': card_packages(card), 'since': e.get('at', '')})
+    for bug, entry in load(directory / 'evidence/bug-fix.json', {}).items():
+        reply = entry.get('reply') or {}
+        package = [entry['package']] if entry.get('package') else []
+        if reply.get('status') == 'requested' and not entry.get('replied'):
+            items.append({'kind': 'bug-reply', 'title': f'ответ отправляется в баг #{bug}', 'bug': int(bug),
+                          'packages': package, 'since': reply.get('at', '')})
+        elif entry.get('status') in ('requested', 'working'):
+            items.append({'kind': 'bug-fix', 'title': f"«Решить» баг #{bug}: {entry.get('status')}", 'bug': int(bug),
+                          'packages': package, 'since': entry.get('updated') or entry.get('at', '')})
+    for order in load(settings.orders_file(), []):
+        if order.get('status') in ('requested', 'attached', 'working'):
+            items.append({'kind': 'order', 'title': f"заказ #{order['id']} {order.get('package')}: {order['status']}",
+                          'order': order['id'], 'packages': [order.get('package')] if order.get('package') else [],
+                          'since': order.get('updated') or order.get('at', '')})
+    for name, entry in load(directory / 'evidence/ftbfs-fix.json', {}).items():
+        if entry.get('status') in ('requested', 'working'):
+            items.append({'kind': 'ftbfs', 'title': f"FTBFS «Исправить» {name}: {entry['status']}", 'packages': [name],
+                          'since': entry.get('updated') or entry.get('at', '')})
+    for url, entry in load(directory / 'evidence/pr-reworks.json', {}).items():
+        if entry.get('status') in ('requested', 'working'):
+            items.append({'kind': 'pr-rework', 'title': f"переделка PR {url}: {entry['status']}", 'url': url,
+                          'packages': entry.get('packages') or [], 'since': entry.get('updated') or entry.get('at', '')})
+    for path in sorted((directory / 'evidence/mentee-reviews').glob('*.json')):
+        entry = load(path, {})
+        if entry.get('status') == 'requested':
+            items.append({'kind': 'mentee', 'title': f'ревью задачи подопечного #{path.stem}', 'task': int(path.stem),
+                          'packages': entry.get('packages') or [], 'since': entry.get('at', '')})
+    for job in load(directory / 'agent-queue.json', []):
+        items.append({'kind': 'agent-queue', 'title': f"в очереди агентов: {job.get('description', job.get('id'))}",
+                      'job': job.get('id'), 'packages': job.get('packages') or [],
+                      'since': job.get('queued') or job.get('at', '')})
+    watch = load(directory / 'evidence/events-watch.json', {})
+    seen = int(watch.get('seen') or watch.get('line') or 0)
+    for n, e in enumerate(events, 1):
+        if n > seen and e.get('kind') not in ('commit', 'gcommit'):
+            items.append({'kind': 'event', 'title': f"событие #{n} {e.get('kind')} не разобрано", 'line': n,
+                          'task': e.get('task'), 'packages': [e['package']] if e.get('package') else [],
+                          'since': e.get('at', '')})
+    for item in items:
+        item['title'] = ' '.join(item['title'].split())
+        ident = item.get('task') or item.get('bug') or item.get('order') or item.get('url') or item.get('job') \
+            or item.get('line') or ','.join(item.get('packages') or [])
+        item['key'] = f"{item['kind']}:{ident}:{item.get('index', '')}:{item['since']}"
+    return items
+
+
+def stuck(directory, hours):
+    """The collected items with no sign of life for HOURS and no running agent on their packages."""
+    agents = agents_module()
+    running = [a for a in load(directory / 'agents.json', []) if not a.get('done')]
+    busy = {p for a in running for p in agents.agent_packages(a)}
+    limit = time.time() - hours * 3600
+    result = []
+    for item in collect(directory):
+        since = ts(item['since'])
+        if not since or since > limit:
+            continue  # fresh, or no request time to judge by
+        packages = [p for p in item.get('packages') or [] if p]
+        if item['kind'] != 'agent-queue' and busy & set(packages):
+            continue  # an agent is on it
+        life = [since]
+        for name in packages:
+            life.append(agents.mtime(settings.history_dir() / f'{name}.md'))
+            checkout = settings.package_dir(name)
+            if checkout:
+                git = checkout / '.git'
+                life += [agents.mtime(git / 'index'), agents.mtime(git / 'logs/HEAD')]
+            tests = directory / 'evidence/docker-tests'
+            life += [agents.mtime(tests / f'{name}.json')]
+        last = max(life)
+        if last > limit and item['kind'] not in ('agent-queue', 'event'):
+            continue
+        item['last_activity'] = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec='seconds')
+        item['hours'] = round((time.time() - last) / 3600, 1)
+        result.append(item)
+    return sorted(result, key=lambda i: -i['hours'])
+
+
+def event(directory, kind, **fields):
+    record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'kind': kind, 'task': None, **fields}
+    with (directory / 'review-events.jsonl').open('a') as f:
+        f.write(json.dumps(record, ensure_ascii=False) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('directory', nargs='?')
+    parser.add_argument('--hours', type=float, default=float(settings.get('STUCK_HOURS') or 3))
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--report', action='store_true')
+    args = parser.parse_args()
+    directory = Path(args.directory) if args.directory else settings.require_queue()
+    items = stuck(directory, args.hours)
+    if args.report:
+        (directory / 'evidence/stuck.json').write_text(json.dumps(
+            {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'hours': args.hours, 'items': items},
+            ensure_ascii=False, indent=1) + '\n')
+        with locked(directory / 'evidence/stuck-sent.json', {}) as sent:
+            new = [i for i in items if i['key'] not in sent]
+            for i in new:
+                sent[i['key']] = i['since']
+            current = {i['key'] for i in items}
+            for key in [k for k in sent if k not in current]:
+                del sent[key]  # resolved: report again if it gets stuck anew
+        if new:
+            event(directory, 'stuck', items=[{k: i[k] for k in ('kind', 'title', 'packages', 'since', 'hours',
+                                                                 'last_activity') if k in i}
+                                             | {k: i[k] for k in ('task', 'bug', 'order', 'url', 'job', 'line', 'index')
+                                                if i.get(k) is not None} for i in new])
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=1))
+    else:
+        for i in items:
+            where = f" #{i['task']}" if i.get('task') else ''
+            print(f"{i['hours']:6.1f} ч  {i['kind']:11} {i['title'][:110]}{where}"
+                  + (f"  [{', '.join(i['packages'])}]" if i.get('packages') else ''))
+        if not items:
+            print(f'nothing stuck longer than {args.hours:g} h')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

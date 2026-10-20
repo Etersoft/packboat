@@ -881,6 +881,10 @@ class Board:
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
+            # work marked as in progress («PR готовится», «ответ отправляется», «решается»...) with no activity:
+            # evidence/stuck.json and the event `stuck` for new items (scripts/stuck-check.py)
+            subprocess.run([sys.executable, str(ROOT / 'scripts/stuck-check.py'), str(self.directory), '--report'],
+                           capture_output=True, timeout=300)
             stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
             if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
                 subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
