@@ -834,6 +834,19 @@ class Board:
                 self.pending_bugs_sent = sent
             except (subprocess.TimeoutExpired, ValueError) as error:
                 print(f'pending bugs: {error}', flush=True)
+            try:  # branch bugs (branch-bugs.py) whose fix reached the branch: answer and close them, once
+                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/branch-bugs.py'), 'due', '--json'],
+                                                capture_output=True, text=True, timeout=120).stdout or '[]')
+                sent = getattr(self, 'branch_bugs_sent', set())
+                for item in due:
+                    if item['id'] not in sent:
+                        self.event('branch-bug-due', item.get('task'), id=item['id'], bug=item['bug'],
+                                   branch=item['branch'], package=item['package'], version=item.get('version'),
+                                   why=item['why'], text=item.get('text') or '')
+                        sent.add(item['id'])
+                self.branch_bugs_sent = sent
+            except (subprocess.TimeoutExpired, ValueError) as error:
+                print(f'branch bugs: {error}', flush=True)
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
