@@ -584,6 +584,11 @@ class Board:
                                'questions': [{'id': d['id'], 'title': d.get('title')} for d in own or near]})
         return sorted(result, key=lambda x: -x['task'])
 
+    def unsent_full(self):
+        """The unsent upstream fixes with the place of each task (live rows and archive), for /prs."""
+        rows, error = self.gita_ls()
+        return self.unsent_upstream(rows, self.archived_tasks(rows, error, self.group_events()))
+
     def archive(self):
         """/archive: cards no longer in girar's list, newest first, with their result, upstream fixes and closed bugs."""
         rows, error = self.gita_ls()
@@ -608,7 +613,7 @@ class Board:
             cards.append({k: item.get(k) for k in ('task', 'packages', 'level', 'comment', 'history', 'upstream')}
                          | {'group': archived[task], 'final': infos.get(task), 'closes': sorted(set(closes) | fixed.get(task, set()))})
         cards.sort(key=lambda card: -int(card['task']))
-        return {'cards': cards, 'unsent': self.unsent_upstream(rows, archived), 'error': error,
+        return {'cards': cards, 'error': error,
                 'known': bool(rows) and not error, 'loading': getattr(self, 'final_fetching', False),
                 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S')}
 
@@ -2616,7 +2621,7 @@ class Handler(BaseHTTPRequestHandler):
                     'packages': p.get('packages') or by_repo.get(str(p.get('repo', '')).lower(), [])}
                    for p in upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
             self.send(200, {'prs': prs,
-                            'user': upstream_prs.GITHUB_USER, 'unsent': len(self.board.unsent_upstream())})
+                            'user': upstream_prs.GITHUB_USER, 'unsent': self.board.unsent_full()})
         elif self.path == '/tests':
             self.send(200, TESTS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/tests'):
@@ -3144,7 +3149,7 @@ function ask(text,input,def,info,opts){opts=opts||{};return new Promise(res=>{co
  if(opts.html)q.innerHTML=opts.html;else q.textContent=text;a.style.display=input?'':'none';a.value=def||'';
  const btns=(opts.buttons||[['cancel','Отмена',''],['ok','OK','primary']]).filter(b=>!(info&&b[0]==='cancel'));
  d.querySelector('.actions').innerHTML='<span class="spacer"></span>'+btns.map(([v,l,c])=>`<button value="${esc(v)}" class="${esc(c||'')}">${esc(l)}</button>`).join('');d.returnValue='';
- d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input)a.focus()})}
+ d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input){a.style.height='auto';a.style.height=Math.min(Math.max(a.scrollHeight+4,60),innerHeight*0.6)+'px';a.focus()}})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
@@ -3216,7 +3221,7 @@ if(VIEW==='main'&&location.hash.startsWith('#card-'))location.replace('/review'+
 function tasksSummary(s){const el=$('#taskslink');if(!el)return;const o=s.other||[],c=s.committed||[];
  const by=st=>o.filter(t=>t.state===st).length;
  el.innerHTML=`<a class="big" href="/tasks">Задачи girar · ${o.length+c.length}</a> · отправлены в Sisyphus ${c.length} · остальные ${o.length}`+['FAILED','EPERM','TESTED'].filter(st=>by(st)).map(st=>` · <span class="st ${st}">${st} ${by(st)}</span>`).join('')
-  +` · <a href="/archive">архив · ${(s.archived||[]).length}</a>`+(s.unsent_upstream?` · <a href="/archive#upstream" title="Исправления для апстрима без PR (в том числе у задач, уже ушедших в архив)"><b>Не отправлено в апстрим: ${s.unsent_upstream} →</b></a>`:'')}
+  +` · <a href="/archive">архив · ${(s.archived||[]).length}</a>`+(s.unsent_upstream?` · <a href="/prs#upstream" title="Исправления для апстрима без PR (в том числе у задач, уже ушедших в архив)"><b>Не отправлено в апстрим: ${s.unsent_upstream} →</b></a>`:'')}
 function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=>list.filter(t=>(t.live||{}).state===s).length;
  const rw=list.filter(t=>t.rework&&t.rework.status!=='done').length;
  el.innerHTML=`<a class="big" href="/review">Задачи на проверку · ${list.length}</a>`+[['TESTED',by('TESTED')],['FAILED',by('FAILED')],['EPERM',by('EPERM')],['POSTPONED',by('POSTPONED')]].filter(x=>x[1]).map(x=>` · <span class="st ${x[0]}">${x[0]} ${x[1]}</span>`).join('')+(rw?` · переделка ${rw}`:'')}
@@ -3746,7 +3751,7 @@ function ask(text,input,def,info,opts){opts=opts||{};return new Promise(res=>{co
  if(opts.html)q.innerHTML=opts.html;else q.textContent=text;a.style.display=input?'':'none';a.value=def||'';
  const btns=(opts.buttons||[['cancel','Отмена',''],['ok','OK','primary']]).filter(b=>!(info&&b[0]==='cancel'));
  d.querySelector('.actions').innerHTML='<span class="spacer"></span>'+btns.map(([v,l,c])=>`<button value="${esc(v)}" class="${esc(c||'')}">${esc(l)}</button>`).join('');d.returnValue='';
- d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input)a.focus()})}
+ d.onclose=()=>{const v=d.returnValue;res(opts.buttons?(v&&v!=='cancel'?{value:v,text:a.value}:null):v==='ok'?(input?a.value:true):(input?null:false))};d.showModal();if(input){a.style.height='auto';a.style.height=Math.min(Math.max(a.scrollHeight+4,60),innerHeight*0.6)+'px';a.focus()}})}
 const askConfirm=t=>ask(t,false), askPrompt=(t,v)=>ask(t,true,v), showInfo=t=>ask(t,false,'',true);
 // Ctrl+Enter (Cmd+Enter) sends a form: the primary button of the dialog, or the answer of a decision card
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||document.body.classList.contains('noauth'))return;
@@ -3990,17 +3995,36 @@ PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на пр�
 .prpkg{font-size:17px;font-weight:700;margin-bottom:2px}.prrw{margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--bg);font-size:13px}.prrw .ans{white-space:pre-wrap;margin-top:4px}.prrw-requested,.prrw-working{border-left:3px solid var(--warn)}.prrw-done{border-left:3px solid var(--ok)}.prpkg a{color:var(--ink);text-decoration:none}.prpkg a:hover{text-decoration:underline}
 .chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 .pr .acts{white-space:nowrap;width:1%}.pr .acts button{display:block;width:100%;margin:0 0 4px}.pr td.dt .nw{white-space:nowrap}.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
+#upstream{margin-bottom:12px}#upstream table td{vertical-align:top}#upstream .q{display:block;font-size:13px}
 dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
-<header><h1>Мои PR в апстрим<span id="n"></span></h1><a id="unsent" href="/archive#upstream" hidden title="Исправления для апстрима из карточек задач, по которым PR ещё нет"></a><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
+<header><h1>Мои PR в апстрим<span id="n"></span></h1><a id="unsent" href="#upstream" hidden title="Исправления для апстрима из карточек задач, по которым PR ещё нет"></a><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
 <p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки задач и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
+<section id="upstream"></section>
 <div class="chips" id="chips"></div>
 <table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+""" + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
+                       'function pkgEntry', 'function pkgsHead')) + r"""
+let JUMPED=false;
+// the unsent fixes: the package the fix is about (its name in the title), where the task is now, the open question
+const UST={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение','link-requested':'ссылка отправляется в баг',linked:'ссылка в баге'};
+function fixPkg(x){const n=x.packages||[],t=((x.title||'')+' '+(x.project||'')).toLowerCase();
+ return n.find(p=>t.includes(p.toLowerCase().split('-').pop()))||(n.length>1?n[0]+' и ещё '+(n.length-1):n[0]||'')}
+function taskLink(x){const t=parseInt(x.task,10);
+ return x.where==='archive'?`<a href="/archive#card-${t}" title="карточка в архиве (задачи нет в girar)">#${t}</a> <span class="mute">архив</span>`
+  :x.where==='tasks'?`<a href="/tasks#ctask-${t}" title="задача отправлена на коммит: «Задачи girar»">#${t}</a> <span class="mute">на коммите</span>`
+  :`<a href="/review#card-${t}" title="карточка в «Задачах на проверку»">#${t}</a> <span class="mute">на проверке</span>`}
+function renderUnsent(){const u=DATA.unsent||[];
+ $('#upstream').innerHTML=`<h2>Не отправлено в апстрим · ${u.length}</h2>`+(u.length?`<table class="tt"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
+  +u.map(x=>`<tr><td><b>${esc(fixPkg(x))}</b><br>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}</td>
+  <td><span class="badge">${esc(UST[x.status]||x.status||'предлагается PR')}</span>${!x.status||x.status==='proposed'?` <button class="sm fix" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`).join('')+'</tbody></table>'
+  :'<p class="mute">Все исправления для апстрима из карточек отправлены или не нужны.</p>');
+ if(location.hash==='#upstream'&&!JUMPED&&u.length){JUMPED=true;$('#upstream').scrollIntoView({block:'start'})}}
 const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};
 // dependencies between PRs: this one waits for others / others wait for it
 const prRef=d=>`<a href="${escUrl(d.url)}" target="_blank">${esc(d.repo?d.repo+'#'+d.number:d.url.replace('https://github.com/','').replace('/pull/','#'))}</a>${d.state?' <span class="st-'+esc(d.state)+'">'+esc(ST[d.state]||d.state)+'</span>':''}`;
@@ -4022,7 +4046,7 @@ const active=p=>p.state==='open'&&ncom(p)>0&&p.updated>p.created;
 const silent=p=>p.state==='open'&&Date.now()-Date.parse(p.updated)>7*86400e3;
 // «В архив»: only in the «Архив» category, «Все» and the rest do not count it
 const inMode=(p,k)=>k==='archive'?!!p.archived:!p.archived&&(k==='all'||(k==='active'?active(p):k==='silent'?silent(p):p.state===k));
-function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase();
+function render(){renderUnsent();const all=DATA.prs||[],f=PF.trim().toLowerCase();
  const cnt=k=>all.filter(p=>inMode(p,k)).length;
  $('#chips').innerHTML=[['open','Открытые'],['active','С активностью'],['silent','Не отвечают больше недели'],['merged','Принятые'],['closed','Закрытые'],['all','Все'],['archive','Архив']].map(([k,l])=>`<span class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l} · ${cnt(k)}</span>`).join('');
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
@@ -4038,7 +4062,7 @@ async function prArchive(url,archive){const r=await fetch('/api/pr-archive',{met
  if(!r.ok){toast('Ошибка: '+r.status);return}const p=(DATA.prs||[]).find(x=>x.url===url);if(p)p.archived=archive?{at:new Date().toISOString()}:null;toast(archive?'PR в архиве':'PR возвращён из архива');render()}
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
 async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';
- const u=$('#unsent');u.hidden=!DATA.unsent;u.textContent='Не отправлено в апстрим: '+DATA.unsent+' →';render()}
+ const u=$('#unsent'),n=(DATA.unsent||[]).length;u.hidden=!n;u.textContent='Не отправлено в апстрим: '+n+' →';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
@@ -4165,13 +4189,12 @@ load();setInterval(load,60000);
 ARCHIVE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Архив задач</title>') + r"""
 #af{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
 .arch td{vertical-align:top}.arch .upstream,.arch .bugs{margin:6px 0 0}.arch tr{scroll-margin-top:calc(var(--tb,64px) + 12px)}
-#upstream{margin-bottom:8px}#upstream table td{vertical-align:top}#upstream .q{display:block;font-size:13px}#more{margin:10px 0}
+#more{margin:10px 0}
 dialog#ask{width:min(760px,96vw)}
 </style></head><body><main>
 @@NAV /archive Перечитать архив (карточки, итоги задач в girar)@@
 <header><h1>Архив задач<span id="n"></span></h1><span class="spacer"></span><input id="af" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off"></header>
-<p class="mute">Карточки задач, которых больше нет в girar: ушли в Sisyphus (DONE) или удалены. Новые сверху. Исправления для апстрима остаются при карточке: всё, что ещё не отправлено, — в блоке ниже, со всех карточек, в том числе живых.</p>
-<section id="upstream"></section>
+<p class="mute">Карточки задач, которых больше нет в girar: ушли в Sisyphus (DONE) или удалены. Новые сверху. Исправления для апстрима остаются при карточке; всё, что ещё не отправлено, — на странице <a href="/prs#upstream">«Мои PR»</a>.</p>
 <h2>Решённые задачи<span id="na"></span></h2>
 <table class="tt arch"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Задача</th><th>Пакеты, исправления для апстрима, баги</th><th>Итог</th></tr></thead>
 <tbody id="rows"><tr><td colspan="3" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
@@ -4182,7 +4205,7 @@ dialog#ask{width:min(760px,96vw)}
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 """ + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
-                       'function pkgEntry', 'function pkgsHead', 'const HX=', 'async function showHist')) + r"""
+                       'function taskA', 'function pkgEntry', 'function pkgsHead', 'const HX=', 'async function showHist')) + r"""
 const GIRAR='https://git.altlinux.org/tasks/';
 let DATA=null,AF='',LIMIT=100,JUMPED=false,TIMER=null;try{AF=localStorage.getItem('rbArchFilter')||''}catch(e){}
 const target=()=>location.hash.startsWith('#card-')?parseInt(location.hash.slice(6),10):0;
@@ -4198,21 +4221,7 @@ function row(c){const t=parseInt(c.task,10),h=c.history||[],p=c.packages||[];
  return `<tr id="card-${t}"${target()===t?' class="hl"':''}><td>${taskA(t)}${branchBadge((c.final||{}).branch)}<br><a class="mute" href="${GIRAR}${t}/logs/" target="_blank">логи</a></td>
   <td><details class="cmd" data-k="${t}"><summary>${pkgsHead(c)}${c.level?` <span class="badge lv-${esc(c.level)}">${esc(LV[c.level]||c.level)}</span>`:''}</summary><div class="comment">${esc(c.comment||'')}</div>${p.length>3?'<div class="mute">'+p.map(esc).join('<br>')+'</div>':''}${h.length>1?'<div class="mute">история: '+histLinks(h)+'</div>':''}</details>${h.length===1?histLinks(h):''}${upstreamHtml(c)}${closesHtml(c)}</td>
   <td>${finalHtml(c)}</td></tr>`}
-// the unsent fixes: the package the fix is about (its name in the title), where the task is now, the open question
-const UST={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение','link-requested':'ссылка отправляется в баг',linked:'ссылка в баге'};
-function fixPkg(x){const n=x.packages||[],t=((x.title||'')+' '+(x.project||'')).toLowerCase();
- return n.find(p=>t.includes(p.toLowerCase().split('-').pop()))||(n.length>1?n[0]+' и ещё '+(n.length-1):n[0]||'')}
-function taskLink(x){const t=parseInt(x.task,10);
- return x.where==='archive'?`<a href="#card-${t}" onclick="return jumpTo(${t})" title="карточка в архиве (задачи нет в girar)">#${t}</a> <span class="mute">архив</span>`
-  :x.where==='tasks'?`<a href="/tasks#ctask-${t}" title="задача отправлена на коммит: «Задачи girar»">#${t}</a> <span class="mute">на коммите</span>`
-  :`<a href="/review#card-${t}" title="карточка в «Задачах на проверку»">#${t}</a> <span class="mute">на проверке</span>`}
-function renderUnsent(){const u=DATA.unsent||[];
- $('#upstream').innerHTML=`<h2>Не отправлено в апстрим · ${u.length}</h2>`+(u.length?`<table class="tt"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
-  +u.map(x=>`<tr><td><b>${esc(fixPkg(x))}</b><br>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}</td>
-  <td><span class="badge">${esc(UST[x.status]||x.status||'предлагается PR')}</span>${!x.status||x.status==='proposed'?` <button class="sm fix" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`).join('')+'</tbody></table>'
-  :'<p class="mute">Все исправления для апстрима из карточек отправлены или не нужны.</p>');
- if(location.hash==='#upstream'&&!JUMPED){JUMPED=true;$('#upstream').scrollIntoView({block:'start'})}}
-function render(){if(!DATA)return;renderUnsent();const f=AF.trim().toLowerCase(),all=DATA.cards||[],list=all.filter(c=>amatch(c,f));
+function render(){if(!DATA)return;const f=AF.trim().toLowerCase(),all=DATA.cards||[],list=all.filter(c=>amatch(c,f));
  const k=list.findIndex(c=>parseInt(c.task,10)===target()),shown=list.slice(0,Math.max(LIMIT,k+1));
  const open=new Set([...document.querySelectorAll('#rows details[open]')].map(d=>d.dataset.k));
  $('#na').textContent=' · '+(f?list.length+' из ':'')+all.length;$('#n').textContent=' · '+all.length;
