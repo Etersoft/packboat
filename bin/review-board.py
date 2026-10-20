@@ -910,6 +910,9 @@ class Board:
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
+            # ~/.codex/AGENTS.md follows ~/.claude/CLAUDE.md, ../CLAUDE.md and the mandatory minimum of CLAUDE.md
+            if subprocess.run([str(ROOT / 'scripts/codex-agents-sync.sh'), '--check'], capture_output=True).returncode:
+                subprocess.run([str(ROOT / 'scripts/codex-agents-sync.sh')], capture_output=True, timeout=60)
             # work marked as in progress («PR готовится», «ответ отправляется», «решается»...) with no activity:
             # evidence/stuck.json and the event `stuck` for new items (scripts/stuck-check.py)
             subprocess.run([sys.executable, str(ROOT / 'scripts/stuck-check.py'), str(self.directory), '--report'],
