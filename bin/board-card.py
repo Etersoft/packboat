@@ -188,10 +188,15 @@ def main():
     return 3 if args.source_warnings else 0
 
 
+def new_package(line):
+    """«NAME -> VER», «NAME (new) -> VER», «NAME new -> VER», «NAME - -> VER», «NAME VER (new package)»."""
+    return bool(re.match(r'\S+ (\((new|new package)\) |new |- )?-> ', line) or re.match(r'\S+ \S+ \(new package\)', line))
+
+
 def update_card(board, args):
     # every package new ("NAME -> VER" without an old version, or "(new package)"): the card is a new package
-    if args.level in ('version', 'spec') and all(re.match(r'\S+ (->|\S+ \(new package\))', line) and
-                                                not re.match(r'\S+ \S+ ->', line) for line in args.package):
+    # («NAME (new) -> VER», «NAME new -> VER», «NAME - -> VER» too)
+    if args.level in ('version', 'spec') and all(new_package(line) for line in args.package):
         args.level = 'new'
     if not args.dir:  # the card's «Diff коммита» needs the checkouts: find them when not given
         args.dir = [str(d) for d in (settings.package_dir(line.split()[0]) for line in args.package) if d]
@@ -219,7 +224,9 @@ def update_card(board, args):
         elif old.get('comment'):
             card['comment'] = old['comment']
         order = ('new', 'version', 'spec', 'rework')
-        if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']):
+        # a new package stays «new» (only a requested rework is stronger); otherwise the strongest level wins
+        if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']) \
+                and not (card['level'] == 'new' and old['level'] != 'rework'):
             card['level'] = old['level']
     for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
         if old and old.get(key):
