@@ -929,6 +929,19 @@ def links(gita_rows, fresh=False):
         return list(pool.map(one, rows))
 
 
+def free_subtask(task, name, log):
+    """A free subtask number right after NAME's current subtask (or after the last one)."""
+    shown = run(['gita', 'show', str(task)], log).stdout
+    numbers = sorted(int(m[1]) for m in re.finditer(r'^\s*(\d+):', shown, re.M))
+    if not numbers:
+        return None
+    own = [int(m[1]) for m in re.finditer(rf'^\s*(\d+):.*[/ ]{re.escape(name)}(?:\.git)?\b', shown, re.M)]
+    start = own[0] if own else numbers[-1]
+    following = [n for n in numbers if n > start]
+    end = following[0] if following else start + 20
+    return (start + end) // 2 if end - start > 1 else None
+
+
 def resync(task, gita_rows, dry_run=False):
     """Bring the stale packages of branch TASK up to the newer Sisyphus-side release; (rc, log)."""
     # a re-made tag must be seen at once: ask gitery, not the few-minute cache
@@ -958,6 +971,12 @@ def resync(task, gita_rows, dry_run=False):
                    f"({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")
         if not dry_run:
             result = run(['gita', 'add', str(task), *what], log)
+            if result.returncode and 'no room left' in result.stdout + result.stderr:
+                # girar finds no free number before the next dependent subtask: place the
+                # replacement right after the package's current subtask
+                number = free_subtask(task, name, log)
+                if number:
+                    result = run(['gita', 'add', str(task), str(number), *what], log)
             if result.returncode:
                 return result.returncode, log
     if not deps and not any(p['newer'] for p in record['packages']):
