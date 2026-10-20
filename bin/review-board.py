@@ -3620,9 +3620,10 @@ const QST={'in-progress':'в работе','ready':'готовы к сборке
 let QOPEN=new Set(['in-progress','ready','built','needs-review','pending']);
 let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
 let BDATA=null,BF='',BSTATE='';try{BF=localStorage.getItem('rbBugFilter')||'';BSTATE=localStorage.getItem('rbBugState')||''}catch(e){}
-// «Мои баги» by state: not taken yet (К решению), an answer is ready or sent (Есть ответ), the rest is in work
-function bugBucket(r){return !r?'todo':(r.draft||r.reply)?'answer':'work'}
-const BSTATES={todo:'К решению',work:'В работе',answer:'Есть ответ'};
+// «Мои баги» by state: not taken yet (К решению), a reply draft waits for «Ответить» (Готов черновик),
+// our comment is in the bug (Ответ дан), the rest is in work
+function bugBucket(r){return !r?'todo':(r.replied||(r.reply||{}).status==='posted')?'replied':r.draft?'draft':'work'}
+const BSTATES={todo:'К решению',work:'В работе',draft:'Готов черновик',replied:'Ответ дан'};
 function setBugState(k){BSTATE=BSTATE===k?'':k;try{localStorage.setItem('rbBugState',BSTATE)}catch(e){}renderMyBugs()}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs();if(LASTS)renderReview(true)}catch(e){}}
 // the reply draft of a bug is shown on the task card too: «Мои баги» are not on /review (the user, 2026-10-20)
