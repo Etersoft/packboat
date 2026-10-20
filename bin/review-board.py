@@ -945,7 +945,8 @@ class Board:
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
             item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
-            item['acl'] = self.acl(card_packages(item), (live or {}).get('branch') or 'sisyphus')
+            # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
+            item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
             item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
@@ -3310,7 +3311,7 @@ function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)|
  try{localStorage.setItem('rbFold',JSON.stringify(CFOLD))}catch(e){}
  const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
 // ACL of the card's packages (girar, branch of the task): own packages plain, others highlighted
-function aclHtml(t){const a=t.acl||{},ks=Object.keys(a);if(!ks.length)return '';const me=(WHO||'').split('@')[0];
+function aclHtml(t){const a=t.acl||{},ks=Object.keys(a);if(!ks.length||((t.live||{}).branch||'sisyphus')!=='sisyphus')return '';const me=(WHO||'').split('@')[0];
  const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:!m.length?(((t.live||{}).branch||'sisyphus')==='sisyphus'?`<span class="mute" title="В ACL Сизифа пакета нет: новый пакет">${ks.length>1?esc(n)+': ':''}нет (новый)</span>`:`<span class="mute" title="У пакета нет своего ACL в ветке ${esc(t.live.branch)}: в ветках это обычно, пакет не новый">${ks.length>1?esc(n)+': ':''}в ветке пусто</span>`):
   `<span class="${m[0]===me||!me?'':'acl-other'}" title="ACL ${esc(n)}: ${esc(m.join(' '))}">${ks.length>1?esc(n)+': ':''}${m.slice(0,4).map(x=>x===me?`<b>${esc(x)}</b>`:esc(x)).join(' ')}${m.length>4?' …':''}</span>`;
  return `<span class="badge acl" title="ACL пакетов в ${esc((t.live||{}).branch||'sisyphus')}">ACL: ${ks.map(n=>one(n,a[n])).join('; ')}</span>`}
