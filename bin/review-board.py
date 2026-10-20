@@ -3069,6 +3069,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
+.filterbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-4px 0 12px}.filterbar .legend{align-items:center}
 .layout>div{margin-top:-32px}
 .cmd summary{cursor:pointer}.cmd .comment{margin:8px 0}
 .card.hl,tr.hl{outline:3px solid var(--accent);outline-offset:2px}.deps{font-size:14px;margin:0 0 8px}.gone{opacity:.45;filter:grayscale(1);pointer-events:none;position:relative}.gone.fade{opacity:0;transition:opacity .6s}.gonebadge{display:inline-block;margin:0 0 6px;padding:1px 8px;border-radius:999px;font-size:12px;background:var(--line);color:var(--ink)}.card{scroll-margin-top:calc(var(--tb,64px) + 12px)}.distros{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.distros .seen{font-weight:600}.distros .warn{color:var(--warn)}.rdeps{font-size:13px;margin:-4px 0 12px;color:var(--ink)}.rdeps summary{cursor:pointer}.rdeps>div,.rdeps details>div{color:var(--mute)}.rdeps .rdh{color:var(--ink)}.rdeps summary{color:var(--ink)}
@@ -3087,7 +3088,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <div class="quotabox" data-compact="1"></div><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
-<section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></header>
+<section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span></header><div class="filterbar"><span class="legend" id="blegend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></div>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </section>
@@ -3215,8 +3216,8 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
  const border=['sisyphus','p11','c11f1','p10','c10f2','c9f2'],bkeys=Object.keys(bcounts).sort((a,b)=>(border.indexOf(a)+1||99)-(border.indexOf(b)+1||99));
- $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('')
-  +(bkeys.length>1||BFILTER?' <span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}')" title="показать только задачи ветки ${b}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}</button>`).join(''):'');
+ $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
+ $('#blegend').innerHTML=(bkeys.length>1||BFILTER?'<span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}')" title="показать только задачи ветки ${b}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}</button>`).join(''):'');
  LASTS=s;renderReview();renderStands();
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
