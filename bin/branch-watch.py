@@ -759,12 +759,9 @@ NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
 
 
 def build_order(branch):
-    """Whether girar checks the neighbour version for BRANCH (the release must not be newer than in Sisyphus/the
-    next branch), so a task there needs gita deps on the Sisyphus task that builds it: p-branches and c11f1
-    (roundcube #437757: «neighbour version check FAILED» against sisyphus, 2026-10-20); c10f*/c9f* have no
-    such check (the user, 2026-10-20)."""
-    branch = branch.lower()
-    return branch.startswith('p') or branch == 'c11f1'
+    """girar checks the neighbour version (Sisyphus >= p11 >= p10...) only for p-branches: a c11f1/c10f2/c9f2
+    task needs no gita deps on the Sisyphus task that builds the release (the user, 2026-10-20)."""
+    return branch.lower().startswith('p')
 
 
 def above_newer_branch(name, evr, branch, gita_rows):
