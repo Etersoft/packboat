@@ -3991,41 +3991,75 @@ load();setInterval(load,60000);
 
 PRS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Мои PR</title>') + r"""
 .pr td{vertical-align:top;font-size:14px}.pr .repo{color:var(--mute);font-size:12px}.pr .act{color:var(--warn);font-weight:600}
-.chips span{display:inline-block;margin:0 8px 6px 0;padding:2px 10px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--btn)}
 .prpkg{font-size:17px;font-weight:700;margin-bottom:2px}.prrw{margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--bg);font-size:13px}.prrw .ans{white-space:pre-wrap;margin-top:4px}.prrw-requested,.prrw-working{border-left:3px solid var(--warn)}.prrw-done{border-left:3px solid var(--ok)}.prpkg a{color:var(--ink);text-decoration:none}.prpkg a:hover{text-decoration:underline}
-.chips span.on{border-color:var(--accent);color:var(--accent);font-weight:600}#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
-.pr .acts{white-space:nowrap;width:1%}.pr .acts button{display:block;width:100%;margin:0 0 4px}.pr td.dt .nw{white-space:nowrap}.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
-#upstream{margin-bottom:12px}#upstream table td{vertical-align:top}#upstream .q{display:block;font-size:13px}
+#pf{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px}
+.pr .st-open{color:var(--accent)}.pr .st-merged{color:var(--ok)}.pr .st-closed{color:var(--bad)}
+#upstream table td{vertical-align:top;font-size:14px}#upstream .q{display:block;font-size:13px;margin-top:4px}
 dialog#ask{width:min(760px,96vw)}
+/* /prs: wider than the other pages (long PR titles, package lists), up to ~1480px of content */
+body:not([data-view=main]){--side:clamp(0px,calc((100vw - 1480px)/2),300px)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}.chips button{margin:0;padding:3px 12px;border:1px solid var(--line);border-radius:999px;background:var(--btn);color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.chips button.on{border-color:var(--accent);color:var(--accent);font-weight:600}.chips button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.chips .sep{width:1px;background:var(--line);margin:2px 6px}
+.chips button.unsent b{color:var(--warn)}.chips button.unsent.on b{color:inherit}
+/* status badges: one tone per meaning (in progress, needs you, done, will not be sent) */
+.sb{display:inline-block;font-size:12px;line-height:1.5;padding:1px 9px;border-radius:999px;font-weight:600;white-space:nowrap;background:color-mix(in srgb,var(--mute) 14%,transparent);color:var(--mute)}
+.sb.t-info{background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent)}.sb.t-warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.sb.t-ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}.sb.t-bad{background:color-mix(in srgb,var(--bad) 13%,transparent);color:var(--bad)}
+.why{font-size:12px;color:var(--mute);margin-top:3px;overflow-wrap:anywhere}
+table.fx{width:100%;table-layout:fixed}table.fx col.c1{width:210px}table.fx col.c3{width:250px}table.fx td{overflow-wrap:anywhere}
+.pk{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* long notes and agent answers: a few lines, the rest on «показать полностью» */
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--l,2);overflow:hidden}.clamp.open{display:block}
+button.more{background:none;border:0;padding:0;margin:2px 0 0;color:var(--accent);font:inherit;font-size:12px;cursor:pointer}button.more:hover{text-decoration:underline}
+.prpkg .plus{font-size:13px;font-weight:600;color:var(--mute)}details.pkmore{display:inline}details.pkmore summary{display:inline;cursor:pointer;color:var(--accent);font-size:13px;list-style:none}details.pkmore summary::-webkit-details-marker{display:none}
+table.pr{width:100%;table-layout:fixed}.pr col.c-st{width:130px}.pr col.c-dt{width:170px}.pr col.c-pk{width:290px}.pr col.c-ac{width:250px}.pr td{overflow-wrap:anywhere}.pr .pl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pr .cp .mute{white-space:nowrap}.pr .cp details.pkmore{display:block}.pr td.stc .sb{margin-bottom:3px}.pr td.dt{white-space:nowrap;font-size:13px}.pr td.dt .mute{font-size:12px}
+.pr .acts div{display:flex;flex-wrap:wrap;gap:4px;width:222px}.pr .acts button{margin:0}
+@media (max-width:900px){.pr col.c-ac{width:140px}.pr col.c-st{width:105px}.pr col.c-pk{width:180px}.pr .acts div{flex-direction:column;width:118px}.pr .cd{display:none}table.fx col.c1{width:170px}table.fx col.c3{width:160px}}
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
-<header><h1>Мои PR в апстрим<span id="n"></span></h1><a id="unsent" href="#upstream" hidden title="Исправления для апстрима из карточек задач, по которым PR ещё нет"></a><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет"></header>
-<p class="mute">Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся (карточки задач и история пакетов). «Активность» — открытый PR с комментариями, обновлённый после создания: стоит посмотреть ответ мейнтейнера.</p>
-<section id="upstream"></section>
-<div class="chips" id="chips"></div>
-<table class="pr"><thead><tr><th>PR</th><th>Состояние</th><th>Создан</th><th>Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
+<header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет" aria-label="Фильтр"></header>
+<p class="mute" id="about"></p>
+<div class="chips" id="chips" role="tablist"></div>
+<section id="upstream" hidden></section>
+<table class="pr" id="prtable"><colgroup><col><col class="c-st"><col class="cd c-dt"><col class="c-pk"><col class="c-ac"></colgroup><thead><tr><th>PR</th><th>Состояние</th><th class="cd">Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 """ + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
                        'function pkgEntry', 'function pkgsHead')) + r"""
-let JUMPED=false;
 // the unsent fixes: the package the fix is about (its name in the title), where the task is now, the open question
-const UST={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение','link-requested':'ссылка отправляется в баг',linked:'ссылка в баге'};
+// status of a fix → [label, tone]; a status «word: reason» (written by the session) shows the word as the badge, the reason under it
+const UST={proposed:['предлагается PR','info'],'pr-requested':['PR готовится','info'],prepared:['готов, ждёт решения','warn'],
+ 'needs-user':['нужно решение','warn'],'not-sent':['PR не будет','mute'],declined:['отклонено','mute'],
+ 'link-requested':['ссылка отправляется в баг','info'],linked:['ссылка в баге','ok'],sent:['PR отправлен','ok'],pr:['PR отправлен','ok'],
+ merged:['принят','ok'],closed:['закрыт','bad'],'already-fixed-upstream':['уже исправлено в апстриме','ok']};
+const WAITW={'ждёт':'warn','ждет':'warn',waiting:'warn',blocked:'warn'};
+function fixStatus(s){s=String(s||'proposed');if(UST[s])return {label:UST[s][0],tone:UST[s][1],why:''};
+ const m=s.match(/^([^:]{1,24}):\s*([\s\S]+)$/);if(m){const k=m[1].trim();return {label:(UST[k]||[k])[0],tone:(UST[k]||[0,WAITW[k.toLowerCase()]||'warn'])[1],why:m[2]}}
+ return {label:s.length>28?s.slice(0,26)+'…':s,tone:'mute',why:s.length>28?s:''}}
+const sbHtml=(label,tone,title)=>`<span class="sb t-${tone}"${title?` title="${esc(title)}"`:''}>${esc(label)}</span>`;
+// a long text: first lines only, the rest on «показать полностью»
+function moreHtml(text,cls,lines,limit){const t=String(text||'');if(!t)return '';
+ if(t.length<=limit)return `<div class="${cls}">${esc(t)}</div>`;
+ return `<div class="${cls} clamp" style="--l:${lines}">${esc(t)}</div><button type="button" class="more" aria-expanded="false" onclick="toggleMore(this)">показать полностью</button>`}
+// «показать полностью» only where the text really is cut at this width
+function fitMore(){document.querySelectorAll('.clamp:not(.open)').forEach(e=>{const b=e.nextElementSibling;if(b&&b.classList.contains('more'))b.hidden=e.scrollHeight<=e.clientHeight+1})}
+addEventListener('resize',()=>fitMore());
+function toggleMore(b){const o=b.previousElementSibling.classList.toggle('open');b.textContent=o?'свернуть':'показать полностью';b.setAttribute('aria-expanded',o)}
 function fixPkg(x){const n=x.packages||[],t=((x.title||'')+' '+(x.project||'')).toLowerCase();
  return n.find(p=>t.includes(p.toLowerCase().split('-').pop()))||(n.length>1?n[0]+' и ещё '+(n.length-1):n[0]||'')}
 function taskLink(x){const t=parseInt(x.task,10);
  return x.where==='archive'?`<a href="/archive#card-${t}" title="карточка в архиве (задачи нет в girar)">#${t}</a> <span class="mute">архив</span>`
   :x.where==='tasks'?`<a href="/tasks#ctask-${t}" title="задача отправлена на коммит: «Задачи girar»">#${t}</a> <span class="mute">на коммите</span>`
   :`<a href="/review#card-${t}" title="карточка в «Задачах на проверку»">#${t}</a> <span class="mute">на проверке</span>`}
-function renderUnsent(){const u=DATA.unsent||[];
- $('#upstream').innerHTML=`<h2>Не отправлено в апстрим · ${u.length}</h2>`+(u.length?`<table class="tt"><colgroup><col class="ct"><col><col class="cs"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
-  +u.map(x=>`<tr><td><b>${esc(fixPkg(x))}</b><br>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${x.note?`<div class="mute">${esc(x.note)}</div>`:''}</td>
-  <td><span class="badge">${esc(UST[x.status]||x.status||'предлагается PR')}</span>${!x.status||x.status==='proposed'?` <button class="sm fix" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`).join('')+'</tbody></table>'
-  :'<p class="mute">Все исправления для апстрима из карточек отправлены или не нужны.</p>');
- if(location.hash==='#upstream'&&!JUMPED&&u.length){JUMPED=true;$('#upstream').scrollIntoView({block:'start'})}}
-const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'};
+const fixText=x=>[(x.packages||[]).join(' '),x.title,x.project,x.note,x.status,fixStatus(x.status).label,'#'+x.task,(x.bugs||[]).join(' ')].join(' ').toLowerCase();
+function renderUnsent(list){const all=DATA.unsent||[];
+ $('#upstream').innerHTML=list.length?`<table class="fx"><colgroup><col class="c1"><col><col class="c3"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
+  +list.map(x=>{const s=fixStatus(x.status),pk=fixPkg(x);return `<tr><td><span class="pk" title="${esc((x.packages||[]).join(', '))}">${esc(pk)}</span>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${moreHtml(x.note,'why',2,160)}</td>
+  <td>${sbHtml(s.label,s.tone,x.status)}${s.why?moreHtml(s.why,'why',2,90):''}${!x.status||x.status==='proposed'?`<div><button class="sm fix" style="margin-top:6px" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button></div>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`}).join('')+'</tbody></table>'
+  :`<p class="mute">${all.length?'Нет исправлений по фильтру.':'Все исправления для апстрима из карточек отправлены или не нужны.'}</p>`}
+const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'},STT={open:'info',merged:'ok',closed:'bad'};
 // dependencies between PRs: this one waits for others / others wait for it
 const prRef=d=>`<a href="${escUrl(d.url)}" target="_blank">${esc(d.repo?d.repo+'#'+d.number:d.url.replace('https://github.com/','').replace('/pull/','#'))}</a>${d.state?' <span class="st-'+esc(d.state)+'">'+esc(ST[d.state]||d.state)+'</span>':''}`;
 function depsHtml(p){const w=(p.depends_on||[]).map(d=>prRef(d)+` <a href="#" title="Убрать зависимость" onclick="prDep('${esc(p.url)}','${esc(d.url)}',true);return false">×</a>`).join(', ');
@@ -4038,31 +4072,41 @@ async function prRework(url,title){const text=await askPrompt('Передела�
  const r=await fetch('/api/pr-rework',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,text})});const j=await r.json();
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status))}let DATA={prs:[]},MODE='open',PF='';
 try{MODE=localStorage.getItem('rbPrMode')||'open';PF=localStorage.getItem('rbPrFilter')||''}catch(e){}
-// date and time may go on two lines, but neither is broken itself
-const dtHtml=x=>String(x||'').split(' ').map(w=>`<span class="nw">${esc(w)}</span>`).join(' ');
+if(location.hash==='#upstream')MODE='unsent';
 const ncom=p=>(p.comments||0)+(p.review_comments||0);
 const active=p=>p.state==='open'&&ncom(p)>0&&p.updated>p.created;
 // open and nothing new for more than a week (no comment, push or review since)
 const silent=p=>p.state==='open'&&Date.now()-Date.parse(p.updated)>7*86400e3;
 // «В архив»: only in the «Архив» category, «Все» and the rest do not count it
 const inMode=(p,k)=>k==='archive'?!!p.archived:!p.archived&&(k==='all'||(k==='active'?active(p):k==='silent'?silent(p):p.state===k));
-function render(){renderUnsent();const all=DATA.prs||[],f=PF.trim().toLowerCase();
- const cnt=k=>all.filter(p=>inMode(p,k)).length;
- $('#chips').innerHTML=[['open','Открытые'],['active','С активностью'],['silent','Не отвечают больше недели'],['merged','Принятые'],['closed','Закрытые'],['all','Все'],['archive','Архив']].map(([k,l])=>`<span class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l} · ${cnt(k)}</span>`).join('');
+const histA=n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`;
+// many packages (a PR for a whole family): the first few, the rest on «ещё N»
+function pkgsHtml(names,show,item,sep){if(names.length<=show+1)return names.map(item).join(sep);
+ return names.slice(0,show).map(item).join(sep)+`${sep}<details class="pkmore"><summary title="${esc(names.slice(show).join(', '))}">ещё ${names.length-show}</summary>${names.slice(show).map(item).join(sep)}</details>`}
+const ABOUT={unsent:'Исправления для апстрима из карточек задач (и на проверке, и в архиве), по которым PR ещё нет: что предложено, что готовится, что ждёт решения.',
+ pr:'Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся. «С активностью» — открытый PR с комментариями после создания: стоит посмотреть ответ мейнтейнера.'};
+function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase(),un=DATA.unsent||[];
+ const cnt=k=>all.filter(p=>inMode(p,k)).length,chip=([k,l,n,cls])=>`<button type="button" role="tab" aria-selected="${MODE===k}" class="${MODE===k?'on':''} ${cls||''}" onclick="setMode('${k}')">${l} · <b>${n}</b></button>`;
+ $('#chips').innerHTML=chip(['open','Открытые',cnt('open')])+chip(['unsent','Не отправлено',un.length,'unsent'])+'<span class="sep" aria-hidden="true"></span>'
+  +[['active','С активностью'],['silent','Не отвечают больше недели'],['merged','Принятые'],['closed','Закрытые'],['all','Все'],['archive','Архив']].map(([k,l])=>chip([k,l,cnt(k)])).join('');
+ const unsent=MODE==='unsent';$('#upstream').hidden=!unsent;$('#prtable').hidden=unsent;$('#about').textContent=unsent?ABOUT.unsent:ABOUT.pr;
+ if(unsent){const list=un.filter(x=>!f||fixText(x).includes(f));$('#n').textContent=f?' · найдено '+list.length:'';renderUnsent(list);fitMore();return}
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
- $('#n').textContent=' · '+rows.length;
- $('#rows').innerHTML=rows.length?rows.map(p=>`<tr><td>${(p.packages||[]).length?`<div class="prpkg">${p.packages.map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a>`).join(', ')}</div>`:''}<a href="${escUrl(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}${ncom(p)?` <span class="badge${active(p)?' act':''}" title="Комментарии: ${p.comments||0} в обсуждении, ${p.review_comments||0} замечаний к коду">💬 ${ncom(p)}</span>`:''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span><div class="mute">Вы: ${esc(p.rework.text||'')}</div>${p.rework.answer?`<div class="ans">${esc(p.rework.answer)}</div>`:''}</div>`:''}</td>
-  <td><span class="st-${esc(p.state)}">${esc(ST[p.state]||p.state)}</span>${p.comments?`<div class="mute">комментариев: ${p.comments}</div>`:''}${active(p)?'<div class="act">активность</div>':''}</td>
-  <td class="dt">${dtHtml(p.created)}</td><td class="dt">${dtHtml(p.updated)}</td>
-  <td>${(p.packages||[]).map(n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" title="История пакета">${esc(n)}</a> <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a>`).join(', ')||'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
-  <td class="acts"><button class="sm" onclick="prRework(${esc(JSON.stringify(p.url))},${esc(JSON.stringify(p.title))})" title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button> <button class="sm" onclick="prDep(${esc(JSON.stringify(p.url))})" title="Этот PR требует другого PR (сначала тот)">+ зависимость</button> <button class="sm" onclick="prArchive(${esc(JSON.stringify(p.url))},${!p.archived})" title="${p.archived?'Вернуть PR из архива в обычные категории':'Убрать PR в архив: виден только в категории «Архив», «Все» его не считают'}">${p.archived?'Из архива':'В архив'}</button></td></tr>`).join('')
-  :`<tr><td colspan="6" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`}
+ $('#n').textContent=f?' · найдено '+rows.length:'';
+ $('#rows').innerHTML=rows.length?rows.map(p=>{const pk=p.packages||[];return `<tr><td>${pk.length?`<div class="prpkg">${pk.length>3?pk.slice(0,2).map(histA).join(', ')+` <span class="plus" title="${esc(pk.join(', '))}">+${pk.length-2}</span>`:pk.map(histA).join(', ')}</div>`:''}<a href="${escUrl(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}${ncom(p)?` <span class="badge${active(p)?' act':''}" title="Комментарии: ${p.comments||0} в обсуждении, ${p.review_comments||0} замечаний к коду">💬 ${ncom(p)}</span>`:''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span>${moreHtml('Вы: '+(p.rework.text||''),'mute',2,200)}${p.rework.answer?moreHtml(p.rework.answer,'ans',3,240):''}</div>`:''}</td>
+  <td class="stc">${sbHtml(ST[p.state]||p.state,STT[p.state]||'mute')}${active(p)?'<div class="act">активность</div>':''}</td>
+  <td class="dt cd">${esc(p.updated||'')}${p.created&&p.created!==p.updated?`<div class="mute">создан ${esc(p.created)}</div>`:''}</td>
+  <td class="cp">${pk.length?pkgsHtml(pk,3,n=>`<div class="pl" title="${esc(n)}">${histA(n)} <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a></div>`,''):'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>
+  <td class="acts"><div><button class="sm" onclick="prRework(${esc(JSON.stringify(p.url))},${esc(JSON.stringify(p.title))})" title="Доработать PR: агент правит ветку, отвечает на замечания, перебазирует">Переделать</button><button class="sm" onclick="prDep(${esc(JSON.stringify(p.url))})" title="Этот PR требует другого PR (сначала тот)">+ зависимость</button><button class="sm" onclick="prArchive(${esc(JSON.stringify(p.url))},${!p.archived})" title="${p.archived?'Вернуть PR из архива в обычные категории':'Убрать PR в архив: виден только в категории «Архив», «Все» его не считают'}">${p.archived?'Из архива':'В архив'}</button></div></td></tr>`}).join('')
+  :`<tr><td colspan="5" class="mute">${DATA.user?'Нет PR по фильтру.':'GITHUB_USER не задан в config.local.md: список PR с GitHub не загружается.'}</td></tr>`;fitMore()}
 async function prArchive(url,archive){const r=await fetch('/api/pr-archive',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,archive})});
  if(!r.ok){toast('Ошибка: '+r.status);return}const p=(DATA.prs||[]).find(x=>x.url===url);if(p)p.archived=archive?{at:new Date().toISOString()}:null;toast(archive?'PR в архиве':'PR возвращён из архива');render()}
-function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}render()}
-async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';
- const u=$('#unsent'),n=(DATA.unsent||[]).length;u.hidden=!n;u.textContent='Не отправлено в апстрим: '+n+' →';render()}
+// the tab is remembered; #upstream (links from the main page and the archive) opens «Не отправлено»
+function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}
+ if(k==='unsent'?location.hash!=='#upstream':location.hash==='#upstream')history.replaceState(null,'',location.pathname+(k==='unsent'?'#upstream':''));render()}
+addEventListener('hashchange',()=>{if(location.hash==='#upstream'&&MODE!=='unsent')setMode('unsent')});
+async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
