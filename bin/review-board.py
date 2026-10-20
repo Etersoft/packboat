@@ -1190,7 +1190,7 @@ class Board:
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
 
-    SECURITY_BRANCHES = ('p11', 'c11f1', 'c10f2')
+    SECURITY_BRANCHES = ('p11', 'c11f1', 'p10', 'c10f2', 'c9f2')
 
     def security_missing(self, item, live, rows):
         """A Sisyphus card whose new changelog entry has security fixes: [{package, branch, have}] for each of
