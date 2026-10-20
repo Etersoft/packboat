@@ -97,6 +97,21 @@ def _versions_of(data):
     return {v['branch']: f"{v['version']}-{v['release']}" for v in (data or {}).get('versions', [])}
 
 
+def gears_head_evr(name, branch):
+    """version-release of the tag at the head of BRANCH in /gears/X/NAME.git (None: no gear repo, no tag
+    there): fresher than RDB, which takes Sisyphus once a day."""
+    url = f'git://git.altlinux.org/gears/{name[0].lower()}/{name}.git'
+    try:
+        out = subprocess.run(['git', 'ls-remote', url, f'refs/heads/{branch}', 'refs/tags/*'], capture_output=True,
+                             text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    refs = [line.split('\t') for line in out.splitlines() if '\t' in line]
+    head = next((sha for sha, ref in refs if ref == f'refs/heads/{branch}'), None)
+    tags = [ref[len('refs/tags/'):-3] for sha, ref in refs if sha == head and ref.endswith('^{}')]
+    return tags[0] if head and tags else None
+
+
 def rdb_versions(name):
     """{branch: version-release} of NAME (RDB through altrepo_sync.versions, cached 10 min)."""
     return rdb_versions_many([name])[name]
@@ -768,6 +783,9 @@ def above_newer_branch(name, evr, branch, gita_rows):
     queue = queue_module()
     have = rdb_versions(name).get(newer)
     if have and evr_cmp(queue, evr, have) <= 0:
+        return None, None
+    gears = gears_head_evr(name, newer)  # RDB refreshes Sisyphus once a day: a release committed today is in /gears
+    if gears and evr_cmp(queue, evr, gears) <= 0:
         return None, None
     for r in gita_rows:
         if r['branch'] == newer and r['state'] not in ('DONE', 'DELETED') and any(
