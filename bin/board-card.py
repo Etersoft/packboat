@@ -23,6 +23,7 @@ and that must not show up as "Карточка не заведена": --hide (d
 import argparse
 import re
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -115,6 +116,20 @@ def changelog_since(name, tag, current, branch):
             break
         entries.append(entry.strip())
     return f'{name}:\n' + '\n\n'.join(entries[:12]) if entries else ''
+
+
+def unproposed_patches(card):
+    """Warn about patches added by this release with no «upstream» entry on the card: every fix of
+    ours that upstream could take is proposed as a PR (docs/rules.md); none needed - say so in history."""
+    for directory in card.get('dirs') or []:
+        added = subprocess.run(['git', '-C', directory, 'diff', '--name-only', '--diff-filter=A',
+                                'gear/sisyphus...HEAD', '--', '*.patch', '*.diff'],
+                               capture_output=True, text=True).stdout.split()
+        if added:
+            print(f"WARNING: {Path(directory).name}: new patches {', '.join(added)} but no upstream entry on the card: "
+                  "add --upstream 'TITLE|PROJECT|BUG,...' for each fix upstream can take "
+                  "(a backport of an upstream commit: board-record.py upstream --by upstream), "
+                  "or write in history why none goes upstream", file=sys.stderr)
 
 
 def main():
@@ -219,6 +234,8 @@ def update_card(board, args):
     tasks[:] = [t for t in tasks if int(t['task']) != args.task] + ([] if args.hide else [card])
     if args.hide:
         board['hidden'] = sorted(set(board.get('hidden', [])) | {args.task})
+    if not args.hide and not card.get('upstream'):
+        unproposed_patches(card)
 
 
 
