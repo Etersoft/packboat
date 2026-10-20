@@ -954,6 +954,7 @@ class Board:
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
             item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
+            item['branch_bug_missing'] = self.branch_bugs_missing(item, live, rows)
             item['branch_bugs'] = self.branch_bugs(int(item['task']))
             # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
             item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
@@ -1199,10 +1200,40 @@ class Board:
 
     SECURITY_BRANCHES = ('p11', 'c11f1', 'p10', 'c10f2', 'c9f2')
 
+    # a fix for one branch goes to its certified twin in the same step (p11 -> c11f1, p10 -> c10f2)
+    BRANCH_TWINS = {'p11': ('p11', 'c11f1'), 'c11f1': ('p11', 'c11f1'), 'p10': ('p10', 'c10f2'), 'c10f2': ('p10', 'c10f2'),
+                    'p9': ('c9f2',), 'c9f2': ('c9f2',)}
+
     def security_missing(self, item, live, rows):
         """A Sisyphus card whose new changelog entry has security fixes: [{package, branch, have}] for each of
         p11/c11f1/c10f2 that has the package, an older release and no open task carrying it (the user,
         2026-10-20: security goes to all three branches at once). The session gets a security-branches event once."""
+        return self.branches_missing(item, live, rows, lambda name, new: self.SECURITY_BRANCHES
+                                     if self.release_is_security(name, new) else (),
+                                     'security-branches', 'security-branches-sent.json')
+
+    def branch_bugs_missing(self, item, live, rows):
+        """A Sisyphus card of a package with an open bug filed for a branch («Branch p11»: a request for the new
+        version or a fix): the branch and its twin (p11 + c11f1, p10 + c10f2) need the new release too - [{package,
+        branch, have, bugs}] where it is older and no open task carries it; event branch-bug-sends once (lav
+        2026-10-20: «при наличии баги в p11 о новой версии ... задание в p11 с новой версией», «что в p11, то и в c11f1»)."""
+        bugs = (item.get('bugs') or {}).get('packages') or {}
+
+        def wanted(name, new):
+            branches = []
+            for bug in bugs.get(name) or []:
+                m = re.match(r'Branch (\w+)', bug.get('product') or '')
+                if m:
+                    branches += [b for b in self.BRANCH_TWINS.get(m[1].lower(), (m[1].lower(),)) if b not in branches]
+            return branches
+        missing = self.branches_missing(item, live, rows, wanted, 'branch-bug-sends', 'branch-bug-sends-sent.json')
+        for m in missing:
+            m['bugs'] = [b['id'] for b in bugs.get(m['package']) or [] if (b.get('product') or '').startswith('Branch ')]
+        return missing
+
+    def branches_missing(self, item, live, rows, branches_for, event, sent_file):
+        """[{package, branch, have}] for the branches branches_for(name, new) names: the package is there, older,
+        and no open task carries it; EVENT once per new (package, branch) of the task (state in evidence/SENT_FILE)."""
         if ((live or {}).get('branch') or 'sisyphus') != 'sisyphus':
             return []
         missing = []
@@ -1213,10 +1244,11 @@ class Board:
         except Exception:
             return []
         for name, new in releases.items():
-            if not self.release_is_security(name, new):
+            branches = branches_for(name, new)
+            if not branches:
                 continue
             have = {v['branch']: f"{v['version']}-{v['release']}" for v in (found.get(name) or {}).get('versions', [])}
-            for branch in self.SECURITY_BRANCHES:
+            for branch in branches:
                 if branch not in have:
                     continue  # the package is not in that branch
                 if subprocess.run(['rpmvercmp', have[branch].split('-alt')[0], new.split('-alt')[0]],
@@ -1230,7 +1262,7 @@ class Board:
         if missing:
             # one event per new (package, branch) of the task: kept in a file (board restarts), and the list
             # shrinking while an agent sends branch tasks is progress, not news
-            path = self.directory / 'evidence/security-branches-sent.json'
+            path = self.directory / 'evidence' / sent_file
             try:
                 sent = json.loads(path.read_text())
                 sent = sent if isinstance(sent, dict) else {}
@@ -1242,7 +1274,7 @@ class Board:
             if new:
                 sent[task_key] = sorted(set(sent.get(task_key, [])) | pairs)
                 path.write_text(json.dumps(sent, indent=1, sort_keys=True) + '\n')
-                self.event('security-branches', int(item['task']), missing=missing)
+                self.event(event, int(item['task']), missing=missing)
         return missing
 
     @staticmethod
@@ -3208,7 +3240,8 @@ function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
  return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
 function securityMissingHtml(t){const m=t.security_missing||[];return m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:''}
-function bugsHtml(t){return securityMissingHtml(t)+bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
+function branchBugMissingHtml(t){const m=t.branch_bug_missing||[];return m.length?`<div class="rework rw-requested" title="У пакета открыт баг на ветку: новая версия нужна и там, вместе с парной веткой (p11 + c11f1, p10 + c10f2); scripts/branch-watch.py send, gita deps на эту задачу"><b>Баг ветки: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)}${(x.bugs||[]).length?'; '+x.bugs.map(b=>'#'+b).join(', '):''})`).join(', ')}</div>`:''}
+function bugsHtml(t){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
