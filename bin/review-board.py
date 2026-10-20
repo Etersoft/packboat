@@ -943,6 +943,7 @@ class Board:
             item['findings'] = self.card_findings(item, findings)
             item['distros'] = self.distros(item)
             item['branch_copies'] = self.branch_copies(item)
+            item['security_missing'] = self.security_missing(item, live, rows)
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
             item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
@@ -1188,6 +1189,60 @@ class Board:
         for name in item.get('history', []):
             with open(HISTORY / f'{name}.md', 'a') as stream:
                 stream.write(f"- Комментарий пользователя{' ' + user if user else ''} («Переделать», задача {task}, {stamp}): {' '.join(text.split())}\n")
+
+    SECURITY_BRANCHES = ('p11', 'c11f1', 'c10f2')
+
+    def security_missing(self, item, live, rows):
+        """A Sisyphus card whose new changelog entry has security fixes: [{package, branch, have}] for each of
+        p11/c11f1/c10f2 that has the package, an older release and no open task carrying it (the user,
+        2026-10-20: security goes to all three branches at once). The session gets a security-branches event once."""
+        if ((live or {}).get('branch') or 'sisyphus') != 'sisyphus':
+            return []
+        missing = []
+        try:
+            from altrepo_sync import versions
+            releases = dict(card_releases(item))
+            found = versions(list(releases), 3600) or {}
+        except Exception:
+            return []
+        for name, new in releases.items():
+            if not self.release_is_security(name, new):
+                continue
+            have = {v['branch']: f"{v['version']}-{v['release']}" for v in (found.get(name) or {}).get('versions', [])}
+            for branch in self.SECURITY_BRANCHES:
+                if branch not in have:
+                    continue  # the package is not in that branch
+                if subprocess.run(['rpmvercmp', have[branch].split('-alt')[0], new.split('-alt')[0]],
+                                  capture_output=True, text=True).stdout.strip() in ('0', '1'):
+                    continue  # the branch already has this version or newer
+                carried = any(row['branch'] == branch and row['state'] not in ('DONE', 'DELETED')
+                              and re.search(rf'(^|\s){re.escape(name)}(\.git)?=', row.get('subtasks', ''))
+                              for row in rows)
+                if not carried:
+                    missing.append({'package': name, 'branch': branch, 'have': have[branch]})
+        if missing:
+            key = (int(item['task']), tuple(sorted((m['package'], m['branch']) for m in missing)))
+            sent = getattr(self, 'security_sent', set())
+            if key not in sent:
+                sent.add(key)
+                self.security_sent = sent
+                self.event('security-branches', int(item['task']), missing=missing)
+        return missing
+
+    @staticmethod
+    def release_is_security(name, new):
+        """The %changelog entry of release NEW (tag in the local checkout) mentions security fixes or CVE ids."""
+        directory = settings.package_dir(name)
+        if not directory:
+            return False
+        spec = subprocess.run(['git', '-C', str(directory), 'show', f'{new}:{name}.spec'], capture_output=True, text=True)
+        text = spec.stdout if spec.returncode == 0 else ''
+        if not text:
+            files = sorted(Path(directory).glob('*.spec'))
+            text = files[0].read_text(errors='replace') if files else ''
+        body = text.split('\n%changelog', 1)[1] if '\n%changelog' in text else ''
+        first = re.split(r'\n(?=\* )', body.strip(), maxsplit=1)[0] if body.strip() else ''
+        return bool(re.search(r'security|CVE-\d', first, re.I))
 
     def branch_bugs(self, task):
         """Branch bugs (scripts/branch-bugs.py) waiting for this task to be DONE: answered and closed then."""
@@ -3131,7 +3186,8 @@ async function upstreamAct(task,index,action,btn){if(!await askConfirm(action===
 function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
  return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
-function bugsHtml(t){return bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
+function securityMissingHtml(t){const m=t.security_missing||[];return m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:''}
+function bugsHtml(t){return securityMissingHtml(t)+bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
 function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
