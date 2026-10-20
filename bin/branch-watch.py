@@ -812,7 +812,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         refused, waits = above_newer_branch(name, evr, branch, gita_rows)
         if refused:
             return 1, None, log + [refused]
-        if waits:
+        if waits and not (into and int(waits) == int(into)):  # --task: the task itself is no dependency
             deps.add(waits)
         if (name, evr) in carried:
             log.append(f'{name}: #{into} already carries {evr}, skipped')
@@ -822,7 +822,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             adds.append(['copy', name])
         else:
             return 1, None, [f'{name}: нет тега {evr} в личном репозитории и в Sisyphus другая версия ({row["sisyphus"]})']
-        if row['sisyphus'] != evr and row.get('sisyphus_task'):
+        if row['sisyphus'] != evr and row.get('sisyphus_task') and not (into and int(row['sisyphus_task']) == int(into)):
             deps.add(row['sisyphus_task'])
     adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
