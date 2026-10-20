@@ -1225,15 +1225,20 @@ class Board:
                 if not carried:
                     missing.append({'package': name, 'branch': branch, 'have': have[branch]})
         if missing:
-            key = f"{int(item['task'])}:" + ','.join(sorted(f"{m['package']}@{m['branch']}" for m in missing))
+            # one event per new (package, branch) of the task: kept in a file (board restarts), and the list
+            # shrinking while an agent sends branch tasks is progress, not news
             path = self.directory / 'evidence/security-branches-sent.json'
-            try:  # kept in a file: a board restart must not send the same event again
-                sent = set(json.loads(path.read_text()))
+            try:
+                sent = json.loads(path.read_text())
+                sent = sent if isinstance(sent, dict) else {}
             except (OSError, ValueError):
-                sent = set()
-            if key not in sent:
-                sent.add(key)
-                path.write_text(json.dumps(sorted(sent), indent=1) + '\n')
+                sent = {}
+            task_key = str(int(item['task']))
+            pairs = {f"{m['package']}@{m['branch']}" for m in missing}
+            new = pairs - set(sent.get(task_key, []))
+            if new:
+                sent[task_key] = sorted(set(sent.get(task_key, [])) | pairs)
+                path.write_text(json.dumps(sent, indent=1, sort_keys=True) + '\n')
                 self.event('security-branches', int(item['task']), missing=missing)
         return missing
 
