@@ -3383,11 +3383,11 @@ function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
 function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
 function securityMissingHtml(t){const m=t.security_missing||[];return m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:''}
 function branchBugMissingHtml(t){const m=t.branch_bug_missing||[];return m.length?`<div class="rework rw-requested" title="У пакета открыт баг на ветку: новая версия нужна и там, вместе с парной веткой (p11 + c11f1, p10 + c10f2); scripts/branch-watch.py send, gita deps на эту задачу"><b>Баг ветки: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)}${(x.bugs||[]).length?'; '+x.bugs.map(b=>'#'+b).join(', '):''})`).join(', ')}</div>`:''}
-function bugsHtml(t){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsList(t)+branchBugsHtml(t)+handledHtml(t)}
-function bugsList(t){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
+function bugsHtml(t,withDrafts=true){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsList(t,withDrafts)+branchBugsHtml(t)+handledHtml(t)}
+function bugsList(t,withDrafts=true){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
  if(!all.length)return ftbfsHtml(t)+`<div class="bugs mute">Баги ALT Bugzilla: открытых нет</div>`;
- const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}${cardDraft(x,t.task)}</li>`;
+ const row=x=>`<li class="${cl.has(x.id)?'bclose':''}"><a href="${escUrl(x.url||('https://bugzilla.altlinux.org/'+x.id))}" target="_blank">#${x.id}</a> <span class="st">${esc(x.status)}</span>${x.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(x.product.replace(/^Branch /,''))+'</span>':''}${names.length>1?' <span class="mute">'+esc(x.pkg)+'</span>':''} ${esc(x.summary||'')}${cl.has(x.id)?' <b class="ok">— закрывается</b>':''}${withDrafts?cardDraft(x,t.task):''}</li>`;
  const head=`Баги ALT Bugzilla · ${all.length}${cl.size?' · закрывается '+all.filter(x=>cl.has(x.id)).length:''}`;
  return ftbfsHtml(t)+(all.length>4?`<details class="bugs"><summary><b>${head}</b></summary><ul>${all.map(row).join('')}</ul></details>`:`<div class="bugs"><b>${head}:</b><ul>${all.map(row).join('')}</ul></div>`)}
 // other distributions: versions there and what the agent looked at (spec/PKGBUILD, patches, NEW ones)
@@ -3991,7 +3991,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + """
 const GIRAR='https://git.altlinux.org/tasks/';
-""" + js_blocks(PAGE, ('function ftbfsHtml', 'function handledHtml', 'function bugsHtml', 'function bugsList', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
+""" + js_blocks(PAGE, ('function ftbfsHtml', 'function handledHtml', 'function securityMissingHtml', 'function branchBugMissingHtml', 'function branchBugsHtml', 'function bugsHtml', 'function bugsList', 'function pkgA', 'function rdepsHtml', 'const D2H', 'function loadD2H', 'async function showDiff')) + r"""
 let DATA={tasks:[],mentees:[]},MF='';try{MF=localStorage.getItem('rbMenteeFilter')||''}catch(e){}
 function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}catch(e){}render()}
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
@@ -4001,7 +4001,7 @@ function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div cl
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.filter(x=>x.package||x.dir||x.tag).every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
-  ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t)}
+  ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t,false)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
   <button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button><button class="fix" onclick="review(${t.task},this)" title="Запустить ревьювера (агент review): вердикт, найденные проблемы и предложенный текст одобрения появятся на карточке">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)" title="gita approve на все подзадачи, ещё не одобренные вами; спросит текст -m (что проверено)">Approve</button>`}</div></div>`}
 function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.tasks.filter(t=>t.owner===MF):DATA.tasks;
@@ -4012,7 +4012,16 @@ function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.ta
  $('#tasks').innerHTML=shown.length?shown.map(taskCard).join(''):'<div class="card mute">открытых задач нет</div>';
  const ups=(DATA.updates||[]).filter(u=>!MF||u.for===MF);$('#updh').textContent='Обновления пакетов подопечных · '+ups.length;
  $('#updates').innerHTML=ups.length?ups.map(u=>`<tr><td><a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(u.name)}/" target="_blank"><b>${esc(u.name)}</b></a></td><td>${esc(u.for)}</td><td>${esc(u.current||'')} → ${esc(u.target||'')}</td><td><span class="badge">${esc(u.status)}</span>${u.task?' <a href="'+TASKURL+esc(u.task)+'/" target="_blank">#'+esc(u.task)+'</a>':''}${u.requested?'<div class="mute">обновление запрошено</div>':''}</td><td>${u.requested||u.status!=='held'?'':`<button class="sm fix" title="Обновить пакет ${esc(u.name)} до ${esc(u.target)} обычным путём: агент, сборка в hasher, docker-тест, задача girar и карточка на проверку" onclick="updatePkg('${esc(u.name)}',this)">Обновить</button>`}</td></tr>`).join(''):'<tr><td colspan="5" class="mute">нет пакетов с новыми версиями</td></tr>'}
-async function load(force){const r=await fetch('/api/mentees'+(force?'?force=1':''));DATA=await r.json();render()}
+let loading=null,loaded=false;
+function load(force){if(loading)return loading;
+ loading=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);const previous=DATA;
+  try{const r=await fetch('/api/mentees'+(force?'?force=1':''),{signal:controller.signal});if(!r.ok)throw new Error('HTTP '+r.status);
+   DATA=await r.json();render();loaded=true;return true}
+  catch(e){DATA=previous;$('#errors').textContent='Не удалось загрузить задачи: '+(e.name==='AbortError'?'сервер не ответил за 15 секунд':e.message)+(loaded?'. Показаны ранее загруженные данные.':'')+' Повторите кнопкой «Обновить».';
+   if(!loaded)$('#tasks').innerHTML='<div class="card mute">Задачи не загружены</div>';return false}
+  finally{clearTimeout(timer);loading=null}
+ })();return loading}
+
 async function mentee(nick,action){nick=(nick||'').trim();if(!nick)return;if(action==='remove'&&!await askConfirm('Удалить подопечного '+nick+'?'))return;
  const r=await fetch('/api/mentee',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick,action})});
  toast(r.ok?(action==='add'?'Добавлен ':'Удалён ')+nick:'Ошибка');$('#addname').value='';load(true)}
@@ -4031,7 +4040,7 @@ async function review(task,btn){if(!await askConfirm('Запустить рев�
  const r=await fetch('/api/mentee-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task})});const j=await r.json();
  toast(r.ok?'Ревьювер запрошен для #'+task:'Ошибка: '+(j.error||r.status));load(true)}
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
-checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{if(await load(true))toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
 load();setInterval(load,60000);
 </script></body></html>"""
 
