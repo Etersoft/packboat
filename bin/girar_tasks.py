@@ -178,7 +178,9 @@ def full_tasks(user=USER, state=None, repo=None):
     """Full records (as `task ls --json`: taskid, updated, subtasks with approved_by...) of the tasks
     of USER, requested concurrently."""
     params = {k: v for k, v in (('user', user), ('state', state), ('repo', repo)) if v}
-    ids = taskoteka('get', '/tasks', {**params, 'brief': 'true'}) or []
+    params['brief'] = 'true'
+    ids = cache.cached('taskoteka-tasks', json.dumps(params, sort_keys=True),
+                       lambda: taskoteka('get', '/tasks', params), stale=False) or []
     found = {i: cache.status('taskoteka-task', i) for i in ids}
     missing = [i for i, (has, value, fresh, failing) in found.items() if not fresh]
 

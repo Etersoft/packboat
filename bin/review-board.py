@@ -43,6 +43,7 @@ import pwd
 import urllib.parse
 import base64
 import functools
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -385,6 +386,7 @@ class Board:
         self.ls_rows = []
         self.ls_error = None
         self.cleaning = set()
+        self.mentee_lock = threading.Lock()
 
     def rdeps(self, names):
         """Cached reverse dependencies; missing or stale ones are fetched in the background (scripts/cache.py)."""
@@ -2088,33 +2090,46 @@ class Board:
         cache = getattr(self, 'mentee_cache', None)
         if not force and cache and time.time() - cache[0] < CACHE_SECONDS:
             return cache[1]
+        # Concurrent browser polls (including force) share the refresh already in flight.
+        with self.mentee_lock:
+            current = getattr(self, 'mentee_cache', None)
+            if current and (current is not cache or (not force and time.time() - current[0] < CACHE_SECONDS)):
+                return current[1]
+            return self._mentee_tasks()
+
+    def _mentee_tasks(self):
+        mentees = self.mentees()
         cards, errors = [], []
-        for nick in self.mentees():
-            try:
-                tasks = full_tasks(nick)
-            except Exception as error:  # network, API
-                errors.append(f'{nick}: {error or type(error).__name__}')
+        # Each full_tasks call already fetches task details concurrently. Do not add
+        # the network latency (or timeout) of every maintainer to the page load.
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            pending = [(nick, pool.submit(full_tasks, nick)) for nick in mentees]
+            results = []
+            for nick, future in pending:
+                try:
+                    results.extend(future.result())
+                except Exception as error:  # network, API
+                    errors.append(f'{nick}: {error or type(error).__name__}')
+        for task in results:
+            if task.get('state') == 'DONE':
                 continue
-            for task in tasks:
-                if task.get('state') == 'DONE':
-                    continue
-                subtasks = []
-                for number, sub in sorted((task.get('subtasks') or {}).items(), key=lambda kv: int(kv[0])):
-                    name = sub.get('pkgname') or Path(sub.get('dir') or '').name.removesuffix('.git') or sub.get('package') or ''
-                    subtasks.append({'id': int(number), 'package': name, 'type': sub.get('type'),
-                                     'tag': sub.get('tag_name') or sub.get('srpm') or '', 'dir': sub.get('dir') or '',
-                                     'approved': sub.get('approved_by') or [], 'disapproved': sub.get('disapproved_by') or []})
-                names = [x['package'] for x in subtasks if x['package']]
-                # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
-                updated = (task.get('build_time') or task.get('created') or '').replace('T', ' ')[:16]
-                cards.append({'task': task['taskid'], 'owner': task.get('owner'), 'repo': task.get('repo'),
-                              'updated': updated, 'build_time': (task.get('build_time') or '').replace('T', ' ')[:16],
-                              'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
-                              'message': (task.get('message') or '').replace('_', ' '), 'subtasks': subtasks,
-                              'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
-                              'review': self.mentee_review(task['taskid'])})
+            subtasks = []
+            for number, sub in sorted((task.get('subtasks') or {}).items(), key=lambda kv: int(kv[0])):
+                name = sub.get('pkgname') or Path(sub.get('dir') or '').name.removesuffix('.git') or sub.get('package') or ''
+                subtasks.append({'id': int(number), 'package': name, 'type': sub.get('type'),
+                                 'tag': sub.get('tag_name') or sub.get('srpm') or '', 'dir': sub.get('dir') or '',
+                                 'approved': sub.get('approved_by') or [], 'disapproved': sub.get('disapproved_by') or []})
+            names = [x['package'] for x in subtasks if x['package']]
+            # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
+            updated = (task.get('build_time') or task.get('created') or '').replace('T', ' ')[:16]
+            cards.append({'task': task['taskid'], 'owner': task.get('owner'), 'repo': task.get('repo'),
+                          'updated': updated, 'build_time': (task.get('build_time') or '').replace('T', ' ')[:16],
+                          'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
+                          'message': (task.get('message') or '').replace('_', ' '), 'subtasks': subtasks,
+                          'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
+                          'review': self.mentee_review(task['taskid'])})
         cards.sort(key=lambda card: -card['task'])
-        result = {'mentees': self.mentees(), 'me': MAINTAINER_NICK, 'tasks': cards, 'errors': errors,
+        result = {'mentees': mentees, 'me': MAINTAINER_NICK, 'tasks': cards, 'errors': errors,
                   'updates': self.mentee_updates(),
                   'updated': datetime.now().strftime('%H:%M:%S')}
         self.mentee_cache = (time.time(), result)
