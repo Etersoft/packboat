@@ -396,6 +396,20 @@ class Board:
                 result[name] = record
         return result
 
+    def package_rdeps(self, name, branch):
+        """On-demand dependency details, sharing the card/CLI cache and failure backoff."""
+        branch = branch.lower()
+        try:
+            key, path = RDEPS.cache_location(self.directory, name, branch)
+        except ValueError as error:
+            return 400, {'error': str(error)}
+        try:
+            record = RDEPS.cached(self.directory, name, branch=branch)
+        except cache.Unavailable as error:
+            return 502, {'error': str(error)}
+        _, _, fresh, _ = cache.status('rdb-rdeps', key, path=path)
+        return 200, {**record, 'branch': branch, 'stale': not fresh}
+
     def ftbfs(self):
         """Sisyphus FTBFS list of beehive: {name: {'evr', 'weeks'}} - the ftbfs-joined of the FTBFS page
         (scripts/cache.py 'beehive', refreshed in the background)."""
@@ -2018,7 +2032,7 @@ class Board:
                          'tasks': tasks, 'request': requests.get(name)})
         rows.sort(key=lambda row: (-(row['weeks'] if isinstance(row['weeks'], int) else 0), row['name']))
         stamp = (base / 'ftbfs-joined').stat().st_mtime
-        return {'rows': rows, 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR, 'asks': self.ftbfs_asks()[::-1][:30],
+        return {'rows': rows, 'branch': 'sisyphus', 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR, 'asks': self.ftbfs_asks()[::-1][:30],
                 'updated': datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
                 'refreshing': getattr(self, 'ftbfs_refreshing', False)}
 
@@ -2565,6 +2579,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.redirect_to_fqdn():
             return
         route = urllib.parse.urlsplit(self.path)
+        if route.path == '/api/package-rdeps':
+            query = urllib.parse.parse_qs(route.query)
+            return self.send(*self.board.package_rdeps(query.get('name', [''])[0],
+                                                       query.get('branch', ['sisyphus'])[0]))
         if route.path == '/screenshot-ui.js':
             return self.send(200, (STATIC_DIR / 'screenshots.js').read_bytes(), 'text/javascript; charset=utf-8')
         if route.path.startswith('/screenshots/'):
@@ -4027,8 +4045,16 @@ dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefre
 let DATA={rows:[]},MODE='mine',FF='';try{MODE=localStorage.getItem('rbFtbfsMode')||'mine';FF=localStorage.getItem('rbFtbfsFilter')||''}catch(e){}
 function setMode(m){MODE=m;try{localStorage.setItem('rbFtbfsMode',m)}catch(e){}render()}
 function inMode(r){return MODE==='all'||(MODE==='mine'?r.mine===DATA.me:MODE==='also'?r.mine&&r.mine!==DATA.me:true)}
+function ftbfsRdepsButton(r){const branch=r.branch||DATA.branch||'sisyphus';
+ return `<div class="rdeps"><button class="sm" type="button" aria-expanded="false" data-package="${esc(r.name)}" data-branch="${esc(branch)}" onclick="toggleFtbfsRdeps(this)">Кто зависит</button><div hidden role="status" aria-live="polite"></div></div>`}
+function ftbfsRdepsHtml(d){const part=(title,items)=>`<h4>${title} · ${items.length}</h4>${items.length?'<ul>'+items.map(n=>`<li>${esc(n)}</li>`).join('')+'</ul>':'<p>Не найдены в RDB.</p>'}`;
+ return `<p>Ветка: <b>${esc(d.branch)}</b>. Все архитектуры RDB; прямые зависимости, сгруппированные по исходным пакетам. Кэш: 12 часов. Проверено: ${esc(d.checked_at||'—')}.</p>${d.stale?'<p class="warn">RDB недоступен: показаны устаревшие данные из кэша.</p>':''}${part('Сборочные (BuildRequires)',d.build||[])}${part('Бинарные (Requires)',d.runtime||[])}<p class="mute">Бинарные: исходные пакеты, чьи бинарные подпакеты требуют хотя бы один бинарный подпакет выбранного исходника.</p>`}
+async function toggleFtbfsRdeps(btn){const panel=btn.nextElementSibling,open=btn.getAttribute('aria-expanded')!=='true';btn.setAttribute('aria-expanded',String(open));panel.hidden=!open;if(!open)return;
+ panel.innerHTML='<span class="spin"></span> Загрузка зависимых пакетов…';
+ try{const r=await fetch('/api/package-rdeps?'+new URLSearchParams({name:btn.dataset.package,branch:btn.dataset.branch}));const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);panel.innerHTML=ftbfsRdepsHtml(d)}
+ catch(e){panel.textContent='Ошибка загрузки: '+e.message+'. Закройте и откройте список, чтобы повторить.'}}
 function row(r){const q=r.request;const st={requested:'исправление запрошено',sent:'отправлено',fixed:'исправлено',held:'отложено'};
- return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${r.tasks.map(t=>`<div><a href="/review#card-${t.task}" title="Карточка задачи на доске">#${t.task}</a> <a class="mute" href="${TASKURL}${t.task}/" target="_blank" title="Задача в girar">↗</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
+ return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${ftbfsRdepsButton(r)}${r.tasks.map(t=>`<div><a href="/review#card-${t.task}" title="Карточка задачи на доске">#${t.task}</a> <a class="mute" href="${TASKURL}${t.task}/" target="_blank" title="Задача в girar">↗</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
  <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${a}/latest/error/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} на beehive">${a}</a>`).join(' · ')||'—'}</div></td>

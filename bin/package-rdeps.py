@@ -1,13 +1,16 @@
 #!/usr/bin/python3
-"""Reverse dependencies of source packages in Sisyphus, from RDB.
+"""Reverse dependencies of source packages in an ALT branch, from RDB.
 
-Usage: package-rdeps.py [--queue UPDATE_QUEUE] [--max-age HOURS] [--json] [--acl] PKG...
+Usage: package-rdeps.py [--queue UPDATE_QUEUE] [--branch BRANCH] [--max-age HOURS] [--json] [--acl] PKG...
 
 For each source package asks RDB dependencies/what_depends_src twice:
 dp_type=binary (packages whose binaries require ours at runtime) and
 dp_type=source (packages that need ours to build). Results are cached in
-UPDATE_QUEUE/evidence/rdeps/PKG.json and reused while younger than --max-age;
-the review board shows them on every card.
+UPDATE_QUEUE/evidence/rdeps/PKG.json (other branches: rdeps/BRANCH/PKG.json)
+and reused while younger than --max-age (12 hours by default). The review board
+shares this cache between cards and the on-demand FTBFS dependency button.
+RDB resolves all binary subpackages of the requested source and returns source
+packages of their consumers; duplicate consumer names are collapsed.
 
 --acl marks runtime users whose Sisyphus ACL has @norebuild ("NAME[@norebuild]"):
 their maintainers do not accept rebuilds by others, so a soname change must not
@@ -17,6 +20,7 @@ rely on rebuilding them - keep a legacy library package instead.
 import argparse
 import subprocess
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,19 +45,32 @@ def query(name, dp_type, branch='sisyphus'):
     return sorted({d['name'] for d in data['dependencies']} - {name})
 
 
-def fetch(name):
-    return {'name': name, 'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            'runtime': query(name, 'binary'), 'build': query(name, 'source')}
+def fetch(name, branch='sisyphus'):
+    return {'name': name, 'branch': branch, 'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'runtime': query(name, 'binary', branch), 'build': query(name, 'source', branch)}
 
 
-def cached(directory, name, max_age=MAX_AGE_HOURS, refresh=True):
-    """Record for NAME in evidence/rdeps (scripts/cache.py: fetched when missing or older than max_age hours,
-    the old record while RDB fails); refresh=False only reads what is there (None when nothing)."""
-    path = Path(directory) / 'evidence/rdeps' / f'{name}.json'
+def cache_location(directory, name, branch='sisyphus'):
+    """Keep existing Sisyphus evidence; isolate other branches and reject path components."""
+    branch = branch.lower()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', name):
+        raise ValueError('invalid package name')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', branch):
+        raise ValueError('invalid branch')
+    base = Path(directory) / 'evidence/rdeps'
+    return (name, base / f'{name}.json') if branch == 'sisyphus' else (
+        f'{branch}:{name}', base / branch / f'{name}.json')
+
+
+def cached(directory, name, max_age=MAX_AGE_HOURS, refresh=True, branch='sisyphus'):
+    """Read the shared 12-hour cache; keep the last good record when RDB fails."""
+    branch = branch.lower()
+    key, path = cache_location(directory, name, branch)
     if not refresh:
-        has, value, _, _ = cache.status('rdb-rdeps', name, path=path)
+        has, value, _, _ = cache.status('rdb-rdeps', key, path=path)
         return value if has else None
-    return cache.cached('rdb-rdeps', name, lambda: fetch(name), path=path, ttl=max_age * 3600, refresh=not max_age)
+    return cache.cached('rdb-rdeps', key, lambda: fetch(name, branch), path=path,
+                        ttl=max_age * 3600, refresh=not max_age)
 
 
 def norebuild(name):
@@ -75,12 +92,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('packages', nargs='+')
     parser.add_argument('--queue', type=Path, help='UPDATE_QUEUE: cache in evidence/rdeps')
+    parser.add_argument('--branch', default='sisyphus')
     parser.add_argument('--max-age', type=float, default=MAX_AGE_HOURS)
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--acl', action='store_true', help='mark runtime users with @norebuild in ACL')
     args = parser.parse_args()
     for name in args.packages:
-        record = cached(args.queue, name, args.max_age) if args.queue else fetch(name)
+        record = cached(args.queue, name, args.max_age, branch=args.branch) if args.queue else fetch(name, args.branch)
         if args.acl:
             record['norebuild'] = [user for user in record['runtime'] if norebuild(user)]
         if args.json:
