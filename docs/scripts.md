@@ -66,3 +66,10 @@
 - `scripts/task-remove.py TASK... [--note TEXT] [--timeout S]` — удаление задач girar одной командой (а не `gita cancel`+`gita rm` руками): идущую задачу отменяет, ждёт, пока girar снимет блокировку, `gita rm`, проверяет, что задачи больше нет; DONE/COMMITTING не трогает; `--note` — запись в историю пакетов задачи. В скриптах — `girar_tasks.remove()` (доска при уборке групп, `rdeps-task.py cleanup`)
 - `scripts/rdeps-rebuild.sh [-b BRANCH] [-t TASK] PACKAGE` — пересборка rdeps с задачей (только по согласованию)
 - `scripts/rdeps-task.py create MAIN [--build-only|--runtime-only] [--dry-run] [--force]` / `status` / `cleanup` — тестовая пересборка зависимых силами girar: новая test-only задача Sisyphus = копия gear-подзадач MAIN (src.rpm — из локального каталога пакета `rpmbs -B -a -S` при совпадении версии) + `rebuild` каждого зависимого (package-rdeps: BuildRequires и Requires), запуск с сообщением «test rebuild»; больше `RDEPS_TASK_MAX` зависимых — только с `--force` (решение пользователя). Кнопка «Пересобрать зависимых · N» на карточке задачи на проверке (это и есть согласование); доска раз в 10 мин обновляет результат на карточке (упавшие зависимые) и удаляет тестовую задачу (`gita rm`), когда основная DONE. Записи — `UPDATE_QUEUE/evidence/rdeps-tasks.json`
+
+## Скриншоты GUI
+
+- `scripts/gui-screenshot.sh NAME --steps FILE --output DIR [--lang ru,en] [--backend x11|wayland] [--after-task N] [RPM ...]` — два изолированных прогона и склейка; формат шагов в docs/gui-testing.md.
+- `scripts/screenshots.py [--queue DIR] add --package P --task N --title T --before PNG --after PNG [--comparison PNG] [--bug N] [--upstream TITLE] [--pr URL]` — проверка PNG, хранение, история, связи с доской; `list` — индекс.
+- `scripts/screenshot-publish.py RECORD --target github|gitlab|bugzilla --number N [--repo OWNER/REPO] --output PLAN.json` — подготовка штатных lavtomate вызовов, без самостоятельной публикации.
+- Событие `upstream-pr` передаёт `instructions=docs/upstream-pr-task.md`.

@@ -63,6 +63,7 @@ from jsonstore import locked  # noqa: E402
 from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
+import screenshots  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 _spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
@@ -480,7 +481,8 @@ class Board:
             return 409, {'error': fix['busy']}
         return 200, self.event('upstream-pr' if action == 'pr' else 'upstream-pr-link', task, index=index,
                                project=fix.get('project'), title=fix.get('title'), pr=fix.get('pr'),
-                               bugs=fix.get('bugs'), user=user)
+                               bugs=fix.get('bugs'), user=user,
+                               instructions='docs/upstream-pr-task.md' if action == 'pr' else None)
 
     def acl(self, names, branch='sisyphus'):
         """{package: [ACL members] or None while unknown} of the branch (`ssh girar acl BRANCH NAME show`,
@@ -947,6 +949,7 @@ class Board:
             pass
         review, committed = [], []
         findings = FINDINGS.load()
+        shot_records = screenshots.records(self.directory)
         # group commits: the new task replaces its members on the board while it is not FAILED
         group_state = {new: (by_task.get(new) or {}).get('state') or self.task_info(new).get('state', '')
                        for new in groups}
@@ -1020,6 +1023,9 @@ class Board:
             # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
             item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
             item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
+            covered = {r['package'] for r in shot_records if r['task'] == int(item['task'])}
+            item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
+                                           if w.split(':', 1)[0] not in covered]
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
@@ -2495,6 +2501,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, body, kind='application/json; charset=utf-8'):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        if kind.startswith('text/html'):
+            data = data.replace(b'</head>', b'<script src="/screenshot-ui.js"></script></head>', 1)
         if self.command == 'POST':  # every action and its outcome, to diagnose "the button does nothing"
             print(f"{datetime.now():%H:%M:%S} POST {self.path} -> {code} {getattr(self, 'user', None) or '-'}"
                   f" {data[:200].decode(errors='replace') if code >= 400 else ''}", flush=True)
@@ -2553,6 +2561,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.redirect_to_fqdn():
             return
+        route = urllib.parse.urlsplit(self.path)
+        if route.path == '/screenshot-ui.js':
+            return self.send(200, (STATIC_DIR / 'screenshots.js').read_bytes(), 'text/javascript; charset=utf-8')
+        if route.path.startswith('/screenshots/'):
+            try:
+                path = screenshots.image_path(self.board.directory, urllib.parse.unquote(route.path[len('/screenshots/'):]))
+                return self.send(200, path.read_bytes(), 'image/png')
+            except (OSError, ValueError):
+                return self.send(404, {'error': 'нет скриншота'})
+        if route.path == '/api/screenshots':
+            query = urllib.parse.parse_qs(route.query)
+            filters = {k: v[0] for k, v in query.items() if k in ('task', 'bug', 'pr', 'upstream') and v[0]}
+            rows = [r for r in screenshots.records(self.board.directory)
+                    if filters and all(str(r.get(k) or '') == v for k, v in filters.items())]
+            return self.send(200, {'html': screenshots.gallery(rows), 'screenshots': rows})
         if self.path in ('/favicon.ico', '/favicon.png') or self.path.startswith('/static/'):
             # the board's own images (logo, icons): fixed names from scripts/board-static only
             name = 'icon-32.png' if self.path.startswith('/favicon') else self.path[len('/static/'):]
@@ -3313,7 +3336,7 @@ function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
  const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
  return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${escUrl(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
-  ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
+  ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}${screenshotSlot('upstream',x.title,t.task)}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
@@ -3544,7 +3567,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
-  ${upstreamHtml(t)}
+  ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
@@ -3692,7 +3715,7 @@ function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
 function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
-function draftHtml(b,r,task){const rp=r.reply||{};task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}`}</details>`}
+function draftHtml(b,r,task){const rp=r.reply||{};task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${screenshotSlot('bug',b.id)}${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}`}</details>`}
 async function replyBug(name,bug,close,btn,after){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''}${after?' — уйдёт после коммита #'+after+' (задача DONE)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close,after:after||null})});const j=await x.json();
  toast(x.ok?(after?'Ответ в #'+bug+' уйдёт после коммита #'+after:'Передано: ответ в #'+bug):'Ошибка: '+(j.error||x.status));loadMyBugs()}
@@ -4104,7 +4127,7 @@ function taskLink(x){const t=parseInt(x.task,10);
 const fixText=x=>[(x.packages||[]).join(' '),x.title,x.project,x.note,x.status,fixStatus(x.status).label,'#'+x.task,(x.bugs||[]).join(' ')].join(' ').toLowerCase();
 function renderUnsent(list){const all=DATA.unsent||[];
  $('#upstream').innerHTML=list.length?`<table class="fx"><colgroup><col class="c1"><col><col class="c3"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
-  +list.map(x=>{const s=fixStatus(x.status),pk=fixPkg(x);return `<tr><td><span class="pk" title="${esc((x.packages||[]).join(', '))}">${esc(pk)}</span>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${moreHtml(x.note,'why',2,160)}</td>
+  +list.map(x=>{const s=fixStatus(x.status),pk=fixPkg(x);return `<tr><td><span class="pk" title="${esc((x.packages||[]).join(', '))}">${esc(pk)}</span>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${moreHtml(x.note,'why',2,160)}${screenshotSlot('upstream',x.title,x.task)}</td>
   <td>${sbHtml(s.label,s.tone,x.status)}${s.why?moreHtml(s.why,'why',2,90):''}${!x.status||x.status==='proposed'?`<div><button class="sm fix" style="margin-top:6px" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button></div>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`}).join('')+'</tbody></table>'
   :`<p class="mute">${all.length?'Нет исправлений по фильтру.':'Все исправления для апстрима из карточек отправлены или не нужны.'}</p>`}
 const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'},STT={open:'info',merged:'ok',closed:'bad'};
@@ -4142,7 +4165,7 @@ function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase(),un=DATA.unsen
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
  $('#n').textContent=f?' · найдено '+rows.length:'';
- $('#rows').innerHTML=rows.length?rows.map(p=>{const pk=p.packages||[];return `<tr><td>${pk.length?`<div class="prpkg">${pk.length>3?pk.slice(0,2).map(histA).join(', ')+` <span class="plus" title="${esc(pk.join(', '))}">+${pk.length-2}</span>`:pk.map(histA).join(', ')}</div>`:''}<a href="${escUrl(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}${ncom(p)?` <span class="badge${active(p)?' act':''}" title="Комментарии: ${p.comments||0} в обсуждении, ${p.review_comments||0} замечаний к коду">💬 ${ncom(p)}</span>`:''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span>${moreHtml('Вы: '+(p.rework.text||''),'mute',2,200)}${p.rework.answer?moreHtml(p.rework.answer,'ans',3,240):''}</div>`:''}</td>
+ $('#rows').innerHTML=rows.length?rows.map(p=>{const pk=p.packages||[];return `<tr><td>${pk.length?`<div class="prpkg">${pk.length>3?pk.slice(0,2).map(histA).join(', ')+` <span class="plus" title="${esc(pk.join(', '))}">+${pk.length-2}</span>`:pk.map(histA).join(', ')}</div>`:''}<a href="${escUrl(p.url)}" target="_blank"><b>${esc(p.title)}</b></a>${p.draft?' <span class="badge">черновик</span>':''}${ncom(p)?` <span class="badge${active(p)?' act':''}" title="Комментарии: ${p.comments||0} в обсуждении, ${p.review_comments||0} замечаний к коду">💬 ${ncom(p)}</span>`:''}<div class="repo">${esc(p.repo)} #${p.number}</div>${depsHtml(p)}${screenshotSlot('pr',p.url)}${p.rework?`<div class="prrw prrw-${esc(p.rework.status)}"><b>${p.rework.status==='done'?'Ответ агента':p.rework.status==='working'?'Агент работает':'Переделка запрошена'}</b> <span class="mute">${esc((p.rework.answered_at||p.rework.at||'').slice(0,16).replace('T',' '))}</span>${moreHtml('Вы: '+(p.rework.text||''),'mute',2,200)}${p.rework.answer?moreHtml(p.rework.answer,'ans',3,240):''}</div>`:''}</td>
   <td class="stc">${sbHtml(ST[p.state]||p.state,STT[p.state]||'mute')}${active(p)?'<div class="act">активность</div>':''}</td>
   <td class="dt cd">${esc(p.updated||'')}${p.created&&p.created!==p.updated?`<div class="mute">создан ${esc(p.created)}</div>`:''}</td>
   <td class="cp">${pk.length?pkgsHtml(pk,3,n=>`<div class="pl" title="${esc(n)}">${histA(n)} <a class="mute" href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="Пакет на packages.altlinux.org">↗</a></div>`,''):'<span class="mute">—</span>'}${(p.tasks||[]).length?'<div class="mute">карточки: '+p.tasks.map(t=>`<a href="/review#card-${t}" title="Карточка задачи на доске: переделать пакет там">#${t}</a> <a class="mute" href="${TASKURL}${t}/" target="_blank" title="Задача в girar">↗</a>`).join(', ')+'</div>':''}${(p.bugs||[]).length?'<div class="mute">баги: '+p.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', ')+'</div>':''}</td>

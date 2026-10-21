@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
+import screenshots  # noqa: E402
 
 
 def source_warnings(task):
@@ -175,6 +176,7 @@ def main():
     except Exception as error:  # network: the card matters more than the check
         args.source_warnings = []
         print(f'source check failed: {error}', file=sys.stderr)
+    args.screenshot_queue = directory
     with locked(path, {'tasks': []}) as board:
         update_card(board, args)
         card = next((t for t in board.get('tasks', []) if int(t['task']) == args.task), None)
@@ -183,6 +185,8 @@ def main():
               + (f" · upstream {len(card['upstream'])}" if card.get('upstream') else ''))
     elif args.hide:
         print(f'card #{args.task}: hidden')
+    for warning in (card or {}).get('screenshot_warnings', []):
+        print(f'WARNING: {warning}', file=sys.stderr)
     for warning in args.source_warnings:
         print(f'WARNING: {warning}', file=sys.stderr)
     return 3 if args.source_warnings else 0
@@ -191,6 +195,30 @@ def main():
 def new_package(line):
     """«NAME -> VER», «NAME (new) -> VER», «NAME new -> VER», «NAME - -> VER», «NAME VER (new package)»."""
     return bool(re.match(r'\S+ (\((new|new package)\) |new |- )?-> ', line) or re.match(r'\S+ \S+ \(new package\)', line))
+
+
+def screenshot_warnings(card, queue):
+    covered = {r['package'] for r in screenshots.records(queue) if r['task'] == card['task']}
+    warnings = []
+    for directory in card.get('dirs', []):
+        path = Path(directory)
+        name = path.name
+        gui = (ROOT / 'scripts/gui-tests' / (name + '.py')).is_file()
+        tracked = subprocess.run(['git', '-C', directory, 'ls-files'], capture_output=True, text=True)
+        gui = gui or any(f.endswith('.desktop') for f in tracked.stdout.splitlines())
+        if not gui or name in covered:
+            continue
+        # Match the release review base; HEAD alone would miss the separate patch commits.
+        base = subprocess.run(['git', '-C', directory, 'merge-base', 'HEAD', 'gear/sisyphus'],
+                              capture_output=True, text=True).stdout.strip()
+        if not base:
+            base = subprocess.run(['git', '-C', directory, 'hash-object', '-t', 'tree', '--stdin'],
+                                  input='', capture_output=True, text=True).stdout.strip()
+        diff = subprocess.run(['git', '-C', directory, 'diff', '--name-only', base, 'HEAD', '--', '*.patch', '*.diff'],
+                              capture_output=True, text=True)
+        if diff.stdout.strip():
+            warnings.append(f'{name}: GUI-исправление без скриншотов до/после')
+    return warnings
 
 
 def update_card(board, args):
@@ -238,6 +266,7 @@ def update_card(board, args):
         if not any(entry['title'] == title for entry in entries):
             entries.append({'title': title, 'project': project, 'status': 'proposed',
                             'bugs': [int(b) for b in bugs.split(',') if b.strip().isdigit()]})
+    card['screenshot_warnings'] = screenshot_warnings(card, getattr(args, 'screenshot_queue', settings.update_queue()))
     tasks[:] = [t for t in tasks if int(t['task']) != args.task] + ([] if args.hide else [card])
     if args.hide:
         board['hidden'] = sorted(set(board.get('hidden', [])) | {args.task})
