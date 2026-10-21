@@ -2,7 +2,7 @@
 
 Подробный каталог скриптов репозитория (перенесён из CLAUDE.md дословно). Краткий индекс — в CLAUDE.md, «Скрипты (кратко)». Искать grep-ом по имени скрипта: `grep -n "имя-скрипта" docs/scripts.md`.
 
-- `scripts/review-task.sh [КАТАЛОГ] [BASE|--new]` — проверки спека и истории релиза
+- `scripts/review-task.sh [КАТАЛОГ] [BASE|--new] [--soname-before DIR --soname-after DIR]` — проверки спека, истории релиза и сохранения binary владельцев SONAME (RPM-наборы описаны ниже)
 - `scripts/review-task-fetch.sh TASK [SUBTASK]` — клонирование таска girar
 - `scripts/osv-check.py (--git URL | --ecosystem E --name N) [--old OLD] NEW` — уязвимости версии по OSV.dev (кандидаты в security fixes)
 - `scripts/update-facts.py PKGDIR BASE [--queue UPDATE_QUEUE]` — факты об обновлении (коммиты, дифф спека, SONAME/файлы против Sisyphus, экспортируемые символы и set: при неизменном SONAME (удалены → rework), потребители, CVE/GHSA, vendor, баги) и уровень ревью version/spec/rework
@@ -69,6 +69,47 @@
 - `scripts/rdeps-rebuild.sh [-b BRANCH] [-t TASK] PACKAGE` — пересборка rdeps с задачей (только по согласованию)
 - `scripts/package-rdeps.py [--queue UPDATE_QUEUE] [--branch BRANCH] PKG...` — прямые обратные зависимости RDB: BuildRequires и Requires всех бинарных подпакетов исходника, потребители сгруппированы по исходным пакетам и дедуплицированы. Общий кэш `rdb-rdeps` на 12 часов: `evidence/rdeps/PKG.json` для Sisyphus, `evidence/rdeps/BRANCH/PKG.json` для остальных веток. На `/ftbfs` кнопка «Кто зависит» запрашивает данные только по нажатию, повторное открытие использует этот кэш; при сбое RDB старые данные явно помечаются. `/api/package-rdeps?name=PKG&branch=BRANCH` — тот же обработчик.
 - `scripts/rdeps-task.py create MAIN [--build-only|--runtime-only] [--dry-run] [--force]` / `status` / `cleanup` — тестовая пересборка зависимых силами girar: новая test-only задача Sisyphus = копия gear-подзадач MAIN (src.rpm — из локального каталога пакета `rpmbs -B -a -S` при совпадении версии) + `rebuild` каждого зависимого (package-rdeps: BuildRequires и Requires), запуск с сообщением «test rebuild»; больше `RDEPS_TASK_MAX` зависимых — только с `--force` (решение пользователя). Кнопка «Пересобрать зависимых · N» на карточке задачи на проверке (это и есть согласование); доска раз в 10 мин обновляет результат на карточке (упавшие зависимые) и удаляет тестовую задачу (`gita rm`), когда основная DONE. Записи — `UPDATE_QUEUE/evidence/rdeps-tasks.json`
+
+## review-soname-owners.py: прежний SONAME сохраняет binary имя
+
+`python3 scripts/review-soname-owners.py --before DIR --after DIR` сравнивает
+экспортируемые SONAME из `rpm -qp --qf` (Provides) по архитектуре и имени
+**бинарного** пакета. Переименование SRPM не влияет на результат. Для SONAME,
+присутствующего до и после, появление нового binary владельца — ошибка,
+даже если старый владелец тоже остался. Новый SONAME может иметь новое имя.
+Например, `liblttng-ust.so.0` должен остаться в `liblttng-ust`, в том числе
+при выделении исходников в отдельный legacy SRPM; `.so.1` в `liblttng-ust1`
+допустим. Исчезновение старого ABI само по себе здесь не запрещается.
+
+Оба каталога обходятся рекурсивно, содержат binary RPM, по одной версии каждого
+NAME/ARCH. `before` — база **целевой ветки до обновления**, `after` — результаты
+текущей сборки всех связанных SRPM, включая legacy. Для нового legacy SRPM
+(`review-task.sh ... --new`) база берётся из прежнего SRPM, а не из пустой
+истории нового git. Не передавайте только RPM нового ABI без legacy RPM.
+Относительные пути опций `review-task.sh` считаются от каталога вызова.
+
+```bash
+scripts/review-task.sh /path/to/lttng-ust BASE \
+  --soname-before "$HOME/tmp/claude/lttng-before" \
+  --soname-after "$HOME/tmp/claude/lttng-after"
+```
+
+Коды отдельного скрипта: 0 — проверено в пределах данных наборов, 1 — нарушение,
+2 — неполные/нечитаемые данные (в том числе пустой каталог, отсутствующая в базе
+архитектура кандидата, несколько версий NAME/ARCH). При явных `--soname-*`
+`review-task.sh` считает любой ненулевой результат ошибкой. Без этих опций
+старые вызовы работают, но выводят `SKIP` и пометку о неполном ревью shared
+libraries, а не успешную проверку владельцев. При миграции shared libraries
+ревьюер обязан получить RPM-базу и повторить проверку с обоими наборами.
+
+Границы: это проверка RPM Provides, не извлечение ELF/DT_SONAME; скрытые/private
+библиотеки без автопровайдов и вручную поддельные Provides требуют отдельного
+анализа. Проверка не скачивает RPM и не может доказать, что ревьюер включил
+все затронутые пакеты или выбрал правильную ветку/HEAD. Полноту наборов нужно
+проверять по составу задачи и предыдущему репозиторию: отсутствие SONAME
+в частичной базе нельзя считать доказательством нового ABI. Полная база
+binary RPM целевой ветки также подходит; SRPM-файлы включать нельзя.
+Регрессии: `python3 scripts/test-review-soname-owners.py`.
 
 ## board-events.py: ожидание при ограничении сессии
 
