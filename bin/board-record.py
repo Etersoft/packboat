@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 import upstream_prs  # noqa: E402
+import bug_replies  # noqa: E402
 
 
 def now():
@@ -49,6 +50,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--queue', type=Path, help='UPDATE_QUEUE directory')
     sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('bug-reconcile', help='retire legacy drafts with confirmed replies; preview by default')
+    p.add_argument('--apply', action='store_true', help='apply under the board record lock; no network writes')
     p = sub.add_parser('bug')
     p.add_argument('ids', nargs='+', type=int)
     p.add_argument('--status', required=True)
@@ -110,7 +113,24 @@ def main():
     directory = args.queue or settings.require_queue()
     evidence = directory / 'evidence'
 
-    if args.command == 'bug':
+    if args.command == 'bug-reconcile':
+        path = evidence / 'bug-fix.json'
+
+        def reconcile(data):
+            ids = [bug for bug, entry in data.items() if entry.get('draft') and bug_replies.posted(entry)]
+            if args.apply:
+                for bug in ids:
+                    bug_replies.finish(data[bug])
+            print(json.dumps({'applied': args.apply, 'bugs': ids}, ensure_ascii=False))
+
+        if args.apply:
+            # Refuse a corrupt file rather than replacing it with an empty store.
+            json.loads(path.read_text())
+            with locked(path, {}) as data:
+                reconcile(data)
+        else:
+            reconcile(json.loads(path.read_text()))
+    elif args.command == 'bug':
         with locked(evidence / 'bug-fix.json', {}) as data:
             for bug in args.ids:
                 entry = data.setdefault(str(bug), {})
@@ -121,13 +141,11 @@ def main():
                 if args.note:
                     entry['note'] = text(args.note)
                 if args.draft:
-                    entry['draft'] = text(args.draft)
+                    bug_replies.set_draft(entry, text(args.draft))
                 if args.resolution:
                     entry['resolution'] = args.resolution
                 if args.replied:
-                    entry['replied'] = now()
-                    if entry.get('reply'):  # the board shows «ответ отправляется» until the reply is marked posted
-                        entry['reply']['status'] = 'posted'
+                    bug_replies.finish(entry, now())
                 if args.closed:
                     entry['closed'] = {'resolution': args.closed.upper(), 'at': now()}
     elif args.command == 'ftbfs':

@@ -64,6 +64,7 @@ from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, 
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import screenshots  # noqa: E402
+import bug_replies  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 _spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
@@ -625,6 +626,8 @@ class Board:
         the reply waits until girar task AFTER is DONE (due_bug_replies sends the event then)."""
         with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
             entry = requests.setdefault(str(bug), {'package': name})
+            if bug_replies.posted(entry) or (entry.get('reply') or {}).get('status') in ('requested', 'after-commit'):
+                return {'ok': False, 'error': 'Ответ уже отправлен или ожидает отправки; сначала подготовьте новый черновик'}
             if close:
                 close = entry.get('resolution') or 'FIXED'
             entry.update(reply={'text': text, 'close': close, 'status': 'after-commit' if after else 'requested',
@@ -664,8 +667,8 @@ class Board:
         task = self.review_tasks_by_package().get(name)  # fix it in the build already on review, not a new one
         with locked(self.directory / 'evidence/bug-fix.json', {}) as requests:
             for bug in ids:
-                requests[str(bug)] = {'package': name, 'at': stamp, 'user': user, 'text': text, 'status': 'requested',
-                                      'task': task}
+                requests.setdefault(str(bug), {}).update(package=name, at=stamp, user=user, text=text,
+                                                         status='requested', task=task)
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Решить баги {', '.join('#' + str(b) for b in ids)} (пользователь{' ' + user if user else ''}, "
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f" - в текущей сборке, задача {task}" if task else '')
@@ -2936,7 +2939,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'нужны пакет, баг и текст'})
             after = body.get('after')
             after = int(after) if str(after or '').isdigit() else None
-            return self.send(200, self.board.bug_reply(name, bug, text, bool(body.get('close')), self.user, after))
+            result = self.board.bug_reply(name, bug, text, bool(body.get('close')), self.user, after)
+            return self.send(409 if result.get('ok') is False else 200, result)
         if self.path == '/api/bug-fix':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             try:
@@ -3698,7 +3702,8 @@ let QDATA=null,QF='';try{QF=localStorage.getItem('rbQueueFilter')||''}catch(e){}
 let BDATA=null,BF='',BSTATE='';try{BF=localStorage.getItem('rbBugFilter')||'';BSTATE=localStorage.getItem('rbBugState')||''}catch(e){}
 // «Мои баги» by state: not taken yet (К решению), a reply draft waits for «Ответить» (Готов черновик),
 // our comment is in the bug (Ответ дан), the rest is in work
-function bugBucket(r){return !r?'todo':(r.replied||(r.reply||{}).status==='posted')?'replied':r.draft?'draft':'work'}
+function bugReplyPosted(r){const rp=r.reply||{};return !['requested','after-commit'].includes(rp.status)&&!!(r.replied||rp.status==='posted')}
+function bugBucket(r){return !r?'todo':bugReplyPosted(r)?'replied':r.draft?'draft':'work'}
 const BSTATES={todo:'К решению',work:'В работе',draft:'Готов черновик',replied:'Ответ дан'};
 function setBugState(k){BSTATE=BSTATE===k?'':k;try{localStorage.setItem('rbBugState',BSTATE)}catch(e){}renderMyBugs()}
 async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await r.json();renderMyBugs();if(LASTS)renderReview(true)}catch(e){}}
@@ -3707,7 +3712,7 @@ function cardDraft(x,task){const r=((BDATA||{}).requested||{})[x.id]||{};return 
 let BGROUP=false;try{BGROUP=localStorage.getItem('rbBugGroup')==='1'}catch(e){}
 function bugState(r){const t=r.task?' #'+r.task:'';const rp=r.reply||{};
  const cl=r.closed?', закрыт '+(r.closed.resolution||''):'';
- if(rp.status==='posted'||r.replied)return 'ответ в баге'+cl;  // replied: posted through lavtomate, board-record --replied
+ if(bugReplyPosted(r))return 'ответ в баге'+cl;  // replied: posted through lavtomate, board-record --replied
  if(rp.status)return {requested:'ответ отправляется','after-commit':'ответ после коммита #'+(rp.task||'')}[rp.status]||rp.status;
  return ({requested:'решается',sent:'в задаче'+t,'fixed-in-task':'в задаче'+t,fixed:'уже исправлено','not-reproduced':'не воспроизводится','not-a-bug':'не баг пакета','needs-user':'нужно решение',open:'открыт'})[r.status]||r.status||'решается'}
 function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0)||!s.endsWith('#'+t))return s;
@@ -3715,7 +3720,7 @@ function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
 function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
-function draftHtml(b,r,task){const rp=r.reply||{};task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${screenshotSlot('bug',b.id)}${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}`}</details>`}
+function draftHtml(b,r,task){if(bugReplyPosted(r))return '';const rp=r.reply||{};task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа${r.resolution?' · закрыть '+esc(r.resolution):''}</summary><div class="dt">${esc(r.draft)}</div>${screenshotSlot('bug',b.id)}${rp.status?'':`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}`}</details>`}
 async function replyBug(name,bug,close,btn,after){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''}${after?' — уйдёт после коммита #'+after+' (задача DONE)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
  btn.disabled=true;const x=await fetch('/api/bug-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,text,close,after:after||null})});const j=await x.json();
  toast(x.ok?(after?'Ответ в #'+bug+' уйдёт после коммита #'+after:'Передано: ответ в #'+bug):'Ошибка: '+(j.error||x.status));loadMyBugs()}
