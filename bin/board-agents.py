@@ -141,7 +141,7 @@ def decision_ref(directory, ident):
             'answered_at': d.get('answered_at', '')}
 
 
-def take(directory):
+def take(directory, max_start=None):
     """Move queued jobs that fit into the free places into agents.json; return them."""
     taken = []
     with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
@@ -154,7 +154,7 @@ def take(directory):
             free = 1  # one new building agent at a time: its builds raise the load before the next one is judged
         rest = []
         for job in queue:
-            if job.get('kind') in FREE_KINDS or free > 0:
+            if (max_start is None or len(taken) < max_start) and (job.get('kind') in FREE_KINDS or free > 0):
                 if job.get('kind') not in FREE_KINDS:
                     free -= 1
                 agents[:] = [a for a in agents if a['id'] != job['id']]
@@ -207,6 +207,7 @@ def main():
     done.add_argument('id')
     done.add_argument('--next', action='store_true')
     done.add_argument('--json', action='store_true')
+    done.add_argument('--max-start', type=int, help='maximum jobs to take with --next, including review/research')
     sub.add_parser('list')
     sub.add_parser('slots')
     enqueue = sub.add_parser('enqueue')
@@ -222,6 +223,7 @@ def main():
                          'the «В работе» row shows the question and the answer')
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
+    nxt.add_argument('--max-start', type=int, help='available session worker slots, including review/research')
     nxt.add_argument('--prompt-dir', type=Path,
                      help='write each job\'s prompt to DIR/job-ID.md and print «ID model type file» lines (for the session)')
     sub.add_parser('queue')
@@ -236,6 +238,8 @@ def main():
     if len(sys.argv) > 2 and Path(sys.argv[-1]).is_dir() and '--queue' not in sys.argv and sys.argv[-2] != '--prompt-dir':
         sys.argv[1:1] = ['--queue', sys.argv.pop()]
     args = parser.parse_args()
+    if getattr(args, 'max_start', None) is not None and args.max_start < 0:
+        parser.error('--max-start must be nonnegative')
     directory = args.directory or settings.require_queue()
 
     if args.command == 'enqueue':
@@ -248,7 +252,7 @@ def main():
             print(f'{args.id} queued ({len(queue)} waiting)')
         return 0
     if args.command == 'next':
-        show(take(directory), args.json, getattr(args, 'prompt_dir', None))
+        show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
         return 0
     if args.command == 'stale':
         rows = stale(directory, args.report)
@@ -316,7 +320,7 @@ def main():
                 agent['done'] = now()
         agents[:] = prune(agents)
     if args.command == 'done' and args.next:
-        show(take(directory), args.json, getattr(args, 'prompt_dir', None))
+        show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
     return 0
 
 

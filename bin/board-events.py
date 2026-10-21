@@ -21,6 +21,7 @@ Events the board itself completes (commit, rm, run, cancel, ignore, hold, rdeps-
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -40,6 +41,7 @@ DONE_BY_BOARD = {'agent-bump', 'commit', 'gcommit', 'rm', 'run', 'cancel', 'igno
 HEARTBEAT = 15
 CHECK = 120      # s: how often the wait looks at the agent queue and silent agents
 SLOT_WAKE = 600  # s: a free place in the agent queue wakes the session at most this often
+SLOT_WAKE_MAX = 3600  # optional backoff applies only to unchanged queue reminders
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
 
 
@@ -118,7 +120,14 @@ def failed_tasks():
     return [t for t in (tasks or []) if t.get('state') == 'FAILED'] if has else []
 
 
-def agent_wakeups(directory):
+def nonnegative(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError('must be nonnegative')
+    return number
+
+
+def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     """Lines that must wake the session: a free place with jobs queued, agents gone silent (each silence once)."""
     agents = agents_module()
     lines, data = [], state(directory)
@@ -133,10 +142,21 @@ def agent_wakeups(directory):
     building = [job for job in queue if job.get('kind') not in agents.FREE_KINDS]
     free = 0 if agents.busy_host() else agents.limit() - len(agents.running(running))
     woke = data.get('slot_woke') or ''
-    if queue and (free > 0 or len(building) < len(queue)) and (
-            not woke or time.time() - datetime.fromisoformat(woke).timestamp() > SLOT_WAKE):
-        lines.append(f'slot: {max(free, 0)} free, {len(queue)} queued — take them: board-agents.py next')
-        update(directory, slot_woke=now())
+    signature = json.dumps([queue, [(a.get('id'), a.get('done')) for a in running],
+                            free, queue_slots], sort_keys=True)
+    signature = hashlib.sha256(signature.encode()).hexdigest()
+    changed = signature != data.get('slot_signature')
+    delay = data.get('slot_delay', SLOT_WAKE) if slot_backoff and not changed else SLOT_WAKE
+    if queue and queue_slots != 0 and (free > 0 or len(building) < len(queue)) and (
+            not woke or (slot_backoff and changed)
+            or time.time() - datetime.fromisoformat(woke).timestamp() >= delay):
+        command = 'board-agents.py next'
+        capacity = f', session capacity {queue_slots}' if queue_slots is not None else ''
+        if queue_slots is not None:
+            command += f' --max-start {queue_slots}'
+        lines.append(f'slot: {max(free, 0)} build slots{capacity}, {len(queue)} queued — take them: {command}')
+        update(directory, slot_woke=now(), slot_signature=signature,
+               slot_delay=min(delay * 2, SLOT_WAKE_MAX) if slot_backoff and woke and not changed else SLOT_WAKE)
     failed = failed_tasks()  # our tasks that went FAILED (each try once): nobody may leave them hanging
     seen_failed = set(data.get('failed_told') or [])
     new_failed = [t for t in failed if f"{t['id']}@{t['try']}.{t['iter']}" not in seen_failed]
@@ -157,25 +177,30 @@ def agent_wakeups(directory):
             told.add(key)
     if silent:
         update(directory, stale_told=sorted(told)[-200:])
+    if any(line.startswith(('stale:', 'failed:')) for line in lines):
+        update(directory, slot_woke='', slot_delay=SLOT_WAKE)
     return lines
 
 
-def wait(directory, start, agent=None):
+def wait(directory, start, agent=None, queue_slots=None, slot_backoff=False):
     # the seen mark moves only with `seen N` after the events are handled: a restarted wait shows them again
     update(directory, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
     checked = 0
     while True:
         found = events(directory, start)
         if found:
-            print(f'{len(found)} event(s) to handle, lines {start + 1}..{line_count(directory)} - handle EVERY line '
-                  f'below, then `board-events.py seen {line_count(directory)}`')
+            # A concurrently appended event must not be acknowledged without being printed.
+            last = found[-1][0]
+            update(directory, slot_woke='', slot_delay=SLOT_WAKE)
+            print(f'{len(found)} event(s) to handle, lines {start + 1}..{last} - handle EVERY line '
+                  f'below, then `board-events.py seen {last}`')
             for number, event in found:
                 print(number, json.dumps(event, ensure_ascii=False)[:600])
             return 0
         if time.time() - checked > CHECK:
             checked = time.time()
             try:
-                wake = agent_wakeups(directory)
+                wake = agent_wakeups(directory, queue_slots, slot_backoff)
             except Exception as error:  # the queue check must never stop the watch over events
                 wake = []
                 print(f'agent check: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
@@ -192,6 +217,11 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('wait')
     p.add_argument('--from', dest='start', type=int)
+    p.add_argument('--queue-slots', type=nonnegative,
+                   help='available session worker slots now; 0 suppresses only queue reminders; '
+                        'recompute and restart after a worker finishes (default: host limit only)')
+    p.add_argument('--slot-backoff', action='store_true',
+                   help='back off unchanged queue reminders up to 1 hour; events still checked every 15 s')
     p.add_argument('--agent', default=os.environ.get('BOARD_WATCH_AGENT', ''),
                    help='who watches: agent name and model, shown on the board («агент следит: …»); '
                         'kept from the previous wait when not given (env BOARD_WATCH_AGENT)')
@@ -203,7 +233,7 @@ def main():
     if args.command == 'wait':
         seen = state(directory).get('seen', line_count(directory))
         start = min(args.start, seen) if args.start is not None else seen  # never past an unhandled event
-        return wait(directory, start, args.agent)
+        return wait(directory, start, args.agent, args.queue_slots, args.slot_backoff)
     if args.command == 'seen':
         update(directory, seen=args.line)
     elif args.command == 'status':
