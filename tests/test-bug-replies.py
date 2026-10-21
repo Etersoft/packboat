@@ -132,6 +132,29 @@ for (const r of [{draft:'old',replied:'2026-10-20'}, {draft:'old',reply:{status:
 }
 assert(draftHtml({id:1,component:'p'},{draft:'unsent'}).includes('Ответить'));
 assert(!draftHtml({id:1,component:'p'},{draft:'pending',reply:{status:'requested'}}).includes('<button'));
+const b={id:58608,component:'telegram-desktop'};
+const scheduled=draftHtml(b,{draft:'later',task:437747,resolution:'FIXED',reply:{status:'after-commit',task:438050,close:false}},438050);
+assert(scheduled.includes('отправка после коммита #438050 (задача DONE)'));
+assert(scheduled.includes('без закрытия бага'));
+assert(!scheduled.includes('<button'));
+assert(!scheduled.includes('закрыть FIXED'));
+const declined=draftHtml(b,{draft:'retained',reply:{status:'declined'}},438050);
+assert(declined.includes('не отправлять — выбран отказ'));
+assert(declined.includes('retained'));
+assert(declined.includes('Ответить после коммита #438050'));
+const otherTask=draftHtml(b,{draft:'later',reply:{status:'after-commit',task:437747}},438050);
+assert(otherTask.includes('Не отправлять'));
+const sending=draftHtml(b,{draft:'now',reply:{status:'requested',close:true}});
+assert(sending.includes('ответ отправляется'));
+assert(sending.includes('с закрытием бага'));
+for (const reply of [undefined, {status:'failed'}]) {
+  const unscheduled=draftHtml(b,{draft:'unsent',task:437747,reply},438050);
+  assert(unscheduled.includes('отправка не запланирована'));
+  assert(unscheduled.indexOf('</details>') < unscheduled.indexOf('<button'));
+  assert.equal((unscheduled.match(/<button/g)||[]).length,4);
+  assert(unscheduled.includes('Ответить после коммита #438050'));
+}
+
 """
         )
         subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)

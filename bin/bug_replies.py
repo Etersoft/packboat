@@ -4,7 +4,7 @@
 def posted(entry):
     reply = entry.get('reply') or {}
     # A pending request alongside an old timestamp is ambiguous: do not retire it.
-    if reply.get('status') in ('requested', 'after-commit'):
+    if reply.get('status') in ('requested', 'after-commit', 'declined'):
         return False
     return bool(entry.get('replied') or reply.get('status') == 'posted')
 
@@ -25,9 +25,12 @@ def finish(entry, at=None):
 
 
 def set_draft(entry, text):
-    """A new draft starts a new reply without losing the previous posted text."""
+    """A new draft retains previous posts and decisions in the reply history."""
     if posted(entry):
         finish(entry)
+        entry.setdefault('replies', []).append(entry.pop('reply'))
+        entry.pop('replied', None)
+    elif (entry.get('reply') or {}).get('status') == 'declined' and text != entry.get('draft'):
         entry.setdefault('replies', []).append(entry.pop('reply'))
         entry.pop('replied', None)
     entry['draft'] = text
