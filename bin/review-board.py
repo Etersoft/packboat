@@ -2701,6 +2701,7 @@ class Handler(BaseHTTPRequestHandler):
                     'packages': p.get('packages') or by_repo.get(str(p.get('repo', '')).lower(), [])}
                    for p in upstream_prs.pr_list(self.board.directory, force='force=1' in self.path)]
             self.send(200, {'prs': prs,
+                            'cache': upstream_prs.cache_info(),
                             'user': upstream_prs.GITHUB_USER, 'unsent': self.board.unsent_full()})
         elif self.path == '/tests':
             self.send(200, TESTS_PAGE.encode(), 'text/html; charset=utf-8')
@@ -4120,7 +4121,7 @@ table.pr{width:100%;table-layout:fixed}.pr col.c-st{width:130px}.pr col.c-dt{wid
 </style></head><body><main>
 @@NAV /prs Перечитать список PR с GitHub сейчас (иначе раз в час)@@
 <header><h1>Мои PR в апстрим<span id="n"></span></h1><span class="spacer"></span><input id="pf" placeholder="фильтр: репозиторий, заголовок, пакет" aria-label="Фильтр"></header>
-<p class="mute" id="about"></p>
+<p class="mute"><span id="about"></span> <span id="prcache" role="timer" aria-live="off"></span></p>
 <div class="chips" id="chips" role="tablist"></div>
 <section id="upstream" hidden></section>
 <table class="pr" id="prtable"><colgroup><col><col class="c-st"><col class="cd c-dt"><col class="c-pk"><col class="c-ac"></colgroup><thead><tr><th>PR</th><th>Состояние</th><th class="cd">Обновлён</th><th>Пакеты ALT</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка с GitHub…</td></tr></tbody></table>
@@ -4186,12 +4187,19 @@ const histA=n=>`<a href="/history/${encodeURIComponent(n)}" target="_blank" titl
 function pkgsHtml(names,show,item,sep){if(names.length<=show+1)return names.map(item).join(sep);
  return names.slice(0,show).map(item).join(sep)+`${sep}<details class="pkmore"><summary title="${esc(names.slice(show).join(', '))}">ещё ${names.length-show}</summary>${names.slice(show).map(item).join(sep)}</details>`}
 const ABOUT={unsent:'Исправления для апстрима из карточек задач (и на проверке, и в архиве), по которым PR ещё нет: что предложено, что готовится, что ждёт решения.',
- pr:'Все pull request-ы автора на GitHub (поиск author, кэш 1 ч), с пакетами ALT и задачами, к которым они относятся. «С активностью» — открытый PR с комментариями после создания: стоит посмотреть ответ мейнтейнера.'};
+ pr:'Все pull request-ы автора на GitHub (поиск author), с пакетами ALT и задачами, к которым они относятся. «С активностью» — открытый PR с комментариями после создания: стоит посмотреть ответ мейнтейнера.'};
+let cacheReceivedAt=0;
+function updatePrCache(){const node=$('#prcache'),c=DATA.cache;node.hidden=MODE==='unsent'||!DATA.user;
+ if(!c){node.textContent='Кэш GitHub недоступен.';return}
+ if(c.expires_at===null){node.textContent='Кэш GitHub без срока действия.';return}
+ const seconds=Math.max(0,Math.ceil(c.expires_at-c.server_time-(performance.now()-cacheReceivedAt)/1000));
+ node.textContent=seconds?'Кэш GitHub истечёт через '+Math.floor(seconds/3600)+':'+String(Math.floor(seconds%3600/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')+'.'
+  :'Кэш GitHub истёк; обновление при следующем запросе.'}
 function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase(),un=DATA.unsent||[];
  const cnt=k=>all.filter(p=>inMode(p,k)).length,chip=([k,l,n,cls])=>`<button type="button" role="tab" aria-selected="${MODE===k}" class="${MODE===k?'on':''} ${cls||''}" onclick="setMode('${k}')">${l} · <b>${n}</b></button>`;
  $('#chips').innerHTML=chip(['open','Открытые',cnt('open')])+chip(['unsent','Не отправлено',un.length,'unsent'])+'<span class="sep" aria-hidden="true"></span>'
   +[['active','С активностью'],['silent','Не отвечают больше недели'],['merged','Принятые'],['closed','Закрытые'],['all','Все'],['archive','Архив']].map(([k,l])=>chip([k,l,cnt(k)])).join('');
- const unsent=MODE==='unsent';$('#upstream').hidden=!unsent;$('#prtable').hidden=unsent;$('#about').textContent=unsent?ABOUT.unsent:ABOUT.pr;
+ const unsent=MODE==='unsent';$('#upstream').hidden=!unsent;$('#prtable').hidden=unsent;$('#about').textContent=unsent?ABOUT.unsent:ABOUT.pr;updatePrCache();
  if(unsent){const list=un.filter(x=>!f||fixText(x).includes(f));$('#n').textContent=f?' · найдено '+list.length:'';renderUnsent(list);fitMore();return}
  const rows=all.filter(p=>inMode(p,MODE)).filter(p=>!f||[p.repo,p.title,(p.packages||[]).join(' ')].join(' ').toLowerCase().includes(f))
   .sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(b.updated>a.updated?1:-1));
@@ -4208,11 +4216,11 @@ async function prArchive(url,archive){const r=await fetch('/api/pr-archive',{met
 function setMode(k){MODE=k;try{localStorage.setItem('rbPrMode',k)}catch(e){}
  if(k==='unsent'?location.hash!=='#upstream':location.hash==='#upstream')history.replaceState(null,'',location.pathname+(k==='unsent'?'#upstream':''));render()}
 addEventListener('hashchange',()=>{if(location.hash==='#upstream'&&MODE!=='unsent')setMode('unsent')});
-async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
+async function load(force){const r=await fetch('/api/prs'+(force?'?force=1':''));DATA=await r.json();cacheReceivedAt=performance.now();$('#upd').textContent=DATA.user?'автор '+DATA.user:'GITHUB_USER не задан';render()}
 $('#pf').value=PF;$('#pf').oninput=e=>{PF=e.target.value;try{localStorage.setItem('rbPrFilter',PF)}catch(x){}render()};
 """ + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
 checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load(true);toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
-load();setInterval(load,600000);
+load();setInterval(load,600000);setInterval(updatePrCache,1000);
 </script></body></html>"""
 
 

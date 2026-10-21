@@ -48,6 +48,23 @@ def our_prs(force=False):
         return []
 
 
+def cache_info():
+    """PR cache deadline for the UI, using the same file and TTL as our_prs()."""
+    if not GITHUB_USER:
+        return None
+    path = cache.path_of('github-prs', GITHUB_USER)
+    has, _, _, _ = cache.status('github-prs', GITHUB_USER)
+    if not has:
+        return None
+    try:
+        updated = path.stat().st_mtime
+    except OSError:
+        return None
+    ttl = cache.TTL['github-prs']
+    return {'expires_at': updated + ttl if ttl is not None else None,
+            'server_time': time.time()}
+
+
 def _search():
     prs = []
     for page in (1, 2, 3):
