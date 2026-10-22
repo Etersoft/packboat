@@ -66,6 +66,7 @@ from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import screenshots  # noqa: E402
 import bug_replies  # noqa: E402
+import bugrefs  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 _spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
@@ -760,7 +761,7 @@ class Board:
                     head = entry.split('\n', 1)[0]
                     if since and re.search(rf'(^|[\s:]){re.escape(since)}(-alt|$)', head):
                         break  # reached the version that is already in Sisyphus
-                    closes |= {int(n) for n in re.findall(r'closes:?\s*#?(\d+)', entry, re.I)}
+                    closes |= set(bugrefs.ids(entry))
                     if not since:
                         break  # no old version known: only the newest entry
         return sorted(closes)
