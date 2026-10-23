@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Offline checks for card-scoped reply decisions and commit protection."""
+"""Offline checks for independent reply decisions and task commit protection."""
 
 import importlib.util
 import json
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,7 +20,7 @@ spec.loader.exec_module(board)
 
 class ReplyCommit(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=settings.get('TMP_DIR'))
+        self.tmp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
         (self.directory / 'evidence').mkdir()
@@ -39,20 +41,16 @@ class ReplyCommit(unittest.TestCase):
     def draft(self, **extra):
         return {'package': 'telegram-desktop', 'task': 437747, 'draft': 'reply', **extra}
 
-    def test_old_task_drafts_are_all_blocked_and_unrelated_bugs_ignored(self):
+    def test_old_task_drafts_do_not_block_commit(self):
         self.write({str(i): self.draft() for i in (1, 2, 3)})
-        reasons = self.instance.commit_blockers(self.item, self.live)
-        self.assertEqual(len(reasons), 2)
-        self.assertIn('#1', reasons[0])
-        self.assertIn('#2', reasons[1])
+        self.assertEqual(self.instance.commit_blockers(self.item, self.live), [])
 
-    def test_only_current_task_after_commit_satisfies_decision(self):
-        for status in ('posted', 'requested', 'declined', 'after-commit'):
-            with self.subTest(status=status):
-                self.write({'1': self.draft(reply={'status': status, 'task': 438050})})
-                self.assertEqual(self.instance.commit_blockers(self.item, self.live), [])
-        self.write({'1': self.draft(reply={'status': 'after-commit', 'task': 437747})})
-        self.assertIn('#437747', self.instance.commit_blockers(self.item, self.live)[0])
+    def test_reply_status_and_scheduled_task_do_not_block_commit(self):
+        for status in ('posted', 'requested', 'declined', 'after-commit', 'failed'):
+            for task in (438050, 437747):
+                with self.subTest(status=status, task=task):
+                    self.write({'1': self.draft(reply={'status': status, 'task': task})})
+                    self.assertEqual(self.instance.commit_blockers(self.item, self.live), [])
 
     def test_decline_preserves_draft_and_previous_decision_and_cancels_waiting(self):
         previous = {'status': 'after-commit', 'task': 437747, 'text': 'edited'}
@@ -76,7 +74,7 @@ class ReplyCommit(unittest.TestCase):
             self.assertFalse(self.instance.bug_reply_decline('other', 1, 'user')['ok'])
             self.assertEqual(json.loads(before), json.loads(self.path.read_text()))
 
-    def test_new_draft_after_decline_requires_a_new_decision(self):
+    def test_new_draft_after_decline_resets_decision_without_blocking_commit(self):
         reply = {'status': 'declined', 'text': 'reply'}
         entry = self.draft(reply=reply, replied='old-timestamp')
         self.assertFalse(board.bug_replies.posted(entry))
@@ -87,7 +85,7 @@ class ReplyCommit(unittest.TestCase):
         self.assertNotIn('replied', entry)
         self.assertEqual(entry['replies'], [reply])
         self.write({'1': entry})
-        self.assertEqual(len(self.instance.commit_blockers(self.item, self.live)), 1)
+        self.assertEqual(self.instance.commit_blockers(self.item, self.live), [])
 
     def test_scheduling_after_decline_retains_refusal_history(self):
         reply = {'status': 'declined', 'text': 'reply'}
@@ -109,20 +107,96 @@ class ReplyCommit(unittest.TestCase):
                 patch.object(board.subprocess, 'run') as run:
             code, result = self.instance.commit(438050)
         self.assertEqual(code, 409)
-        self.assertEqual(len(result['reasons']), 4)
+        self.assertEqual(len(result['reasons']), 2)
+        self.assertIn('переделка', result['reasons'][0])
+        self.assertIn('FAILED', result['reasons'][1])
         self.assertEqual(result['error'], '\n'.join(result['reasons']))
         run.assert_not_called()
 
-    def test_group_commit_cannot_bypass_draft_decision(self):
+    def test_direct_commit_with_undecided_drafts_preserves_replies(self):
         self.write({'1': self.draft(), '2': self.draft()})
+        before = self.path.read_text()
+        with patch.object(self.instance, 'review', return_value=[self.item]), \
+                patch.object(self.instance, 'gita_ls', return_value=([self.live], None)), \
+                patch.object(self.instance, 'event') as event, \
+                patch.object(self.instance, 'refresh_after_change'), \
+                patch.object(board.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            code, result = self.instance.commit(438050)
+        self.assertEqual(code, 200)
+        self.assertEqual(result['rc'], 0)
+        run.assert_called_once_with(['gita', 'commit', '438050'], capture_output=True, text=True, timeout=300)
+        self.assertEqual(event.call_args.args[0], 'commit')
+        self.assertEqual(self.path.read_text(), before)
+
+    def test_group_commit_with_undecided_drafts_is_accepted(self):
+        self.write({'1': self.draft(), '2': self.draft()})
+        before = self.path.read_text()
         other = {**self.item, 'task': 438051}
         with patch.object(self.instance, 'review', return_value=[self.item, other]), \
                 patch.object(self.instance, 'gita_ls', return_value=([self.live, {**self.live, 'task': 438051}], None)), \
+                patch.object(board.subprocess, 'run') as run, \
+                patch.object(board.threading, 'Thread') as thread:
+            code, result = self.instance.group_commit([438050, 438051], '')
+        self.assertEqual(code, 202)
+        self.assertTrue(result['started'])
+        self.assertEqual(result['tasks'], [438050, 438051])
+        run.assert_called_once()
+        thread.return_value.start.assert_called_once()
+        self.assertEqual(self.path.read_text(), before)
+
+    def test_group_commit_preserves_rework_and_state_blockers(self):
+        self.write({'1': self.draft(), '2': self.draft()})
+        self.item['rework'] = {'status': 'working'}
+        other = {**self.item, 'task': 438051}
+        with patch.object(self.instance, 'review', return_value=[self.item, other]), \
+                patch.object(self.instance, 'gita_ls', return_value=([self.live, {**self.live, 'task': 438051, 'state': 'FAILED'}], None)), \
                 patch.object(board.subprocess, 'run') as run:
             code, result = self.instance.group_commit([438050, 438051], '')
         self.assertEqual(code, 409)
-        self.assertEqual(len(result['reasons']), 4)
+        self.assertEqual(len(result['reasons']), 3)
         run.assert_not_called()
+
+    def test_other_task_blockers_remain(self):
+        for extra, live, marker in (
+            ({'in_group': {'new': 438051}}, self.live, 'групповом commit'),
+            ({'test_rebuild': 438049}, self.live, 'тестовая пересборка'),
+            ({'rework': {'status': 'requested'}}, self.live, 'переделка'),
+            ({}, None, 'нет в gita ls'),
+        ):
+            with self.subTest(extra=extra, live=live):
+                reasons = self.instance.commit_blockers({**self.item, **extra}, live)
+                self.assertEqual(len(reasons), 1)
+                self.assertIn(marker, reasons[0])
+
+    def test_review_card_enables_commit_and_selection_with_undecided_drafts(self):
+        self.write({'1': self.draft(), '2': self.draft()})
+        cards = []
+        for rework in ({}, {'status': 'requested'}):
+            item = {**self.item, 'live': self.live, 'rework': rework}
+            item['commit_blockers'] = self.instance.commit_blockers(item, self.live)
+            cards.append(item)
+        render = re.search(r'function reviewCard\(.*?(?=\nasync function commit\()', board.PAGE, re.S).group()
+        harness = r'''
+const assert=require('node:assert/strict');
+const location={hash:''},SEL=new Set(),TASKURL='',LV={},GIRAR='',LASTS={},ACT_TIPS={};
+const stopBtn=()=>['rm','Удалить',''];
+const esc=x=>String(x??''),cardFolded=()=>false,pkgsHead=t=>t.packages.join(', ');
+const empty=()=>'';
+const aclHtml=empty,dependsHtml=empty,commentHtml=empty,aheadHtml=empty,pkgTableHtml=empty,
+ findingsHtml=empty,rdepsTaskHtml=empty,standsHtml=empty,branchLinkHtml=empty,branchCopiesHtml=empty,
+ bugsHtml=empty,upstreamHtml=empty,screenshotSlot=empty,rwLog=empty,cardQuestions=empty;
+for(const [index,card] of cards.entries()){
+ const html=reviewCard(card);
+ const commit=html.match(/<button[^>]*onclick="commit\([^>]*>/)[0];
+ const selection=html.match(/<input[^>]*class="sel"[^>]*>/)[0];
+ assert.equal(commit.includes('disabled'),index===1);
+ assert.equal(selection.includes('disabled'),index===1);
+ assert.equal(html.includes('До Commit:'),index===1);
+}
+'''
+        result = subprocess.run(['node', '-e', 'const cards=' + json.dumps(cards) + ';\n' + render + harness],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':

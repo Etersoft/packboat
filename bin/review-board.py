@@ -39,6 +39,7 @@ sign-ins accepted through gssproxy (no keytab of its own), allowed users REVIEW_
 (empty = any authenticated); the user is recorded in review-events.jsonl.
 """
 import argparse
+import hashlib
 import pwd
 import urllib.parse
 import base64
@@ -311,6 +312,27 @@ def checkout_release(name):
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
+
+
+def live_card_packages(item, live, error=None):
+    """Project current membership without changing the stored card or its history."""
+    if error or not live or not live.get('packages_complete'):
+        return item
+    names = list(dict.fromkeys(sub['pkgname'] for sub in live.get('items', []) if sub.get('pkgname')))
+    if not names:
+        return item
+    saved = {line.split()[0]: line for line in item.get('packages', []) if line.split()}
+    versions = {sub['pkgname']: sub.get('version') for sub in live.get('items', []) if sub.get('pkgname')}
+    packages = []
+    for name in names:
+        line, version = saved.get(name, name), versions.get(name)
+        if version:
+            if re.search(r' -> \S+', line):
+                line = re.sub(r'( -> )\S+', lambda match: match[1] + version, line, count=1)
+            else:
+                line = f'{name} -> {version}'
+        packages.append(line)
+    return {**item, 'packages': packages}
 
 
 GITHUB_INDEX = Path.home() / '.cache/alt-packaging-agents/github-packages.json'
@@ -862,6 +884,78 @@ class Board:
         except (OSError, ValueError):
             return []
 
+    def task_return_options(self, row):
+        """Offer only a bounded, idle package scope from a current girar task."""
+        task = int(row['task'])
+        names = sorted(set(re.findall(r'([A-Za-z0-9][A-Za-z0-9+_.-]*?)(?:\.git)?=\S+', row.get('subtasks', ''))))
+        reason = ''
+        if row.get('state') not in {'FAILED', 'TESTED', 'EPERM', 'CANCELLED', 'STOPPED'}:
+            reason = 'Задача выполняется или уже завершена'
+        elif not names:
+            reason = 'В задаче нет пакета с исходниками gear'
+        cards = self.review()
+        item = next((c for c in cards if int(c['task']) == task), {})
+        requests = []
+        try:
+            event_file = self.directory / 'review-events.jsonl'
+            for line in event_file.read_text().splitlines() if event_file.exists() else []:
+                event = json.loads(line)
+                if event.get('kind') == 'rework' and str(event.get('task')) == str(task):
+                    requests.append(event)
+            if requests:
+                request = requests[-1]
+                answer = rework_answers(item, requests).get(request['at']) or item.get('rework', {})
+                failed = False
+                for path in (self.directory / 'evidence/event-execution/receipts').glob('*.json'):
+                    receipt = json.loads(path.read_text())
+                    if receipt.get('event') == request and receipt.get('status') in {'failed', 'blocked'}:
+                        failed = True
+                if not failed and (answer.get('status') != 'done' or answer.get('at', '') < request['at']):
+                    reason = 'Возврат в работу уже запрошен'
+            for filename in ('agents.json', 'agent-queue.json'):
+                path = self.directory / filename
+                agents = json.loads(path.read_text()) if path.exists() else []
+                if any(not a.get('done') and set(names).intersection(a.get('packages') or []) for a in agents):
+                    reason = 'Пакет уже находится в обработке или очереди'
+        except (OSError, ValueError, TypeError):
+            reason = 'Не удалось проверить текущую обработку'
+        return {'packages': names, 'reason': reason}
+
+    def task_return(self, task, package, text, user):
+        # Serialize clicks independently of gita_ls's cache lock and board-card writers.
+        with locked(self.directory / 'evidence/task-return.json', {}) as _guard:
+            rows, error = self.gita_ls(force=True)
+            if error:
+                return 503, {'error': 'Не удалось проверить girar: ' + error}
+            row = next((r for r in rows if int(r['task']) == task), None)
+            if not row:
+                return 404, {'error': 'Задачи больше нет в текущем списке girar'}
+            options = self.task_return_options(row)
+            if options['reason']:
+                return 409, {'error': options['reason']}
+            names = options['packages']
+            package = package or (names[0] if len(names) == 1 else '')
+            if package not in names:
+                return 400, {'error': 'Выберите пакет из этой задачи', 'packages': names}
+            text = text or 'Вернуть в работу: проверить состояние задачи, устранить причину остановки и довести до TESTED.'
+            with locked(self.directory / 'review-board.json', {}) as data:
+                cards = data.setdefault('tasks', [])
+                item = next((c for c in cards if int(c['task']) == task), None)
+                if not item:
+                    hidden = data.setdefault('hidden', [])
+                    hidden_item = next((c for c in hidden if int(c['task'] if isinstance(c, dict) else c) == task), None)
+                    if hidden_item is not None:
+                        hidden.remove(hidden_item)
+                    item = hidden_item if isinstance(hidden_item, dict) else None
+                    if not item:
+                        item = {'task': task, 'packages': re.findall(r'\S+=\S+', row.get('subtasks', '')),
+                                'history': names, 'level': 'rework', 'comment': text}
+                    cards.append(item)
+            event = self.event('rework', task, package=package, text=text, user=user or MAINTAINER_NICK,
+                               source='tasks-return', at=datetime.now(timezone.utc).isoformat(timespec='microseconds'))
+            self.note_history(task, text, user)
+            return 200, {'ok': True, 'message': 'Задача возвращена в очередь обработки', 'event': event}
+
     def gita_ls(self, force=False):
         """Own tasks as `gita ls` lists them, from taskoteka (girar_tasks.task_rows), cached."""
         with self.lock:
@@ -954,9 +1048,6 @@ class Board:
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
             subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
-            # ~/.codex/AGENTS.md follows ~/.claude/CLAUDE.md, ../CLAUDE.md and the mandatory minimum of CLAUDE.md
-            if subprocess.run([str(ROOT / 'scripts/codex-agents-sync.sh'), '--check'], capture_output=True).returncode:
-                subprocess.run([str(ROOT / 'scripts/codex-agents-sync.sh')], capture_output=True, timeout=60)
             # work marked as in progress («PR готовится», «ответ отправляется», «решается»...) with no activity:
             # evidence/stuck.json and the event `stuck` for new items (scripts/stuck-check.py)
             subprocess.run([sys.executable, str(ROOT / 'scripts/stuck-check.py'), str(self.directory), '--report'],
@@ -1003,14 +1094,14 @@ class Board:
             live = by_task.get(new) or {'state': group_state[new] or 'DONE?', 'try': '', 'branch': '', 'subtasks': ''}
             if new not in by_task and rows and not error and group_state[new] == 'DONE' and new in cleaned:
                 continue  # in Sisyphus and cleaned up long ago
-            committed.append({'task': new, 'group': True, 'live': live, 'members': event.get('tasks', []),
+            committed.append(live_card_packages({'task': new, 'group': True, 'live': live, 'members': event.get('tasks', []),
                               'packages': [p for m in members for p in m.get('packages', [])],
                               'history': [h for m in members for h in m.get('history', [])],
                               'level': next((m.get('level') for m in members if m.get('level') == 'rework'), None)
                               or next((m.get('level') for m in members), None),
                               'comment': f"Групповой commit из {', '.join('#' + str(t) for t in event.get('tasks', []))}"
                               + (f": {event['message']}" if event.get('message') else '')
-                              + (f" ({event['user']})" if event.get('user') else '')})
+                              + (f" ({event['user']})" if event.get('user') else '')}, live, error))
             if group_state[new] == 'DONE' and new not in cleaned:
                 self.cleanup_group(new, [int(t) for t in event.get('tasks', [])], by_task)
         for item in self.review():
@@ -1028,6 +1119,7 @@ class Board:
             item['rework_log'] = [{'at': e['at'], 'text': e.get('text', ''), **answers.get(e['at'], {})}
                                   for e in asked.get(int(item['task']), [])[:-1]][::-1]
             live = by_task.get(int(item['task']))
+            item = live_card_packages(item, live, error)
             if not live and rows and not error:
                 waits = self.branch_waits(int(item['task']))
                 if waits:  # in Sisyphus, but its branch copies are not done yet: the card stays, dimmed (the user, 2026-10-20)
@@ -1045,7 +1137,9 @@ class Board:
             commit_at = commits.get(int(item['task']), '')
             recommitted = (commit_at > (request or {}).get('at', '')
                            and commit_at[:19] >= ((live or {}).get('build_time') or '')[:19])
-            if live and ('[test-only]' not in live.get('subtasks', '') or recommitted):
+            if (live and ('[test-only]' not in live.get('subtasks', '') or recommitted)
+                    and not (request and request.get('source') == 'tasks-return'
+                             and (item.get('rework') or {}).get('status') != 'done')):
                 committed.append({**item, 'live': live, 'bugs': {'handled': self.bugs(item).get('handled', [])},
                                   'docker': self.docker_tests(item)})  # sent to commit: girar builds it for Sisyphus
                 continue
@@ -1125,6 +1219,7 @@ class Board:
                     item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'stands': STANDS.load(), 'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
+                'task_returns': {str(row['task']): self.task_return_options(row) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
@@ -1245,8 +1340,15 @@ class Board:
         threading.Thread(target=work, daemon=True).start()
         return 200, {'started': len(names)}
 
-    def events_log(self, limit=300):
+    def events_log(self, limit=300, status='all'):
         """The last LIMIT events of review-events.jsonl, newest first, with a one-line summary each; seen line."""
+        from board_event_preview import get_previews
+        from board_event_execution import projection, pending as execution_pending
+        from board_event_status import category, CATEGORIES
+        execution = projection(self.directory)
+        receipts = {r['sha256']: r for r in execution['records']}
+        preview = get_previews(self.directory)
+        previews = {r['line']: r for r in preview.get('records', [])}
         try:
             lines = (self.directory / 'review-events.jsonl').read_text().splitlines()
         except OSError:
@@ -1256,10 +1358,27 @@ class Board:
         except (OSError, ValueError):
             seen = 0
         result = []
-        for number in range(len(lines), max(0, len(lines) - limit), -1):
+        pending_total = matched_total = 0
+        counts = dict.fromkeys(CATEGORIES, 0)
+        limit = max(1, min(limit, 500))
+        for number in range(len(lines), 0, -1):
             try:
                 e = json.loads(lines[number - 1])
             except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            pending = execution_pending(lines[number - 1], number, seen, receipts) and e.get('kind') not in EVENTS.DONE_BY_BOARD
+            receipt = receipts.get(hashlib.sha256(lines[number - 1].encode()).hexdigest())
+            event_status = category(e, number, seen, receipt, EVENTS.DONE_BY_BOARD)
+            counts[event_status] += 1
+            pending_total += int(pending)
+            if status == 'pending' and not pending or status == 'processed' and pending:
+                continue
+            if status in CATEGORIES and event_status != status:
+                continue
+            matched_total += 1
+            if len(result) >= limit:
                 continue
             parts = [str(e[k]) for k in ('package', 'title', 'answer', 'text', 'message', 'branch') if e.get(k)]
             if e.get('packages') and not e.get('package'):
@@ -1268,10 +1387,15 @@ class Board:
                 parts.append(f"rc {e['rc']}")
             output = str(e.get('output') or '')
             result.append({'line': number, 'at': e.get('at'), 'kind': e.get('kind'), 'task': e.get('task'),
-                           'pending': number > seen and e.get('kind') not in EVENTS.DONE_BY_BOARD,
+                           'pending': pending, 'status': event_status,
+                           'preview': previews.get(number),
+                           'execution': receipts.get(hashlib.sha256(lines[number - 1].encode()).hexdigest()),
                            'user': e.get('user'), 'summary': ' · '.join(parts)[:600],
                            'output': '\n'.join(output.strip().splitlines()[-6:])[:800]})
-        return {'events': result, 'seen': seen, 'total': len(lines)}
+        return {'events': result, 'seen': seen, 'total': len(lines), 'pending_total': pending_total, 'counts': counts,
+                'matched_total': matched_total, 'limit': limit, 'preview_enabled': preview['enabled'],
+                'preview_error': preview.get('error'), 'execution_enabled': execution['enabled'],
+                'execution_error': execution.get('error')}
 
     def action_history(self, kind, task, data):
         """«- DATE UTC USER: ACTION #TASK (-m …): result» in history/PKG.md of every package the action touched."""
@@ -1421,7 +1545,7 @@ class Board:
                 and any(str(p.get('source')) == str(task) for p in record.get('packages', []))]
 
     def commit_blockers(self, item, live):
-        """All server-side reasons, using the same bug IDs as the rendered card."""
+        """Task blockers shared by the API and UI; bug reply decisions are independent."""
         task = int(item['task'])
         reasons = []
         running = getattr(self, 'group_running', None) or {}
@@ -1435,22 +1559,6 @@ class Board:
             reasons.append(f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован')
         if not live or live['state'] != 'TESTED':
             reasons.append(f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})')
-        requests = self.bug_requests()
-        bugs = item.get('bugs') if 'bugs' in item else self.bugs(item)
-        ids = {str(bug['id']) for bugs in (bugs or {}).get('packages', {}).values() for bug in bugs}
-        for bug in sorted(ids, key=int):
-            entry = requests.get(bug) or {}
-            reply = entry.get('reply') or {}
-            status = reply.get('status')
-            if not entry.get('draft') or status in ('posted', 'requested', 'declined'):
-                continue
-            if status == 'after-commit':
-                if str(reply.get('task')) == str(task):
-                    continue
-                reasons.append(f'баг #{bug}: ответ запланирован после другой задачи #{reply.get("task")}; '
-                               f'выберите отправку после #{task} или отказ от сообщения')
-            elif not bug_replies.posted(entry):
-                reasons.append(f'баг #{bug}: не выбрана отправка ответа или отказ от сообщения')
         return reasons
 
     def commit(self, task, user=None, message=''):
@@ -2260,26 +2368,29 @@ class Board:
                             'build/repo/ARCH/RPMS.task/)'}
         return order
 
-    def add_order(self, name, text, user, source, attach=False):
+    def add_order(self, name, text, user, source, attach=False, kind="build-order"):
         """A new build order: stored, written to the package history and sent to the main session as build-order.
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
         is refused with the reasons, unless attach: then the order is an addition to that work."""
-        found = package_busy.busy([name], self.directory, rows=self.gita_ls()[0]).get(name, [])
+        if kind not in ('build-order', 'check-order') or (kind == 'check-order' and not text.strip()):
+            return 400, {'error': 'нужен тип заказа и вопрос для проверки'}
+        found = ([] if kind == 'check-order' else
+                 package_busy.busy([name], self.directory, rows=self.gita_ls()[0]).get(name, []))
         blocking = [r for r in found if not branch_only(r)]
         if blocking and not attach:
             return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking), 'busy': blocking}
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         with locked(self.ORDERS, []) as orders:
             order = {'id': max((o['id'] for o in orders), default=0) + 1, 'package': name, 'text': text,
-                     'status': 'attached' if blocking else 'requested', 'source': source, 'user': user, 'at': stamp}
+                     'kind': kind, 'status': 'attached' if blocking else 'requested', 'source': source, 'user': user, 'at': stamp}
             if blocking:
                 order['attached_to'] = blocking
             orders.append(order)
         HISTORY.mkdir(parents=True, exist_ok=True)
         with open(HISTORY / f'{name}.md', 'a') as stream:
-            stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
+            stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Заказ на проверку' if kind == 'check-order' else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
-        self.event('build-order', None, id=order['id'], package=name, text=text, source=source, user=user,
+        self.event(kind, None, id=order['id'], package=name, text=text, source=source, user=user,
                    **({'attach': True, 'busy': blocking} if blocking else {}))
         return 200, order
 
@@ -2362,6 +2473,8 @@ class Board:
             order = next((o for o in orders if o['id'] == ident), None)
             if not order:
                 return 404, {'error': f'нет заказа #{ident}'}
+            if order.get('kind') == 'check-order':
+                return 409, {'error': 'Проверка не является заказом на сборку'}
             if order.get('status') not in self.ORDER_PLANNABLE:
                 return 409, {'error': f"заказ #{ident} уже {order.get('status')}: в план не переносится"}
             previous = order['status']
@@ -2438,7 +2551,7 @@ class Board:
             if sub['type'] != 'repo' or not sub['tag']:
                 parts.append(f"### {sub['package']} {sub['tag'] or sub['type']}\nподзадача {sub['id']}: {sub['type']}, diff не строится")
                 continue
-            work = Path.home() / 'tmp/claude/mentee-git' / f"{card['task']}-{sub['id']}"
+            work = settings.tmp_dir() / 'mentee-git' / f"{card['task']}-{sub['id']}"
             git = lambda *args: subprocess.run(['git', '-C', str(work), *args], capture_output=True, text=True, timeout=600)
             if not work.exists():
                 work.mkdir(parents=True)
@@ -2578,6 +2691,64 @@ class Kerberos:
         return name.lower() == self.owner.lower() or principal in self.principals
 
 
+def agent_identity(agent):
+    """Describe only recorded executor/agent/type and model metadata."""
+    if agent.get('executor') == 'runtime-preflight-script':
+        return 'Проверка скриптом · среда пакетного исполнителя'
+    name = 'Codex CLI' if agent.get('executor') == 'codex-cli' else agent.get('agent') or agent.get('type')
+    return ' · '.join(value.strip()[:120] for value in (name, agent.get('model'))
+                      if isinstance(value, str) and value.strip())
+
+
+def cli_task_preview(directory, agent):
+    """Only the task text, never the assembled prompt with instructions/snapshots."""
+    if agent.get('executor') != 'codex-cli' or agent.get('waiting') or agent.get('done'):
+        return ''
+    job_id = agent.get('id')
+    if not isinstance(job_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}', job_id):
+        return ''
+    try:
+        base = (Path(directory) / 'evidence/cli-jobs').resolve()
+        path = (base / job_id / 'job.json').resolve()
+        if not path.is_relative_to(base) or not path.is_file():
+            return ''
+        with path.open() as stream:
+            raw = stream.read(1048577)
+        if len(raw) > 1048576:
+            return ''
+        job = json.loads(raw)
+        contract = job.get('contract') if isinstance(job, dict) else None
+        if isinstance(contract, dict) and (contract.get('runtime_preflight') or job_id.startswith(('event-repair-', 'event-diagnose-'))):
+            project_internal_task(agent, contract)
+            return ''
+        prompt = contract.get('prompt') if isinstance(contract, dict) else None
+        if not isinstance(prompt, str):
+            return ''
+        preview = ' '.join(prompt.split())
+        return preview[:319] + '…' if len(preview) > 320 else preview
+    except (OSError, ValueError, RuntimeError):
+        return ''
+
+
+def project_internal_task(row, contract):
+    """Presentation of current and legacy jobs; evidence is never execution authority."""
+    ident = row.get('id', '')
+    if not contract.get('runtime_preflight') and not ident.startswith(('event-repair-', 'event-diagnose-')):
+        return
+    packages = contract.get('packages') or []
+    if not packages:
+        try:
+            context = json.loads(contract.get('prompt', '').split('\n', 1)[1])
+            package = context.get('event', {}).get('package')
+            packages = [package] if isinstance(package, str) and package else []
+        except (ValueError, IndexError, AttributeError):
+            pass
+    action = ('проверка доступа в среде сборки' if contract.get('runtime_preflight') else
+              'исправление автоматизации' if ident.startswith('event-repair-') else 'проверка причины блокировки')
+    row.update(packages=packages, description=f'{", ".join(packages) or "Событие"}: {action}',
+               model=contract.get('model'), executor='runtime-preflight-script' if contract.get('runtime_preflight') else 'codex-cli')
+
+
 class Handler(BaseHTTPRequestHandler):
     board = None
     kerberos = None
@@ -2650,6 +2821,44 @@ class Handler(BaseHTTPRequestHandler):
         if self.redirect_to_fqdn():
             return
         route = urllib.parse.urlsplit(self.path)
+        if route.path in ('/api/agent-log', '/agent-logs'):
+            if not self.authenticate():
+                return
+            if route.path == '/api/agent-log':
+                from board_agent_logs import serve
+                return serve(self, urllib.parse.parse_qs(route.query))
+            return self.send(200, (STATIC_DIR / 'agent-logs.html').read_bytes(), 'text/html; charset=utf-8')
+        if route.path == '/agent-logs.js':
+            return self.send(200, (STATIC_DIR / 'agent-logs.js').read_bytes(), 'text/javascript; charset=utf-8')
+        if route.path == '/api/agent-journal':
+            query = urllib.parse.parse_qs(route.query)
+            try:
+                offset = int(query.get('offset', ['0'])[0])
+                limit = int(query.get('limit', ['50'])[0])
+                if offset < 0 or not 1 <= limit <= 100:
+                    raise ValueError()
+            except ValueError:
+                return self.send(400, {'error': 'Неверные параметры страницы'})
+            try:
+                from board_dispatcher_service import get_agent_history
+                history = get_agent_history(self.board.directory, offset=offset, limit=limit)
+            except Exception:
+                return self.send(503, {'error': 'Журнал агентов недоступен'})
+            return self.send(200, history)
+        if route.path == '/agent-journal.js':
+            return self.send(200, (Path(__file__).parent / 'board-static/agent-journal.js').read_bytes(),
+                             'text/javascript; charset=utf-8')
+        if route.path == '/api/dispatcher':
+            # Viewing follows the existing read-only board policy; never start a worker here.
+            try:
+                from board_dispatcher_service import get_dashboard
+                dashboard = get_dashboard(self.board.directory)
+            except Exception:
+                # Exceptions can contain paths or input: expose only a fixed public error.
+                return self.send(503, {'status': 'error', 'error': 'Состояние диспетчера недоступно'})
+            return self.send(200, dashboard)
+        if route.path == '/dispatcher-ui.js':
+            return self.send(200, (STATIC_DIR / 'dispatcher.js').read_bytes(), 'text/javascript; charset=utf-8')
         if route.path == '/api/package-rdeps':
             query = urllib.parse.parse_qs(route.query)
             return self.send(*self.board.package_rdeps(query.get('name', [''])[0],
@@ -2688,6 +2897,10 @@ class Handler(BaseHTTPRequestHandler):
                                    'allowed': self.kerberos.allowed(principal), 'help': self.auth_help()})
         if self.path == '/':
             self.send(200, PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/updates':
+            self.send(200, UPDATES_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/bugs':
+            self.send(200, BUGS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/review':
             self.send(200, REVIEW_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path == '/tasks':
@@ -2698,7 +2911,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, EVENTS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/events'):
             limit = int((re.search(r'limit=(\d+)', self.path) or [0, 300])[1])
-            self.send(200, self.board.events_log(limit))
+            status = urllib.parse.parse_qs(route.query).get('status', ['all'])[0]
+            self.send(200, self.board.events_log(limit, status if status in ('pending', 'processed', 'unprocessed', 'queued', 'reserved', 'running', 'linked', 'failed', 'blocked') else 'all'))
         elif self.path == '/api/girar-queue':
             try:
                 self.send(200, girar_queue.queue())
@@ -2776,6 +2990,8 @@ class Handler(BaseHTTPRequestHandler):
                             'user': upstream_prs.GITHUB_USER, 'unsent': self.board.unsent_full()})
         elif self.path == '/tests':
             self.send(200, TESTS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/agents':
+            self.send(200, AGENTS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/tests'):
             self.send(200, self.board.tests())
         elif self.path == '/archive':
@@ -2800,7 +3016,13 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
             self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status()})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
-            self.send(200, EVENTS.summary(self.board.directory))
+            summary = EVENTS.summary(self.board.directory)
+            try:
+                from board_dispatcher_service import get_service_status
+                summary['dispatcher'] = get_service_status(self.board.directory)
+            except Exception:
+                summary['dispatcher'] = {'status': 'unknown', 'heartbeat_fresh': False}
+            self.send(200, summary)
         elif self.path.startswith('/api/agents'):
             try:
                 agents = json.loads((self.board.directory / 'agents.json').read_text())
@@ -2812,11 +3034,18 @@ class Handler(BaseHTTPRequestHandler):
                 queued = []
             limit = int(settings.get('AGENT_CONCURRENCY') or 4)
             rows = ([a for a in agents if not a.get('done')]
-                    + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued', 'decision')} | {'waiting': True,
+                    + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued', 'decision', 'executor')} | {'waiting': True,
                        'limit': limit} for q in queued])
             # newest first: working agents, then the queue
             rows.sort(key=lambda row: (not row.get('waiting'), row.get('queued') or row.get('started') or ''), reverse=True)
             for row in rows:  # the checkout's release is already in Sisyphus (or older than there): late or needless
+                queued_contract = next((q.get('contract', {}) for q in queued if q.get('id') == row.get('id')), {})
+                if queued_contract:
+                    project_internal_task(row, queued_contract)
+                preview = cli_task_preview(self.board.directory, row)
+                row['agent_identity'] = agent_identity(row)
+                if preview:
+                    row['task_preview'] = preview
                 row['ahead'] = repo_ahead([(name, checkout_release(name)) for name in row.get('packages') or []], 'sisyphus')
             self.send(200, rows)
         elif self.path.startswith('/api/work'):
@@ -2889,7 +3118,8 @@ class Handler(BaseHTTPRequestHandler):
             # an external client gets a busy package attached to the work going on (409 only with "attach": false);
             # the page asks the user first
             return self.send(*self.board.add_order(name, text[:4000], self.user, source,
-                                                   attach=bool(body.get('attach', source == 'api'))))
+                                                   attach=bool(body.get('attach', source == 'api')),
+                                                   kind=body.get('kind', 'build-order')))
         if self.path == '/api/plan':  # «План на сборку»: add / remove / ordered (after «Собрать» made an order)
             action = str(body.get('action', 'add'))
             if action == 'add':
@@ -3130,6 +3360,10 @@ class Handler(BaseHTTPRequestHandler):
             action = {'/api/run': 'run', '/api/gcommit': 'commit', '/api/rm': 'rm', '/api/cancel': 'cancel'}[self.path]
             code, result = self.board.action(task, action, str(body.get('message', '')).strip(), self.user)
             self.send(code, result)
+        elif self.path == '/api/task-return':
+            code, result = self.board.task_return(task, str(body.get('package', '')).strip(),
+                                                  str(body.get('text', '')).strip(), self.user)
+            self.send(code, result)
         elif self.path == '/api/rework':
             text = str(body.get('text', '')).strip()
             if not text:
@@ -3143,25 +3377,38 @@ class Handler(BaseHTTPRequestHandler):
 PAGE = r'''<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/static/icon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/static/icon-32.png">
 <title>Задачи на проверку</title>
+<script>
+// Apply layout before the first paint; keep older navigation preferences usable.
+(()=>{let prefs={mode:'left',size:'labels'};
+ try{const saved=JSON.parse(localStorage.getItem('rbNavigation')||'{}');
+  if(['overlay','left','right'].includes(saved?.mode))prefs.mode=saved.mode;
+  else if(saved?.mode==='burger')prefs.mode='overlay';
+  if(saved?.size==='icons')prefs.size='icons'}catch(e){}
+ window.packboatNavigation=prefs;
+ document.documentElement.dataset.navMode=prefs.mode;document.documentElement.dataset.navSize=prefs.size;
+})();
+</script>
 <style>
 :root{--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--ok:#1f9d55;--warn:#c27c0e;--bad:#c4372f;--perm:#7a4fd0;
 --l1:#e7f6ec;--l1i:#1f7a44;--l2:#fff4e0;--l2i:#9a6108;--l3:#fde8e7;--l3i:#a83229;--l4:#e6effc;--l4i:#1f4f9a}
 @media (prefers-color-scheme:dark){:root{--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;--perm:#b393ff;
 --l1:#173826;--l1i:#7fd6a2;--l2:#3a2d12;--l2i:#f0c06a;--l3:#3d1d1b;--l3i:#f39a93;--l4:#16263d;--l4i:#8fb8f0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1920px;margin:0 auto;padding:24px 16px 48px}
-/* every page but the main one: the working area a little wider than the main page's centre column (its side columns 300px + 20px gap) */
-body:not([data-view=main]){--side:300px}
-@media (max-width:1400px){body:not([data-view=main]){--side:120px}}
-@media (max-width:900px){body:not([data-view=main]){--side:0px}}
-body:not([data-view=main]) main>:not(.topbar){margin-inline:var(--side)}
-body:not([data-view=main]) main>table{width:calc(100% - 2*var(--side))}
+:root{--nav-width:248px;--nav-left-offset:0px;--nav-right-offset:0px;--topbar-height:56px}
+:root[data-nav-size=icons]{--nav-width:64px}
+:root[data-nav-mode=left]{--nav-left-offset:var(--nav-width)}
+:root[data-nav-mode=right]{--nav-right-offset:var(--nav-width)}
+body{padding:var(--topbar-height) var(--nav-right-offset) 0 var(--nav-left-offset)}
+main{max-width:1440px;margin:0 auto;padding:24px 16px 48px}
+@media (max-width:768px){:root[data-nav-mode]{--nav-left-offset:0px;--nav-right-offset:0px}}
 /* the two task tables of /tasks: same width and columns */table.tt{width:100%;table-layout:fixed}table.tt col.ct{width:165px}table.tt col.cs{width:240px}table.tt col.ca{width:200px}table.tt td{overflow-wrap:anywhere}table.tt td:first-child{white-space:nowrap;overflow-wrap:normal}.apr{color:var(--ok)}
 :is([data-view=review],[data-view=tasks]) :is(.quotabox[data-compact],#stands){display:none}.pkt td.dk{white-space:nowrap;font-size:12px}.pkt td.sis{font-size:12px;white-space:nowrap}.qbar{display:inline-block;position:relative;width:120px;height:8px;background:var(--line,#ddd);border-radius:4px;vertical-align:middle;margin-left:6px}.qbar span{position:absolute;left:0;top:0;bottom:0;background:#c33;border-radius:4px}.qbar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:#333}table.quota tr.alarm td{color:#b00}.quotacard{margin:0 0 12px;line-height:1.7}.quotacard .alarm{color:#b00}.quotacard .warn{color:#a60}.quotacard a{font-size:13px;margin-left:6px}table.quota tr.warn td{color:#a60}
-.layout{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:20px;align-items:start}[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec{display:none}[data-view=review] #taskssec,:is([data-view=review],[data-view=tasks]) :is(#queue,#mybugs,#work,#decsec,#reviewlink,#taskslink){display:none}:is([data-view=review],[data-view=tasks]) .layout{display:block}:is([data-view=review],[data-view=tasks]) #center{position:static;max-height:none;overflow:visible}#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
-@media (max-width:1400px){.layout{grid-template-columns:300px minmax(0,1fr)}#mybugs{grid-column:1/-1;position:static;max-height:none}}
-@media (max-width:900px){.layout{grid-template-columns:1fr}#center{position:static;max-height:none;overflow:visible}}
-#queue,#mybugs{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}#center{position:sticky;top:64px;max-height:calc(100vh - 117px);overflow:auto;overscroll-behavior:contain;padding-right:4px}#queue,#mybugs{overscroll-behavior:contain}
+.layout{display:block;min-width:0}
+#queue,#mybugs,[data-view=main] #reviewsec,[data-view=main] #taskssec,[data-view=tasks] #reviewsec,[data-view=review] #taskssec{display:none}
+:is([data-view=review],[data-view=tasks]) :is(#work,#decsec,#reviewlink,#taskslink),:is([data-view=updates],[data-view=bugs]) #center{display:none}
+[data-view=updates] #queue,[data-view=bugs] #mybugs{display:block}
+#reviewlink,#taskslink{margin:8px 0 10px;font-size:15px}#reviewlink a.big{font-weight:600}
+#queue,#mybugs{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
 #queue h3{font-size:13px;margin:12px 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;cursor:pointer}
 #queue h3:first-child{margin-top:0}
 .qi{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.qi:last-child{border-bottom:0}
@@ -3237,9 +3484,37 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .rework.ahead{border-left-color:var(--bad)}
 .card.testrb{border:1px dashed var(--accent);background:var(--bg)}.badge.trb{background:var(--accent);color:#fff;margin-right:6px}.badge.trb a{color:#fff}
 .brb.sis{background:var(--line);color:var(--ink)}.top>.brb:first-child{margin-left:0}
-.topbar .brand{display:inline-flex;align-items:center;gap:8px;position:relative}.topbar .brand img{border-radius:6px;display:block}/* the full logo over the left column (300px wide): the centre stays visible */
+.topbar .brand{display:inline-flex;align-items:center;gap:8px;position:relative}.topbar .brand img{border-radius:6px;display:block}/* expanded logo preview */
 .topbar .logopop{display:none;position:absolute;top:calc(100% + 8px);left:-8px;z-index:60;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.25)}.topbar .logopop img{width:min(270px,70vw);height:auto;border-radius:8px}.topbar .brand .ic:hover+.logopop{display:block}
-.topbar{position:sticky;top:0;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:-24px -16px 16px;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .dot.warn{background:#e80}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tab{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}.tab:focus-visible,.topbar .brand:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media (max-width:760px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.tabs{order:3;width:100%}.tab{padding:0 9px}}
+.topbar{position:fixed;inset:0 0 auto;z-index:20;display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:0;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}.topbar .watch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);text-decoration:none;white-space:nowrap;padding:2px 8px;border-radius:8px}.topbar .watch.warn{color:var(--ink);background:color-mix(in srgb,orange 18%,transparent)}.topbar .watch.alarm{color:var(--ink);background:color-mix(in srgb,red 16%,transparent)}.topbar .watch .dot{width:8px;height:8px;border-radius:50%;display:inline-block}.topbar .watch .dot.ok{background:#2a2}.topbar .watch .dot.bad{background:#c33}.topbar .watch .dot.warn{background:#e80}.topbar .watch .wst{font-style:italic;display:inline-block;max-width:34ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.topbar .brand{font-weight:700;font-size:15px;color:var(--ink);text-decoration:none;white-space:nowrap}.tab{display:flex;gap:12px;align-items:center;min-height:40px;padding:8px 12px;border-radius:8px;color:var(--mute);text-decoration:none;font-weight:500;white-space:nowrap}.tab:hover{color:var(--ink);background:var(--btn)}.tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}
+.tab:focus-visible,.topbar .brand:focus-visible,.nav-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nav-icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.nav-button{display:inline-flex;align-items:center;justify-content:center;gap:12px;min-width:40px;min-height:40px;padding:8px;flex:none}
+#nav-menu{position:fixed;inset:var(--topbar-height) auto 0 0;margin:0;width:var(--nav-width);max-width:calc(100vw - 32px);height:calc(100vh - var(--topbar-height));height:calc(100dvh - var(--topbar-height));max-height:none;padding:8px;border:0;border-right:1px solid var(--line);border-radius:0;background:var(--card);color:var(--ink);box-shadow:none;z-index:10}
+:root[data-nav-mode=right] #nav-menu:not(:modal){inset-inline: auto 0;border-right:0;border-left:1px solid var(--line)}
+#nav-menu[open]{display:flex;flex-direction:column;gap:12px}
+#nav-menu::backdrop{background:rgba(0,0,0,.4)}
+#nav-menu:modal{box-shadow:8px 0 32px rgba(0,0,0,.2)}
+#nav-menu .nav-heading{display:flex;align-items:center;justify-content:flex-end;min-height:40px}
+#nav-collapse{border:0;background:transparent;color:var(--mute);box-shadow:none}
+#nav-collapse:hover,#nav-collapse:focus-visible{background:var(--btn);color:var(--ink)}
+#nav-menu .tabs{display:flex;flex:1;flex-direction:column;gap:4px;overflow-y:auto;min-height:0;overscroll-behavior:contain;padding:2px}
+#nav-menu .tab{flex-shrink:0}
+#nav-menu .tab .nav-label{min-width:0;white-space:normal}
+@media (min-width:769px){:root[data-nav-size=icons] #nav-menu .nav-label{display:none}:root[data-nav-size=icons] #nav-menu .tab{justify-content:center;padding-inline:4px}}
+:root[data-nav-size=icons] #nav-menu:not(:modal) #nav-collapse .nav-icon{transform:rotate(180deg)}
+#nav-menu .nav-pins{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;border-top:1px solid var(--line);padding-top:8px}
+#nav-menu .nav-pins [aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);border-color:var(--accent)}
+:root[data-nav-mode=overlay] #nav-menu:not(:modal){display:none}
+:root:not([data-nav-mode=overlay]) #nav-toggle{display:none}
+@media (max-width:768px){#nav-menu:not(:modal){display:none}#nav-menu:modal{width:248px}:root[data-nav-mode] #nav-toggle{display:inline-flex}}
+#nav-settings{width:min(460px,calc(100vw - 32px));color:var(--ink)}
+#nav-settings label{display:block;margin:16px 0}
+#nav-settings select{display:block;width:100%;margin-top:6px;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px}
+#nav-settings .nav-settings-actions{display:flex;justify-content:flex-end}
+.topbar [hidden]{display:none}
+@media (max-width:768px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.topbar .watch{max-width:100%;white-space:normal}.topbar .watch .wst{max-width:22ch}}
+
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
@@ -3274,7 +3549,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
-<div class="layout"><aside id="queue"><b id="qtitle">Очередь обновлений</b><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
+<div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
 <div class="quotabox" data-compact="1"></div><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
@@ -3286,7 +3561,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 <table id="committedt" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
 <h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
 <table id="othert" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="other"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
-</div><aside id="mybugs"><b id="btitle">Мои баги</b><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
+</div><aside id="mybugs"><h1 id="btitle">Мои баги</h1><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" aria-label="Поиск в моих багах" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin-top:0;margin-bottom:10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
@@ -3403,7 +3678,7 @@ let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 let BUILD0=null;
 function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
- const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog[open]');
+ const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog:modal');
  if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
@@ -3425,8 +3700,8 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=(s.committed||[]).filter(tok),oth=s.other.filter(tok);if(TBR||tq){$('#ncommitted').textContent=' · '+cm.length+' из '+(s.committed||[]).length;$('#nother').textContent=' · '+oth.length+' из '+s.other.length}
  if(TPLAIN){$('#committed').innerHTML='';$('#other').innerHTML='';TPLAIN=false}
  $('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));
- patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${label}</button>`}).join('')}</td></tr>`).join(''));}
+ patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
+ patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
 // gita ls row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
 function subtasksHtml(x){x=String(x||'');const test=x.includes('[test-only]');
@@ -3572,13 +3847,25 @@ function rdepsHtml(t){const r=t.rdeps||{};const names=Object.keys(r);if(!names.l
  const part=(title,list)=>{const body=list.length?list.map(pkgA).join(', '):'нет';const head=`${title} · ${list.length}`;
   return list.length>12?`<details><summary>${head}</summary><div>${body}</div></details>`:`<div><span class="rdh">${head}:</span> ${body}</div>`};
  return names.map(n=>{const d=r[n];return `<div class="rdeps"><b>${names.length>1?"Зависят от "+esc(n):"Зависят от него"}:</b>${part('бинарные (Requires)',d.runtime||[])}${part('сборочные (BuildRequires)',d.build||[])}</div>`}).join('')}
-async function act(kind,task,branch,btn){const name={run:'gita run',gcommit:'gita commit',rm:'gita rm',cancel:'gita cancel'}[kind];let message='';
+function taskRestartButton(task,live,s){if((live||{}).state!=='FAILED')return '';
+ const ok=((s.allowed||{}).run||[]).includes('FAILED');
+ return `<button class="sm" ${ok?'':'disabled'} title="Повторить сборку задачи в girar (gita run)" onclick="act('run',${Number(task)},'${esc(live.branch||'')}',this)">Перезапустить</button>`}
+function taskReturnButton(task,s){const o=(s.task_returns||{})[task];if(!o)return '';
+ return `<button class="sm" ${o.reason?'disabled':''} title="${esc(o.reason||'Передать агенту для продолжения работы')}" onclick="returnTask(${Number(task)},this)">Вернуть в работу</button>`}
+async function returnTask(task,btn){const o=(LASTS.task_returns||{})[task];if(!o||o.reason)return;
+ let packageName=o.packages[0];if(o.packages.length>1){packageName=await askPrompt('Какой пакет вернуть в работу? '+o.packages.join(', '),packageName);if(packageName===null)return;
+  if(!o.packages.includes(packageName.trim())){toast('Выберите пакет из этой задачи');return}packageName=packageName.trim()}
+ if(!await askConfirm('Вернуть задачу #'+task+' ('+packageName+') в работу агента?'))return;
+ btn.disabled=true;try{const r=await fetch('/api/task-return',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,package:packageName})});const j=await r.json();
+ toast(r.ok?j.message:'Ошибка: '+j.error,10000);await load()}catch(e){toast('Ошибка возврата: '+e.message,10000)}finally{btn.disabled=false}}
+const TASK_ACTIONS=new Set();
+async function act(kind,task,branch,btn){if(TASK_ACTIONS.has(task))return;TASK_ACTIONS.add(task);btn.disabled=true;try{const name={run:'gita run',gcommit:'gita commit',rm:'gita rm',cancel:'gita cancel'}[kind];let message='';
  if(kind==='cancel'){if(!await askConfirm('gita cancel '+task+'? Сборка задачи будет остановлена.'))return}
  else if(kind!=='rm'){message=await askPrompt(name+' '+task+(branch&&branch!=='sisyphus'?'\nПричина (-m, нужна для '+branch+'):':'\nПричина (-m, необязательно; Отмена — не выполнять):'),'');if(message===null)return;
   if(branch&&branch!=='sisyphus'&&!message.trim()){toast('Для '+branch+' нужна причина');return}}
  else if(!await askConfirm('gita rm '+task+'? Задача будет удалена.'))return;
  btn.disabled=true;const r=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message})});const j=await r.json();
- toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);btn.disabled=false;load()}
+ toast((r.ok?name+' '+task+'\n':'Ошибка: ')+(j.error||j.output||'').slice(-500),10000);await load()}catch(e){toast('Ошибка: '+e.message,10000)}finally{TASK_ACTIONS.delete(task);btn.disabled=false}}
 // diff rendering in the browser: diff2html (jsdelivr, pinned), loaded on first use
 const D2H='https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/';let d2hReady=null;
 function loadD2H(){return d2hReady=d2hReady||new Promise((ok,bad)=>{const l=document.createElement('link');l.rel='stylesheet';l.href=D2H+'css/diff2html.min.css';document.head.appendChild(l);
@@ -3603,7 +3890,7 @@ async function groupCommit(btn){const list=[...SEL].sort();
  btn.textContent='Commit одной задачей';
  toast(r.ok?('Запущено: новая задача из '+list.map(x=>'#'+x).join(', ')+' — ход виден в «В работе», итог — в журнале событий'):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load();loadWork()}
-function questionHtml(d,inCard){return `<div class="rework decision"><b>Требуется решение: ${esc(d.title)}</b> · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
+function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="rework decision"><b>Требуется решение: ${esc(d.title)}</b>${d.source_event?` · <a href="/events#blocked">событие</a>`:''}${d.source_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.source_job)}">исходная попытка</a>`:''}${d.diagnostic_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.diagnostic_job)}">проверка</a>`:''} · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${esc(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
   <textarea id="${inCard?'dtc':'dt'}-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
 function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).state||'';
@@ -3675,6 +3962,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
+  ${taskRestartButton(t.task,t.live,LASTS||{})}
   ${(()=>{const al=(LASTS||{}).allowed||{},[k,label,cls]=stopBtn(al,st,'Удалить');const ok=(al[k]||[]).includes(st);
    return `<button class="${cls.trim()}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(st)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc((t.live||{}).branch||'')}',this)">${k==='cancel'?'Отменить':label}</button>`})()}
   ${tr?'':`<span class="commit-control"${blocked?` tabindex="0" title="${esc(why)}" aria-label="Commit недоступен: ${esc(why)}"`:''}><button class="primary" ${blocked?'disabled style="pointer-events:none"':''} onclick="commit(${t.task},this)">Commit</button></span>`}${blocked?`<div class="mute commit-blockers">До Commit: ${blockers.map(esc).join('; ')}</div>`:''}</div></div></div>`}
@@ -3859,7 +4147,7 @@ const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
 const QORD=new Set(['ready','held','blocked','needs-disambiguation','current-version-unavailable','needs-approval']);
 // a build order; a busy package is offered as an addition to the work already going on (attach)
-async function submitOrder(n,text,source){const post=attach=>fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source,attach})});
+async function submitOrder(n,text,source,kind="build-order"){const post=attach=>fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source,attach,kind})});
  let r=await post(false),j=await r.json();
  if(r.status===409&&j.busy){const a=await ask('',false,'',false,{html:`<b>${esc(n)} уже в работе:</b><ul>${j.busy.map(b=>'<li>'+esc(b)+'</li>').join('')}</ul>Добавить заказ к этой работе? Агент учтёт комментарий в текущей сборке (задача на проверке — переделка в тот же релиз).`,buttons:[['cancel','Отмена',''],['attach','Добавить к текущей работе','primary']]});
   if(!a)return false;r=await post(true);j=await r.json()}
@@ -3885,10 +4173,11 @@ let AGENTS=[];async function loadWork(){try{const r=await fetch('/api/work');WOR
 function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.package));
  const note=n=>PENDING.find(t=>pkgOf(t)===n);
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
- const n=live.length+waiting.length+AGENTS.length;
+ const active=AGENTS.filter(a=>!a.waiting),queued=AGENTS.filter(a=>a.waiting);
+ const n=live.length+waiting.length+active.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=AGENTS.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b><div class="mute sub">${esc(a.description||'')}</div>${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ждёт свободного места: одновременно не больше ${a.limit} агентов (AGENT_CONCURRENCY)">в очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
- if(!n){$('#work').innerHTML='';return}
+ const agentRows=agents=>agents.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b>${(a.packages||[]).length&&a.description&&(a.packages||[]).join(', ')!==a.description?`<div class="mute sub">${esc(a.description)}</div>`:''}${a.agent_identity?`<div class="mute sub agent-identity">${esc(a.agent_identity)}</div>`:''}${a.task_preview&&a.task_preview!==a.description&&a.task_preview!==(a.packages||[]).join(', ')?`<div class="sub agent-task-preview">${esc(a.task_preview)}</div>`:''}${['codex-cli','runtime-preflight-script'].includes(a.executor)?`<div class="sub"><a href="/agent-logs?job=${encodeURIComponent(a.id)}">Полные логи</a></div>`:''}${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ожидает исполнителя; предел одновременной работы — ${a.limit} агентов (AGENT_CONCURRENCY)">В очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
+ if(!n&&!queued.length){$('#work').innerHTML='';return}
  const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
@@ -3896,7 +4185,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
   ${aheadHtml(t)}${pkgTableHtml(t,'w:'+pkgOf(t))}
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
- patch($('#work'),`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`+(live.length||AGENTS.length?`<div class="card work"><table>${agentRows}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
+ patch($('#work'),(queued.length?`<header><h1>В очереди · ${queued.length}</h1><span class="mute">Ожидают исполнителя</span></header><div class="card work"><table>${agentRows(queued)}</table></div>`:'')+(n?`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
 $('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
@@ -4318,18 +4607,19 @@ load();setInterval(load,600000);setInterval(updatePrCache,1000);
 ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Заказы</title>') + r"""
 .ord td{vertical-align:top;font-size:14px}.oq{margin:8px 0 0;padding:8px 10px;border:1px solid var(--warn,#c80);border-radius:8px;background:var(--card)}.oq .txt{margin:4px 0;font-size:13px}.oq textarea{width:100%;min-height:48px;margin:6px 0 4px}.oqo{display:flex;flex-wrap:wrap;gap:6px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
-.orderform input,.orderform textarea{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.orderform input,.orderform textarea,.orderform select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .orderform textarea{min-height:70px}.plan{margin:0 0 22px}.plan h2,main>h2{font-size:18px;margin:10px 0 6px}.orderform .actions{display:flex;gap:10px;align-items:center}
 .st-requested,.st-attached{color:var(--warn)}.st-planned{color:var(--mute)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
 </style></head><body><main>
 @@NAV /orders Перечитать список заказов@@
-<header><h1>Заказы на сборку<span id="n"></span></h1></header>
+<header><h1>Заказы<span id="n"></span></h1></header>
 <form class="orderform" id="of" onsubmit="sendOrder(event)"><label for="opkg"><b>Пакет</b> <span class="mute">— имя пакета ALT или нового пакета</span></label>
+<label for="okind">Действие</label><select id="okind" onchange="document.querySelector('#oplan').disabled=this.value==='check-order'"><option value="build-order">Сборка / обновление</option><option value="check-order">Проверка / исследование</option></select>
 <input id="opkg" required pattern="[A-Za-z0-9_.+\-]+" placeholder="например, python3-module-sly или authentik" autocomplete="off">
 <label for="otext"><b>Комментарий</b> <span class="mute">— что сделать: версия, ссылка на апстрим, баг, особенности</span></label>
 <textarea id="otext" placeholder="Например: «собрать новый пакет из https://github.com/…», «обновить до 2.0, нужен для …» (Ctrl+Enter — отправить)"></textarea>
-<div class="actions"><span class="mute">Заказ уходит агенту основной сессии: обновление существующего пакета или сборка нового обычным путём (hasher, docker-тест, ревью, отправка в girar). Тот же заказ можно отправить из скрипта: POST /api/orders {"package","text"}; состояние и где взять пакеты до коммита — GET /api/orders/ID (docs/orders-api.md).</span><span class="spacer"></span><button id="oplan" type="button" onclick="planAdd()" title="Записать в «План на сборку»: только заметка, агент не начинает, пока не нажата «Собрать»">В план</button><button class="primary" id="osend">Заказать</button></div></form>
+<div class="actions"><span class="mute">Сборка — подготовить пакет и отправить на проверку. Проверка — исследовать вопрос и дать ответ, без изменения и сборки пакета.</span><span class="spacer"></span><button id="oplan" type="button" onclick="planAdd()" title="Записать в «План на сборку»: только заметка, агент не начинает, пока не нажата «Собрать»">В план</button><button class="primary" id="osend">Заказать</button></div></form>
 <section class="plan"><h2>План на сборку<span id="pn"></span></h2><div class="mute">Заметки: что собрать потом. Работа не начинается, пока не нажата «Собрать» (тогда пункт становится заказом).</div><table class="ord"><tbody id="prows"></tbody></table></section>
 <h2>Заказы</h2>
 <table class="ord"><thead><tr><th>#</th><th>Пакет</th><th>Комментарий</th><th>Состояние</th><th>Кто, когда</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
@@ -4341,8 +4631,8 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 const OST={requested:'принят',attached:'добавлен к текущей работе',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён',planned:'перенесён в план'};const OPLAN=new Set(['requested','attached','working','needs-user']);let DATA={orders:[]};
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
-  <td class="txt">${esc(x.text||'')||'<span class="mute">—</span>'}${commentsHtml(x)}<div><button class="sm" data-id="${x.id}" onclick="orderComment(+this.dataset.id,this)" title="Добавить комментарий к заказу: пишется в историю пакета; заказ в работе — текст уходит агенту (задача на проверке — переделка в тот же релиз)">Прокомментировать</button></div></td>
-  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
+  <td class="txt"><div class="m">${x.kind==='check-order'?'Проверка':'Сборка'}</div>${esc(x.text||'')||'<span class="mute">—</span>'}${commentsHtml(x)}<div><button class="sm" data-id="${x.id}" onclick="orderComment(+this.dataset.id,this)" title="Добавить комментарий к заказу: пишется в историю пакета; заказ в работе — текст уходит агенту (задача на проверке — переделка в тот же релиз)">Прокомментировать</button></div></td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${x.kind!=='check-order'&&OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
 // an open board question of the order: answer it right here (the same /api/decision as «Требуется решение»)
@@ -4357,7 +4647,7 @@ async function ordDecide(answer,el){const box=el.closest('.oq'),id=box.dataset.i
  catch(x){toast('Ошибка сети: '+x);box.querySelectorAll('button,textarea').forEach(x=>x.disabled=false)}}
 async function sendOrder(e){e.preventDefault();const package_=$('#opkg').value.trim(),text=$('#otext').value.trim();if(!package_)return;
  const b=$('#osend');b.disabled=true;b.innerHTML='<span class="spin"></span>отправляю…';
- try{if(await submitOrder(package_,text,'form')){$('#opkg').value='';$('#otext').value='';load()}}
+ try{if(await submitOrder(package_,text,'form',$('#okind').value)){$('#opkg').value='';$('#otext').value='';load()}}
  catch(x){toast('Ошибка сети: '+x)}finally{b.disabled=false;b.textContent='Заказать'}}
 $('#otext').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#of').requestSubmit()}});
 let PLAN=[];
@@ -4543,29 +4833,63 @@ $('#refresh').onclick=load;load();setInterval(load,60000);
 </script></body></html>"""
 
 
-EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>События</title>') + r"""
+AGENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Журнал агентов</title>') + r"""
+.agent-journal-scroll{overflow:auto}.agent-journal td{vertical-align:top;min-width:100px}.agent-journal .task{min-width:260px;max-width:480px;overflow-wrap:anywhere}.agent-journal details{margin-top:6px}.agent-journal ol{padding-left:20px}.agent-journal .paging{display:flex;gap:12px;align-items:center;margin:14px 0}
+</style></head><body><main class="agent-journal">
+@@NAV /agents Перечитать журнал агентов@@
+<header><h1>Журнал агентов</h1></header>
+<p class="mute">История запусков: краткое задание и известные сведения об агенте. Кэшированные входные токены входят во входные. Неизвестный расход не считается нулевым.</p>
+<div id="journal-status" role="status">Загрузка…</div>
+<div class="paging"><button id="journal-prev" disabled>Назад</button><span id="journal-page"></span><button id="journal-next" disabled>Далее</button></div>
+<div class="agent-journal-scroll"><table class="tt"><thead><tr><th>Агент / модель</th><th>Задание / события</th><th>Пакеты</th><th>Статус</th><th>Начало / конец / время</th><th>Токены: вход / кэш / выход</th></tr></thead><tbody id="journal-rows"></tbody></table></div>
+</main><script src="/agent-journal.js" defer></script></body></html>"""
+
+
+EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Журнал событий доски</title>') + r"""
 .ev{width:100%;border-collapse:collapse}.ev td{vertical-align:top;font-size:13px;padding:4px 6px;border-top:1px solid var(--line)}
 .ev td.t{white-space:nowrap;color:var(--mute)}.ev td.k{white-space:nowrap;font-weight:600}.ev td.s{word-break:break-word}
 .ev tr.new td{background:color-mix(in srgb,var(--warn) 10%,transparent)}.ev .out{color:var(--mute);font-size:12px;white-space:pre-wrap;max-height:6em;overflow:auto}
 </style></head><body><main>
-@@NAV /events Перечитать журнал@@
-<header><h1>События доски<span id="n"></span></h1><span class="spacer"></span><input id="f" type="search" placeholder="отбор: пакет, задача, вид, пользователь, текст…" autocomplete="off" style="min-width:280px"></header>
-<p class="mute" style="margin-top:0">Журнал review-events.jsonl: нажатия кнопок и решения на доске, новые от сессии. Жёлтым — ещё не разобранные основной сессией (после отметки «seen»). Новые сверху.</p>
+@@NAV /events Перечитать журнал событий доски@@
+<header><h1>Журнал событий доски<span id="n"></span></h1><span class="spacer"></span><input id="f" type="search" placeholder="отбор: пакет, задача, вид, пользователь, текст…" autocomplete="off" style="min-width:280px"></header>
+<p class="mute" style="margin-top:0">Нажатия кнопок, решения и запросы доски. Жёлтым — незавершённые события. Связанное напоминание не означает завершения исходной задачи. Просмотр не отмечает события разобранными. Новые сверху; до 500 записей выбранного статуса.</p>
+<label>Статус: <select id="event-status"><option value="all">Все</option><option value="pending">Все незавершённые</option><option value="unprocessed">Не разобраны</option><option value="queued">В очереди</option><option value="reserved">Слот зарезервирован</option><option value="running">Выполняются</option><option value="failed">Ошибки</option><option value="blocked">Заблокированы</option><option value="linked">Связанные напоминания</option><option value="processed">Обработанные / не требуют разбора</option></select></label><p id="event-summary" role="status"></p>
 <table class="ev"><thead><tr><th>№</th><th>Когда (UTC)</th><th>Вид</th><th>Задача</th><th>Кто</th><th>Что</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> журнал…</td></tr></tbody></table>
 <script>
 const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
+const eventLabels={unprocessed:'Не разобраны',queued:'В очереди',reserved:'Слот зарезервирован',running:'Выполняются',failed:'Ошибки',blocked:'Заблокированы',linked:'Связанные напоминания',processed:'Обработаны'};
 let E=[],SEEN=0;
+const statusFilter=()=>['pending','processed','unprocessed','queued','reserved','running','failed','blocked','linked'].includes(location.hash.slice(1))?location.hash.slice(1):'all';
+function preview(p){if(!p)return '';const u=p.usage||{};
+ return `<div class="out"><strong>PREVIEW · только предложение · ${esc(p.status)}</strong>`+
+ `<br>${p.invalidation_reason?'<strong>Предложение отклонено: '+esc(p.invalidation_reason)+'</strong>':''}`+
+ `<br>${esc(p.action||'ожидание маршрутизатора')} · ${esc(p.specialist||'')} · ${esc(p.reason||'')}`+
+ `<br><a href="/agents">Задание ${esc(p.job_id)}</a> · вход / кэш / выход: ${esc(u.input_tokens??'?')} / ${esc(u.cached_input_tokens??'?')} / ${esc(u.output_tokens??'?')}`+
+ `<br>Снимок ${esc(p.captured)} · ${p.stale?'УСТАРЕЛ: событие изменилось':'текущее состояние и ACL не проверены'}</div>`}
+function executionLinks(links){return (links||[]).flatMap(link=>Object.entries(link).map(([key,value])=>{
+ const url=key==='line'?'/events#line-'+encodeURIComponent(value):key==='task'?'/review#card-'+encodeURIComponent(value):key==='job'?'/agents':key==='order'?'/updates':null;
+ return url?'<a href="'+url+'">'+esc(key)+' '+esc(value)+'</a>':esc(key)+' '+esc(value);
+})).join(' · ')}
+function blockerLinks(e){const t=e.triage||{};const id=t.decision_id||e.decision_id;const internal=t.status==='internal-repair-pending';
+ const repair=t.repair||{};const repairStatus={queued:'в очереди',running:'в работе',waiting:'ожидает проверки',done:'завершено',failed:'ошибка',blocked:'ожидает устранения причины',scheduled:'запланировано'};
+ const detail=Object.entries({'Исполнитель':repair.owner,'Состояние':repairStatus[repair.status]||repair.status,'Причина':repair.reason,'Следующая проверка':typeof repair.next_check==='number'?new Date(repair.next_check*1000).toLocaleString():repair.next_check}).filter(([,v])=>v!==undefined&&v!==null&&v!=='').map(([k,v])=>esc(k)+': '+esc(v)).join(' · ');
+ const repairInfo=(detail?' · Исправление: '+detail:'')+(repair.job_id?' · <a href="/agent-logs?job='+encodeURIComponent(repair.job_id)+'">лог '+esc(repair.job_id)+'</a>':'');
+ const label=internal?'Ожидает внутреннего исправления':t.status;const action=internal?(t.repair_note||t.diagnosis?.intervention||''):'';
+ return repairInfo+(label?' · Диагностика: '+esc(label):'')+(action?' · '+esc(action):'')+(t.job_id?' · <a href="/agent-logs?job='+encodeURIComponent(t.job_id)+'">лог проверки</a>':'')+(id&&t.status==='question'?' · <a href="/#decision-'+encodeURIComponent(id)+'">Требуется решение</a>':'')}
 function render(){const f=$('#f').value.trim().toLowerCase();const rows=E.filter(e=>!f||JSON.stringify(e).toLowerCase().includes(f));
  $('#n').textContent=' · '+rows.length+(f?' из '+E.length:'');
- $('#rows').innerHTML=rows.map(e=>`<tr class="${e.pending?'new':''}"><td class="t">${e.line}</td><td class="t">${esc((e.at||'').replace('T',' ').slice(0,16))}</td><td class="k">${esc(e.kind)}</td>`+
+ $('#rows').innerHTML=rows.map(e=>`<tr id="line-${e.line}" class="${e.pending?'new':''}"><td class="t">${e.line}</td><td class="t">${esc((e.at||'').replace('T',' ').slice(0,16))}</td><td class="k">${esc(e.kind)}</td>`+
   `<td>${e.task?`<a href="/review#card-${esc(e.task)}">#${esc(e.task)}</a>`:''}</td><td class="t">${esc(e.user||'')}</td>`+
-  `<td class="s">${esc(e.summary)}${e.output?`<div class="out">${esc(e.output)}</div>`:''}</td></tr>`).join('')||'<tr><td colspan="6" class="mute">нет событий</td></tr>'}
-async function load(){const r=await fetch('/api/events?limit=500');const j=await r.json();E=j.events;SEEN=j.seen||0;render()}
+  `<td class="s"><strong>${esc(eventLabels[e.status]||e.status||'')}</strong><br>${esc(e.summary)}${e.output?`<div class="out">${esc(e.output)}</div>`:''}${preview(e.preview)}${e.execution?'<div class="out"><strong>EXECUTION · '+esc(e.execution.status)+'</strong> · '+esc(e.execution.reason||'')+' '+executionLinks(e.execution.links)+blockerLinks(e.execution)+'<br><a href="/agents">'+esc(e.execution.job_id)+'</a> · usage '+esc(JSON.stringify(e.execution.usage||{}))+'</div>':''}</td></tr>`).join('')||'<tr><td colspan="6" class="mute">нет событий</td></tr>'}
+async function load(){const r=await fetch('/api/events?limit=500&status='+statusFilter());const j=await r.json();E=j.events||[];SEEN=j.seen||0;$('#event-status').value=statusFilter();$('#event-summary').textContent=Object.entries(j.counts||{}).map(([k,v])=>(eventLabels[k]||k)+': '+v).join(' · ')+' · Показаны последние '+E.length+' из '+(j.matched_total??E.length)+' выбранного статуса'+' · Выполнение: '+(j.execution_enabled?'включено':'выключено')+(j.execution_error?' · '+j.execution_error:'')+(j.preview_error?' · PREVIEW: '+j.preview_error:'');render()}
+$('#event-status').onchange=e=>{location.hash=e.target.value};addEventListener('hashchange',load);
 $('#f').oninput=render;$('#refresh').onclick=load;load();setInterval(load,30000);
 </script></main></body></html>"""
 
 
-NAV_TABS = [('/', 'Главная', 'Очередь обновлений, агенты в работе, решения, мои баги, сводки задач'),
+NAV_TABS = [('/', 'Главная', 'Агенты в работе, решения, сводки задач'),
+            ('/updates', 'Очередь обновлений', 'Пакеты для обновления: статусы, причины и действия'),
+            ('/bugs', 'Мои баги', 'Открытые баги пакетов: фильтры, группировка и решения'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
             ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
             ('/archive', 'Архив', 'Решённые задачи (DONE, удалённые) и неотправленные исправления для апстрима'),
@@ -4576,8 +4900,33 @@ NAV_TABS = [('/', 'Главная', 'Очередь обновлений, аге
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
             ('/tests', 'Журнал тестов', 'Что нашли тесты пакетов: воспроизведённые баги, ошибки; покрытие специфическими тестами'),
+            ('/agents', 'Журнал агентов', 'История запусков агентов, задания и расход токенов'),
             ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы'),
-            ('/events', 'События', 'Журнал событий доски: нажатия кнопок, решения, заказы; что ещё не разобрано сессией')]
+            ('/events', 'Журнал событий доски', 'Нажатия кнопок, решения, заказы; что ещё не разобрано сессией')]
+
+
+NAV_ICONS = {
+    '/': '<path d="m3 10 9-7 9 7v11h-6v-7H9v7H3z"/>',
+    '/updates': '<path d="M20 7a9 9 0 1 0 1 8M20 3v5h-5"/>',
+    '/bugs': '<rect x="7" y="7" width="10" height="14" rx="5"/><path d="m8 3 2 4m6-4-2 4M3 9l4 2m14-2-4 2M3 16h4m14 0h-4M12 7v14"/>',
+    '/review': '<path d="M9 4H5v17h14V4h-4M9 2h6v5H9zm-1 12 3 3 5-6"/>',
+    '/tasks': '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.01M7 17h.01"/>',
+    '/archive': '<path d="M4 8v13h16V8M3 3h18v5H3zm6 9h6"/>',
+    '/queue': '<path d="M8 5h13M8 12h13M8 19h13M3 5h.01M3 12h.01M3 19h.01"/>',
+    '/branches': '<circle cx="6" cy="5" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><path d="M6 8v8m12-8c0 5-12 3-12 8"/>',
+    '/branch-tasks': '<path d="M6 3v18m0-8h8V7h7M14 13v6h7"/>',
+    '/mentees': '<circle cx="9" cy="7" r="4"/><path d="M2 21v-3a7 7 0 0 1 14 0v3m0-18a4 4 0 0 1 0 8m3 3a6 6 0 0 1 3 5v2"/>',
+    '/ftbfs': '<path d="m12 3 10 18H2zm0 6v5m0 3h.01"/>',
+    '/prs': '<circle cx="6" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="19" r="3"/><path d="M6 8v8m12 0V8c0-3-3-3-5-3m2-2-2 2 2 2"/>',
+    '/tests': '<path d="M8 3h8m-6 0v7L4 20h16l-6-10V3M7 15h10"/>',
+    '/agents': '<circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3M8 17h8"/>',
+    '/orders': '<path d="M4 5h16v16H4zm4-2v4m8-4v4m-4 5v6m-3-3h6"/>',
+    '/events': '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+}
+
+
+def nav_icon(markup):
+    return f'<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{markup}</svg>'
 
 
 PREFETCH_LOCK = threading.Lock()  # task_info_quick's background fetch list (not the board lock: gita_ls holds that)
@@ -4586,19 +4935,82 @@ STATIC_FILES = {'logo.svg', 'icon.svg', 'icon-32.png'}  # icon-32.png: rsvg-conv
 
 
 def topbar(active, refresh_title):
-    """The shared top bar of all pages: board name, section tabs (the active one marked), status, sign-in, refresh."""
-    tabs = ''.join(f'<a class="tab{" on" if path == active else ""}" href="{path}" title="{hint}"'
-                   f'{" aria-current=\"page\"" if path == active else ""}>{label}</a>'
-                   for path, label, hint in NAV_TABS)
-    return (f'<nav class="topbar" aria-label="Разделы Packboat"><a class="brand" href="/" title="Packboat"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat" width="420" height="420" loading="lazy"></span>Packboat</a>'
-            f'<div class="tabs">{tabs}</div><span class="spacer"></span>'
+    """Shared sidebar and page controls; navigation preferences stay in this browser."""
+    tabs = []
+    for path, label, hint in NAV_TABS:
+        current = ' aria-current="page"' if path == active else ''
+        tabs.append(f'<a class="tab{" on" if path == active else ""}" href="{path}" title="{label}: {hint}" aria-label="{label}"'
+                    f'{current}>{nav_icon(NAV_ICONS[path])}<span class="nav-label">{label}</span></a>')
+    return ('<dialog id="nav-menu" open aria-label="Меню Packboat"><div class="nav-heading">'
+            '<button id="nav-collapse" class="nav-button" type="button" aria-controls="nav-menu" aria-label="Свернуть меню" title="Свернуть меню">'
+            + nav_icon('<path d="m10 6-6 6 6 6m10-12-6 6 6 6"/>') + '</button></div>'
+            f'<nav class="tabs" aria-label="Разделы Packboat">{"".join(tabs)}</nav>'
+            '<div class="nav-pins" aria-label="Закрепление меню">'
+            '<button id="nav-pin-left" class="nav-button" type="button" aria-pressed="false" aria-label="Закрепить слева" title="Закрепить слева">'
+            + nav_icon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 3v18m7-13-4 4 4 4"/>') + '</button>'
+            '<button id="nav-pin-right" class="nav-button" type="button" aria-pressed="false" aria-label="Закрепить справа" title="Закрепить справа">'
+            + nav_icon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M16 3v18m-7-13 4 4-4 4"/>') + '</button></div></dialog>'
+            '<div class="topbar"><button id="nav-toggle" class="nav-button" type="button" aria-controls="nav-menu" aria-expanded="false" aria-label="Открыть меню" title="Открыть меню">'
+            + nav_icon('<path d="M4 6h16M4 12h16M4 18h16"/>') + '</button>'
+            '<a class="brand" href="/" title="Packboat"><img class="ic" src="/static/icon.svg" alt="" width="32" height="32"><span class="logopop"><img src="/static/logo.svg" alt="Packboat" width="420" height="420" loading="lazy"></span>Packboat</a>'
+            '<span class="spacer"></span>'
             '<a id="quotabar" class="watch alarm" href="/tasks#quota" hidden></a><a id="watch" class="watch" href="/events" hidden></a><span class="mute" id="upd"></span>'
             f'<span id="auth"><span class="auth-help"><span class="spin"></span> проверка входа…</span></span>'
             # the pages refresh themselves; the button stays in the DOM (hidden) for the pages' scripts that wire it
-            f'<button id="refresh" hidden title="{refresh_title}">Обновить</button></nav>'
-            # narrow screens: the tab row scrolls, keep the active tab in view
-            '<script>document.querySelector(".tab.on")?.scrollIntoView({block:"nearest",inline:"nearest"})</script>'
-            + WATCH_JS)
+            f'<button id="refresh" hidden title="{refresh_title}">Обновить</button>'
+            '<button id="nav-preferences" class="nav-button" type="button" aria-haspopup="dialog" aria-controls="nav-settings">'
+            + nav_icon('<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>') + '<span>Настройки</span></button></div>'
+            '<dialog id="nav-settings" aria-labelledby="nav-settings-title"><form method="dialog">'
+            '<h2 id="nav-settings-title" style="margin:0">Настройки</h2>'
+            '<h3>Внешний вид</h3>'
+            '<p class="mute">Сохраняются в этом браузере. На узком экране меню всегда открывается кнопкой.</p>'
+            '<label>Боковое меню<select id="nav-mode"><option value="overlay">Поверх страницы</option><option value="left">У левого края</option><option value="right">У правого края</option></select></label>'
+            '<label>Названия пунктов меню<select id="nav-size"><option value="labels">Показывать</option><option value="icons">Скрывать</option></select></label>'
+            '<div class="nav-settings-actions"><button value="close">Готово</button></div></form></dialog>'
+            + NAV_JS + WATCH_JS)
+
+
+NAV_JS = r'''<script>
+(()=>{
+ const byId=id=>document.getElementById(id),menu=byId('nav-menu'),toggle=byId('nav-toggle'),collapse=byId('nav-collapse');
+ const settings=byId('nav-settings'),mode=byId('nav-mode'),size=byId('nav-size'),mobile=matchMedia('(max-width:768px)');
+ const prefs=window.packboatNavigation,pins=[byId('nav-pin-left'),byId('nav-pin-right')];let drawer=false;
+ function save(){try{localStorage.setItem('rbNavigation',JSON.stringify(prefs))}catch(e){}}
+ function buttonState(){toggle.setAttribute('aria-expanded',String(drawer&&menu.open))}
+ function revealCurrent(){if(!drawer)menu.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'})}
+ function apply(){
+  const wasOpen=menu.open,hadFocus=menu.contains(document.activeElement);drawer=mobile.matches||prefs.mode==='overlay';
+  if(wasOpen)menu.close();
+  document.documentElement.dataset.navMode=prefs.mode;document.documentElement.dataset.navSize=prefs.size;
+  menu.setAttribute('role',drawer?'dialog':'complementary');toggle.hidden=!drawer;
+  const label=drawer?'Закрыть меню':prefs.size==='icons'?'Развернуть меню':'Свернуть меню';
+  collapse.setAttribute('aria-label',label);collapse.title=label;
+  if(drawer)collapse.removeAttribute('aria-expanded');else collapse.setAttribute('aria-expanded',String(prefs.size!=='icons'));
+  mode.value=prefs.mode;size.value=prefs.size;
+  pins.forEach((pin,i)=>{const edge=i?'right':'left',active=!drawer&&prefs.mode===edge;
+   pin.disabled=mobile.matches;pin.setAttribute('aria-pressed',String(active));
+   const title=mobile.matches?'Закрепление доступно на широком экране':active?'Открепить меню':i?'Закрепить справа':'Закрепить слева';
+   pin.title=title;pin.setAttribute('aria-label',title)});
+  if(!drawer){const focus=document.activeElement;menu.show();if(hadFocus)collapse.focus();else if(focus&&focus!==document.body)focus.focus();
+   revealCurrent()}
+  else if(hadFocus)toggle.focus();
+  buttonState();
+ }
+ toggle.onclick=()=>{if(menu.open)menu.close();else{menu.showModal();menu.querySelector('[aria-current="page"]')?.focus()}buttonState()};
+ collapse.onclick=()=>{if(drawer){menu.close();toggle.focus();buttonState()}else{prefs.size=prefs.size==='icons'?'labels':'icons';save();apply()}};
+ pins.forEach((pin,i)=>{pin.onclick=()=>{const edge=i?'right':'left';prefs.mode=prefs.mode===edge?'overlay':edge;save();apply()}});
+ menu.addEventListener('close',buttonState);
+ menu.addEventListener('click',event=>{if(drawer&&event.target===menu){const r=menu.getBoundingClientRect();
+  if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)menu.close()}});
+ byId('nav-preferences').onclick=()=>settings.showModal();
+ mode.onchange=()=>{prefs.mode=mode.value;save();apply()};size.onchange=()=>{prefs.size=size.value;save();apply()};
+ // The full-width toolbar can wrap; pinned menus and content start below it.
+ const topbar=document.querySelector('.topbar');
+ const measure=()=>document.documentElement.style.setProperty('--topbar-height',topbar.getBoundingClientRect().height+'px');
+ measure();mobile.addEventListener('change',apply);apply();
+ new ResizeObserver(()=>{measure();revealCurrent()}).observe(topbar);
+})();
+</script>'''
 
 
 # the session's watch over the events: not-taken count with the oldest age, watching or not, what it is busy with
@@ -4610,13 +5022,17 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  const parts=[];
  const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;'),short=who.split('·')[0].trim();  // agent name; model in the hint
  // short in the bar, the rest in the hint
- parts.push(w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
- if(w.pending)parts.push('<b>'+w.pending+'</b> не разобрано');
+ const automatic=w.dispatcher?.status==='running'&&w.dispatcher?.heartbeat_fresh===true;
+ parts.push(automatic?'<span class="dot ok"></span>Автодиспетчер работает':w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
+ const labels={unprocessed:'не разобрано',queued:'в очереди',reserved:'слот зарезервирован',running:'выполняется',failed:'ошибки',blocked:'заблокировано',linked:'напоминания'};
+ if(w.counts){for(const [key,label] of Object.entries(labels))if(w.counts[key])parts.push('<a href="/events#'+key+'"><b>'+Number(w.counts[key])+'</b> '+label+'</a>')}
+ else if(w.pending)parts.push('<a href="/events#pending"><b>'+Number(w.pending)+'</b> незавершённых событий</a>');
+ if(w.execution_error)parts.push('<a href="/events">Ошибка чтения журнала выполнения</a>');
  if(w.status)parts.push('<span class="wst">'+(w.status.length>40?w.status.slice(0,38)+'…':w.status).replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;')+'</span>');
  el.innerHTML=parts.join(' · ');el.hidden=false;
- el.className='watch'+(!w.watching||old>10?' alarm':w.pending?' warn':'');
- el.title=(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':'')+': новые заказы и переделки лежат, пока он не вернётся')
-  +(w.pending?'\nНе разобрано: '+w.pending+' ('+w.kinds.join(', ')+'), старейшее '+ago(w.oldest):'')+(w.status?'\nЗанят: '+w.status:'')}
+ el.className='watch'+(!automatic&&!w.watching?' alarm':w.pending?' warn':'');
+ el.title=(automatic?'Автодиспетчер запускает задания CLI из очереди (сигнал '+ago(w.dispatcher.heartbeat)+' назад). События доски требуют отдельного разбора.\n':'')+(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':''))
+  +(w.pending?'\nНезавершённых событий: '+w.pending+' ('+w.kinds.join(', ')+'), старейшее '+ago(w.oldest):'')+(w.status?'\nЗанят: '+w.status:'')}
 loadWatch();setInterval(loadWatch,30000);
 // gitery/gyle quota: red when over the soft quota (grace runs) or at the hard limit (pushes and builds fail)
 async function loadQuota(){const el=document.getElementById('quotabar');if(!el)return;let q;
@@ -4664,14 +5080,20 @@ async function giteryClean(){const L=GITERY.removable||[];if(!L.length)return;
 
 
 REVIEW_PAGE = PAGE.replace('<body><main>', '<body data-view="review"><main>', 1).replace('@@NAV / ', '@@NAV /review ', 1)
+UPDATES_PAGE = PAGE.replace('<body><main>', '<body data-view="updates"><main>', 1).replace('@@NAV / ', '@@NAV /updates ', 1).replace(
+    '<title>Задачи на проверку</title>', '<title>Очередь обновлений</title>', 1)
+BUGS_PAGE = PAGE.replace('<body><main>', '<body data-view="bugs"><main>', 1).replace('@@NAV / ', '@@NAV /bugs ', 1).replace(
+    '<title>Задачи на проверку</title>', '<title>Мои баги</title>', 1)
 TASKS_PAGE = PAGE.replace('<body><main>', '<body data-view="tasks"><main>', 1).replace('@@NAV / ', '@@NAV /tasks ', 1).replace(
     '<title>Задачи на проверку</title>', '<title>Задачи girar</title>', 1)
 BRANCH_TASKS_PAGE = BRANCH_PAGE.replace('<body><main>', '<body data-bview="tasks"><main>', 1).replace(
     '@@NAV /branches ', '@@NAV /branch-tasks ', 1).replace('<title>Бранчи</title>', '<title>Задачи веток</title>', 1)
 PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace('<title>Задачи на проверку</title>',
                                                                             '<title>Packboat</title>', 1)
-for _name in ('PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
-              'ARCHIVE_PAGE', 'TESTS_PAGE'):
+PAGE = PAGE.replace('<div id="stands"></div>', '<section id="dispatcher" aria-label="Диспетчер агентов"></section><div id="stands"></div>', 1)
+PAGE = PAGE.replace('</body>', '<script src="/dispatcher-ui.js" defer></script></body>', 1)
+for _name in ('PAGE', 'UPDATES_PAGE', 'BUGS_PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+              'ARCHIVE_PAGE', 'TESTS_PAGE', 'AGENTS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
     # window title: «Packboat · page»
     globals()[_name] = re.sub(r'<title>(?!Packboat</title>)([^<]+)</title>', r'<title>Packboat · \1</title>', globals()[_name], count=1)
