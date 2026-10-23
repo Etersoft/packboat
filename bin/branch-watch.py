@@ -18,13 +18,13 @@ package checkout, else the Sisyphus spec in SPECS_DIR), security marks
 
 send: gita new BRANCH; gita add NEW build NAME.git=VERSION-RELEASE for every
 package (tag from the personal gitery repo; `copy NAME` when there is no tag and
-Sisyphus already has that version); `gita deps NEW add SISTASK` while the
-Sisyphus task is not in the repository yet (no need to wait for it); then
+Sisyphus already has that version); `gita deps NEW add SISTASK` only when the
+Sisyphus task's taskoteka state is BUILDING; otherwise test without that dependency. Then
 gita run NEW -m REASON (test-only: the commit stays with the user), or with --commit
 gita commit NEW -m REASON (the board's "send" button: branch tasks then wait for approval, EPERM).
 The release sent is the newest of: our card/checkout, Sisyphus, and our open (not yet committed)
 Sisyphus task carrying the package - so a new version goes to the branch right after its Sisyphus
-task is sent, with gita deps on that task.
+task is sent, without waiting for its commit.
 --copy SRC: `gita add NEW copy SRC` before the packages (a dependency the branch lacks).
 
 links: our open branch tasks against Sisyphus - for every package of a branch task the release it
@@ -33,8 +33,8 @@ and a NEWER release when there is one: in our open Sisyphus task (a fix in progr
 Sisyphus. A branch can't take a release Sisyphus does not have, and a fix found in a branch is made in
 Sisyphus first - links shows which branch copies have to follow.
 resync TASK: replace the stale packages of the branch task with the newer release (gita add TASK build
-NAME.git=TAG, or copy NAME when only Sisyphus has it), gita deps on the Sisyphus task while it is not in
-the repository, gita run TASK; the commit (approval) stays with the user.
+NAME.git=TAG, or copy NAME when only Sisyphus has it), gita deps on the Sisyphus task only in BUILDING,
+gita run TASK; existing dependencies are kept, the commit (approval) stays with the user.
 
 check: unmet build (BuildRequires of the src.rpm of the tag) and runtime (Requires of
 the binary packages from the Sisyphus build task) dependencies of the packages sent
@@ -776,7 +776,7 @@ NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
 def above_newer_branch(name, evr, branch, gita_rows):
     """(refusal, task): a p-branch must not get a release newer than the next branch has (RDB) or gets from
     our open task there; refusal is why sending NAME EVR to BRANCH is refused (None when allowed), task is
-    that open task of the next branch when only it carries the release (the branch task must depend on it)."""
+    that open task of the next branch when only it carries the release (dependency policy is separate)."""
     newer = NEWER_BRANCH.get(branch)
     if not newer:
         return None, None
@@ -793,6 +793,17 @@ def above_newer_branch(name, evr, branch, gita_rows):
             return None, r['task']
     return (f'{name} {evr}: в {newer} {have or "нет пакета"} — в {branch} нельзя отправлять версию новее, '
             f'чем в {newer} (сначала {newer})'), None
+
+
+def needs_branch_dependency(task, gita_rows):
+    """Wait for the next stable branch, or for Sisyphus only while it is actually BUILDING.
+
+    girar_tasks._row passes taskoteka's state through unchanged. PENDING/AWAITING are
+    not BUILDING; an open TESTED/EPERM task must not block testing in the target branch.
+    An absent task (e.g. an old card's source) is not evidence of an ongoing build.
+    """
+    row = next((r for r in gita_rows if int(r['task']) == int(task)), None)
+    return bool(row and (row['branch'] != 'sisyphus' or row['state'] == 'BUILDING'))
 
 
 def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
@@ -830,7 +841,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         refused, waits = above_newer_branch(name, evr, branch, gita_rows)
         if refused:
             return 1, None, log + [refused]
-        if waits and not (into and int(waits) == int(into)):  # --task: the task itself is no dependency
+        if waits and needs_branch_dependency(waits, gita_rows) and not (into and int(waits) == int(into)):
             deps.add(waits)
         if (name, evr) in carried:
             log.append(f'{name}: #{into} already carries {evr}, skipped')
@@ -840,7 +851,9 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             adds.append(['copy', name])
         else:
             return 1, None, [f'{name}: нет тега {evr} в личном репозитории и в Sisyphus другая версия ({row["sisyphus"]})']
-        if row['sisyphus'] != evr and row.get('sisyphus_task') and not (into and int(row['sisyphus_task']) == int(into)):
+        if row['sisyphus'] != evr and row.get('sisyphus_task') and \
+                needs_branch_dependency(row['sisyphus_task'], gita_rows) and \
+                not (into and int(row['sisyphus_task']) == int(into)):
             deps.add(row['sisyphus_task'])
     adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
@@ -977,14 +990,14 @@ def resync(task, gita_rows, dry_run=False):
         if refused:
             log.append(refused + ' - skipped')
             continue
-        if waits:
+        if waits and int(waits) != int(task) and needs_branch_dependency(waits, gita_rows):
             deps.add(waits)
         what = ['copy', name] if newer.get('copy') else \
             ['build', f'{name}.git={evr}'] if tag_exists(name, evr) else ['copy', name]
         if what[0] == 'copy' and newer['task'] != 'sisyphus':
             log.append(f'{name}: {evr} is only in our Sisyphus task #{newer["task"]} without a tag in gitery - skipped')
             continue
-        if newer['task'] != 'sisyphus':
+        if newer['task'] != 'sisyphus' and needs_branch_dependency(newer['task'], gita_rows):
             deps.add(newer['task'])
         log.append(f"{name}: {package['evr']} -> {evr}{' (the source Sisyphus built, from /gears)' if newer.get('copy') else ' (tag made again)' if newer.get('retagged') else ''} "
                    f"({'Sisyphus' if newer['task'] == 'sisyphus' else '#' + str(newer['task'])})")

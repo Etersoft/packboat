@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Offline regression checks for Sisyphus dependencies in branch send/resync."""
+
+import importlib.util
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location('branch_watch', Path(__file__).with_name('branch-watch.py'))
+watch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watch)
+
+
+class BranchDependencies(unittest.TestCase):
+    states = ('NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING', 'TESTED', 'FAILED',
+              'EPERM', 'POSTPONED', 'FAILING', 'DONE', 'DELETED', 'UNKNOWN', '')
+
+    def setUp(self):
+        self.source = {'task': 10000, 'branch': 'sisyphus', 'state': 'TESTED',
+                       'items': [{'pkgname': 'example', 'tag': '2-alt1'}]}
+        self.target = {'task': 20000, 'branch': 'p11', 'state': 'FAILED',
+                       'items': [{'pkgname': 'example', 'tag': '1-alt1'}], 'depends': [10000, 99999]}
+        self.tasks = [self.source, self.target]
+        self.package = {'name': 'example', 'ours': '2-alt1', 'sisyphus': '1-alt1',
+                        'sisyphus_task': 10000, 'dir': '/unused',
+                        'branches': {b: {'version': '1-alt1'} for b in ('p11', 'c11f1', 'p10')}}
+        self.link = {'task': 20000, 'branch': 'p11', 'state': 'FAILED',
+                     'packages': [{'name': 'example', 'evr': '1-alt1',
+                                   'newer': {'evr': '2-alt1', 'task': 10000}}]}
+        self.commands = []
+        for name, value in (
+                ('rows', [self.package]), ('queue_module', None), ('spec_epoch', None),
+                ('rdb_versions', {'sisyphus': '1-alt1', 'p11': '1-alt1'}),
+                ('gears_head_evr', '1-alt1'), ('tag_exists', True), ('links', [self.link]),
+                ('card', None)):
+            mock = patch.object(watch, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        for name, func in (('evr_cmp', lambda _, a, b: (a > b) - (a < b)), ('run', self.run_command)):
+            mock = patch.object(watch, name, side_effect=func)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def run_command(self, command, log):
+        self.commands.append(command)
+        return subprocess.CompletedProcess(command, 0, '30000\n' if command[1] == 'new' else '', '')
+
+    def dependencies(self):
+        return [c for c in self.commands if c[1] == 'deps']
+
+    def test_send_only_waits_for_building_sisyphus(self):
+        for branch in ('p11', 'c11f1'):
+            for state in self.states:
+                if branch == 'p11' and state in ('DONE', 'DELETED'):
+                    continue  # the release must still exist in the next branch or its open task
+                with self.subTest(branch=branch, state=state):
+                    self.source['state'] = state
+                    self.commands.clear()
+                    rc, task, log = watch.send(Path('/unused'), branch, ['example'], 'fix', self.tasks, [])
+                    self.assertEqual((rc, task), (0, 30000), log)
+                    expected = [['gita', 'deps', '30000', 'add', '10000']] if state == 'BUILDING' else []
+                    self.assertEqual(self.dependencies(), expected)
+                    self.assertEqual(self.commands[-1], ['gita', 'run', '30000', '-m', 'fix'])
+                    self.assertIn(['gita', 'add', '30000', 'build', 'example.git=2-alt1'], self.commands)
+
+    def test_resync_only_waits_for_building_sisyphus(self):
+        for branch in ('p11', 'c11f1'):
+            for state in self.states:
+                if branch == 'p11' and state in ('DONE', 'DELETED'):
+                    continue
+                with self.subTest(branch=branch, state=state):
+                    self.link['branch'] = branch
+                    self.source['state'] = state
+                    self.commands.clear()
+                    rc, log = watch.resync(20000, self.tasks)
+                    self.assertEqual(rc, 0, log)
+                    expected = [['gita', 'deps', '20000', 'add', '10000']] if state == 'BUILDING' else []
+                    self.assertEqual(self.dependencies(), expected)
+                    self.assertEqual(self.commands[-1], ['gita', 'run', '20000'])
+                    self.assertIn(['gita', 'add', '20000', 'build', 'example.git=2-alt1'], self.commands)
+                    self.assertEqual(self.target['depends'], [10000, 99999])
+
+    def test_dry_run_uses_the_same_policy_without_commands(self):
+        for state in ('TESTED', 'EPERM', 'BUILDING'):
+            with self.subTest(state=state):
+                self.source['state'] = state
+                rc, _, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [], dry_run=True)
+                self.assertEqual(rc, 0, log)
+                self.assertEqual('gita deps NEW add 10000' in log, state == 'BUILDING')
+                rc, log = watch.resync(20000, self.tasks, dry_run=True)
+                self.assertEqual(rc, 0, log)
+                self.assertEqual('gita deps 20000 add 10000' in log, state == 'BUILDING')
+        self.assertEqual(self.commands, [])
+
+    def test_next_stable_branch_dependency_is_preserved(self):
+        self.tasks.append({'task': 40000, 'branch': 'p11', 'state': 'TESTED',
+                           'items': [{'pkgname': 'example', 'tag': '2-alt1'}]})
+        rc, _, log = watch.send(Path('/unused'), 'p10', ['example'], 'fix', self.tasks, [])
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self.dependencies(), [['gita', 'deps', '30000', 'add', '40000']])
+        self.commands.clear()
+        self.link['branch'] = 'p10'
+        rc, log = watch.resync(20000, self.tasks)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self.dependencies(), [['gita', 'deps', '20000', 'add', '40000']])
+
+    def test_unknown_source_task_does_not_imply_building(self):
+        self.tasks.remove(self.source)
+        rc, _, log = watch.send(Path('/unused'), 'c11f1', ['example'], 'fix', self.tasks, [])
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self.dependencies(), [])
+        self.commands.clear()
+        self.link['branch'] = 'c11f1'
+        rc, log = watch.resync(20000, self.tasks)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self.dependencies(), [])
+
+    def test_p11_still_rejects_a_release_absent_from_sisyphus(self):
+        self.source['items'][0]['tag'] = '1-alt1'
+        rc, task, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [])
+        self.assertEqual((rc, task), (1, None), log)
+        self.assertEqual(self.commands, [])
+
+    def test_send_into_existing_task_keeps_existing_dependencies(self):
+        rc, task, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [], into=20000)
+        self.assertEqual((rc, task), (0, 20000), log)
+        self.assertEqual(self.dependencies(), [])
+        self.assertEqual(self.target['depends'], [10000, 99999])
+        self.assertEqual(self.commands[-1], ['gita', 'run', '20000', '-m', 'fix'])
+
+
+if __name__ == '__main__':
+    unittest.main()
