@@ -93,6 +93,9 @@ def main():
     p.add_argument('--status', required=True, choices=('requested', 'attached', 'working', 'sent', 'done', 'needs-user', 'rejected', 'planned'))
     p.add_argument('--task')
     p.add_argument('--note')
+    p = sub.add_parser('order-check', help='narrow an idle build order to investigation; preserve its ID')
+    p.add_argument('id', type=int)
+    p.add_argument('--note', required=True)
     p = sub.add_parser('plan')
     p.add_argument('package')
     p.add_argument('--text', default='')
@@ -190,6 +193,42 @@ def main():
                 order['task'] = args.task
             if args.note:
                 order['note'] = text(args.note)
+    elif args.command == 'order-check':
+        # Same lock as event admission: no old build can be enqueued between the
+        # scope change and its replacement event. A persisted event makes retries safe.
+        with locked(evidence / 'event-execution/control.json', {}) as control:
+            with locked(settings.orders_file(), []) as orders:
+                order = next((o for o in orders if o['id'] == args.id), None)
+                if not order:
+                    sys.exit(f'no order {args.id}')
+                for name in ('agents.json', 'agent-queue.json'):
+                    path = directory / name
+                    rows = json.loads(path.read_text()) if path.exists() else []
+                    if any(not r.get('done') and order['package'] in (r.get('packages') or []) for r in rows):
+                        sys.exit('package has an active reservation; finish it before reclassification')
+                if order.get('task') or order.get('status') not in ('requested', 'needs-user'):
+                    sys.exit('only idle, unsubmitted orders can be reclassified')
+                if not order.get('text', '').strip():
+                    sys.exit('an investigation needs a question')
+                event = order.get('check_event')
+                if not event:
+                    if order.get('kind', 'build-order') != 'build-order':
+                        sys.exit('order is already an investigation')
+                    event = dict(at=now(), kind='check-order', task=None,
+                                 **{k: order[k] for k in ('id', 'package', 'text', 'source', 'user')})
+                    order.update(kind='check-order', status='requested', updated=now(),
+                                 note=text(args.note), check_event=event)
+                    order.pop('attached_to', None)
+            journal = directory / 'review-events.jsonl'
+            events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+            if event not in events:
+                with journal.open('a') as stream:
+                    stream.write(json.dumps(event, ensure_ascii=False) + '\n')
+                history = settings.history_dir() / f"{order['package']}.md"
+                with history.open('a') as stream:
+                    stream.write(f"- Заказ #{args.id}: переведён в check-order; {text(args.note)}\n")
+            control['updated'] = now()
+        print(f'order #{args.id}: check-order')
     elif args.command == 'plan':
         with locked(settings.build_plan_file(), []) as plan:
             item = {'id': max((p['id'] for p in plan), default=0) + 1, 'package': args.package,

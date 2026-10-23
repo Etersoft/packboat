@@ -66,6 +66,10 @@ def main():
     add.add_argument('--task', type=int)
     add.add_argument('--branch', default='sisyphus', help='the repository the question is about (p11, c11f1...; default sisyphus)')
     add.add_argument('--id')
+    add.add_argument('--if-absent', action='store_true', help='preserve an existing question, including its answer')
+    add.add_argument('--source-event', help='original execution event fingerprint')
+    add.add_argument('--source-job', help='original dispatcher job ID')
+    add.add_argument('--diagnostic-job', help='read-only diagnostic job ID')
     add.add_argument('directory', nargs='?')
     show = sub.add_parser('list')
     show.add_argument('--all', action='store_true', help='answered ones too')
@@ -76,6 +80,7 @@ def main():
     branch.add_argument('directory', nargs='?')
     close = sub.add_parser('close')
     close.add_argument('id')
+    close.add_argument('--if-unanswered', action='store_true')
     close.add_argument('directory', nargs='?')
     for command in ('rework-done', 'rework-note'):
         done = sub.add_parser(command)
@@ -97,12 +102,20 @@ def main():
     decisions = board.setdefault('decisions', [])
     if args.command == 'add':
         ident = args.id or re.sub(r'[^a-z0-9]+', '-', ('-'.join(args.package) or args.title).lower()).strip('-')[:40]
+        if args.if_absent and any(d['id'] == ident for d in decisions):
+            print(ident)
+            return 0
         if any(d['id'] == ident and not d.get('answer') for d in decisions):
             sys.exit(f'open question {ident} already exists')
         decisions[:] = [d for d in decisions if d['id'] != ident]
         decisions.append({'id': ident, 'title': args.title, 'text': args.text, 'options': args.option,
                           'packages': args.package, 'task': args.task, 'branch': args.branch,
                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+        if args.source_event:
+            decisions[-1]['source_event'] = args.source_event
+        for key in ('source_job', 'diagnostic_job'):
+            if getattr(args, key):
+                decisions[-1][key] = getattr(args, key)
         save(path, board)
         print(ident)
     elif args.command == 'list':
@@ -141,6 +154,8 @@ def main():
         question['branch'] = args.branch
         save(path, board)
     else:
+        if args.if_unanswered and any(d['id'] == args.id and d.get('answer') for d in decisions):
+            sys.exit('Refusing to remove an answered question')
         before = len(decisions)
         decisions[:] = [d for d in decisions if d['id'] != args.id]
         if len(decisions) == before:

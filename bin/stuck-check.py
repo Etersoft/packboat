@@ -14,11 +14,14 @@ Sources (each with the time of the request):
   pr-rework   pr-reworks.json: requested / working («Переделать» on /prs)
   mentee      mentee-reviews/TASK.json: requested («Проверить» on /mentees)
   agent-queue agent-queue.json: a job waiting in the agent queue
+  agent       agents.json: a registration without a recent explicit start/note
   event       review-events.jsonl lines the session has not marked seen
 
 An item is stuck when its request and every later sign of life of its packages (history/PKG.md, the git of
-the package checkout, the docker test) are older than --hours (STUCK_HOURS, default 3), and no running agent
-has the package. --report: write evidence/stuck.json and send the event `stuck` {items} for the items not
+the package checkout, the docker test) are older than --hours (STUCK_HOURS, default 3), and no recently
+confirmed agent has the package. Agent registrations use AGENT_STALE_MINUTES and explicit start/note
+only, regardless of --hours or package file activity.
+--report: write evidence/stuck.json and send the event `stuck` {items} for the items not
 reported before (the board does this every 10 minutes); the session then resumes or restarts that work.
 """
 import argparse
@@ -150,8 +153,10 @@ def collect(directory):
                       'since': job.get('queued') or job.get('at', '')})
     watch = load(directory / 'evidence/events-watch.json', {})
     seen = int(watch.get('seen') or watch.get('line') or 0)
-    for n, e in enumerate(events, 1):
-        if n > seen and e.get('kind') not in ('commit', 'gcommit'):
+    from board_event_preview import module
+    pending_events = module('stuck_events', 'board-events.py').events(directory, seen)
+    for n, e in pending_events:
+        if e.get('kind') != 'stuck':
             items.append({'kind': 'event', 'title': f"событие #{n} {e.get('kind')} не разобрано", 'line': n,
                           'task': e.get('task'), 'packages': [e['package']] if e.get('package') else [],
                           'since': e.get('at', '')})
@@ -164,12 +169,20 @@ def collect(directory):
 
 
 def stuck(directory, hours):
-    """The collected items with no sign of life for HOURS and no running agent on their packages."""
+    """Stalled work without a confirmed agent, plus unconfirmed agent registrations."""
     agents = agents_module()
     running = [a for a in load(directory / 'agents.json', []) if not a.get('done')]
-    busy = {p for a in running for p in agents.agent_packages(a)}
+    confirmed_after = time.time() - agents.stale_minutes() * 60
+    busy = {p for a in running if agents.last_confirmation(a) > confirmed_after
+            for p in agents.agent_packages(a)}
     limit = time.time() - hours * 3600
     result = []
+    for row in agents.stale(directory):
+        result.append({'kind': 'agent', 'title': f"исполнитель не подтверждён: {row['description']}",
+                       'job': row['id'], 'packages': row['packages'], 'since': row['last_activity'],
+                       'last_activity': row['last_activity'], 'work_last_activity': row['work_last_activity'],
+                       'reason': row['reason'], 'hours': round(row['minutes'] / 60, 1),
+                       'key': f"agent:{row['id']}:{row['last_activity']}"})
     for item in collect(directory):
         since = ts(item['since'])
         if not since or since > limit:
@@ -223,7 +236,7 @@ def main():
                 del sent[key]  # resolved: report again if it gets stuck anew
         if new:
             event(directory, 'stuck', items=[{k: i[k] for k in ('kind', 'title', 'packages', 'since', 'hours',
-                                                                 'last_activity') if k in i}
+                                                                 'last_activity', 'work_last_activity', 'reason') if k in i}
                                              | {k: i[k] for k in ('task', 'bug', 'order', 'url', 'job', 'line', 'index')
                                                 if i.get(k) is not None} for i in new])
     if args.json:

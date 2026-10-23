@@ -61,14 +61,16 @@ def events(directory, after=0):
         lines = path.read_text().splitlines()
     except OSError:
         return []
+    from board_event_execution import projection, pending
+    receipts = {r['sha256']: r for r in projection(directory)['records']}
     for number, line in enumerate(lines, 1):
-        if number <= after:
+        if not pending(line, number, after, receipts):
             continue
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if event.get('kind') not in DONE_BY_BOARD:
+        if isinstance(event, dict) and event.get('kind') not in DONE_BY_BOARD:
             result.append((number, event))
     return result
 
@@ -97,9 +99,11 @@ def summary(directory):
     """For the board: {'pending', 'oldest', 'watching', 'heartbeat', 'status', 'status_at', 'seen'}."""
     data = state(directory)
     pending = events(directory, data.get('seen', 0))
+    from board_event_status import counts
+    categories, execution_error = counts(directory, data.get('seen', 0), DONE_BY_BOARD)
     beat = data.get('heartbeat')
     watching = bool(beat) and time.time() - datetime.fromisoformat(beat).timestamp() < ALIVE
-    return {'pending': len(pending), 'oldest': pending[0][1].get('at') if pending else None,
+    return {'counts': categories, 'execution_error': execution_error, 'pending': len(pending), 'oldest': pending[0][1].get('at') if pending else None,
             'kinds': sorted({e.get('kind') for _, e in pending}), 'watching': watching, 'heartbeat': beat,
             'status': data.get('status') or '', 'status_at': data.get('status_at'), 'seen': data.get('seen', 0),
             'agent': data.get('agent') or ''}
@@ -172,8 +176,9 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     for row in silent:
         key = f"{row['id']}@{row['last_activity']}"
         if key not in told:
-            lines.append(f"stale: {row['id']} silent {row['minutes']} min ({row['description']}): check it (ListAgents), "
-                         'resume or done + enqueue')
+            lines.append(f"stale: {row['id']} executor unconfirmed for {row['minutes']} min "
+                         f"({row['description']}): check live executors (ListAgents), "
+                         'alive: note; stopped: resume or done + enqueue')
             told.add(key)
     if silent:
         update(directory, stale_told=sorted(told)[-200:])
