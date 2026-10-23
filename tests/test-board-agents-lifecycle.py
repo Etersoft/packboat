@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Offline legacy queue transitions, evidence retention and dispatcher ownership."""
+
+import settings
+import importlib.util
+import io
+import json
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from board_dispatcher_service import get_agent_history
+
+spec = importlib.util.spec_from_file_location('board_agents', Path(__file__).with_name('board-agents.py'))
+board = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(board)
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='board-lifecycle-', dir=settings.tmp_dir())
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.prompt = self.directory / 'prompt.txt'
+        self.prompt.write_text('Complete this task.\n')
+        for name, value in (('busy_host', ''), ('limit', 4)):
+            mock = patch.object(board, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def command(self, *args):
+        with (
+            patch.object(sys, 'argv', ['board-agents.py', '--queue', str(self.directory), *args]),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            return board.main()
+
+    def enqueue(self, ident='job'):
+        self.command(
+            'enqueue',
+            ident,
+            '--description',
+            ident,
+            '--prompt-file',
+            str(self.prompt),
+            '--model',
+            'gpt-6-astra',
+            '--type',
+            'general-purpose',
+            '--package',
+            'sample',
+        )
+
+    def rows(self, name):
+        return json.loads((self.directory / name).read_text())
+
+    def test_queued_only_completion_preserves_evidence_and_other_jobs(self):
+        self.enqueue()
+        self.enqueue('other')
+        original = self.rows('agent-queue.json')[0]
+        self.assertEqual(self.command('done', 'job'), 0)
+        agent = self.rows('agents.json')[0]
+        self.assertTrue(agent['done'])
+        self.assertNotIn('started', agent)
+        self.assertEqual(self.command('list'), 0)
+        record = get_agent_history(self.directory)['jobs'][0]
+        self.assertEqual(record['status'], 'completed')
+        self.assertIsNone(record['started'])
+        self.assertIsNone(record['duration_seconds'])
+        self.assertEqual(record['finished'], agent['done'])
+        self.assertEqual({k: agent[k] for k in original}, original)
+        self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['other'])
+        with patch.object(board, 'now', return_value='2099-01-01T00:00:00+00:00'):
+            # Repeating completion does not rewrite evidence; use today's prune cutoff.
+            with patch.object(board, 'prune', side_effect=lambda rows: rows):
+                self.assertEqual(self.command('done', 'job'), 0)
+        self.assertEqual(self.rows('agents.json')[0], agent)
+
+    def test_start_consumes_queue_preserves_metadata_and_done_does_not_relaunch(self):
+        self.enqueue()
+        original = self.rows('agent-queue.json')[0]
+        self.assertEqual(self.command('start', 'job', '--description', 'working'), 0)
+        self.assertEqual(self.rows('agent-queue.json'), [])
+        agent = self.rows('agents.json')[0]
+        for key in ('model', 'type', 'prompt', 'queued', 'packages'):
+            self.assertEqual(agent[key], original[key])
+        self.assertEqual(self.command('done', 'job', '--next'), 0)
+        self.assertTrue(self.rows('agents.json')[0]['done'])
+        self.assertEqual(self.rows('agent-queue.json'), [])
+
+    def test_running_with_stale_queue_copy_completion(self):
+        self.command('start', 'job', '--description', 'working')
+        self.command('note', 'job', 'Completed checks')
+        self.enqueue()
+        self.enqueue('other')
+        before = self.rows('agents.json')[0]
+        self.command('done', 'job', '--next', '--max-start', '0')
+        agent = self.rows('agents.json')[0]
+        self.assertEqual({k: agent[k] for k in before}, before)
+        self.assertEqual(agent['prompt'], self.prompt.read_text())
+        self.assertTrue(agent['done'])
+        self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['other'])
+
+    def test_refused_start_keeps_queue(self):
+        self.enqueue()
+        before = self.rows('agent-queue.json')
+        with patch.object(board, 'limit', return_value=0):
+            self.assertEqual(self.command('start', 'job', '--description', 'working'), 4)
+        self.assertEqual(self.rows('agent-queue.json'), before)
+        self.assertEqual(self.rows('agents.json'), [])
+
+    def test_cli_ownership_in_either_file_blocks_start_and_done(self):
+        for filename in ('agents.json', 'agent-queue.json'):
+            for command in ('start', 'done'):
+                with self.subTest(filename=filename, command=command):
+                    # Fixtures use the same locked store as the dispatcher reservation.
+                    for name in ('agents.json', 'agent-queue.json'):
+                        with board.locked(self.directory / name, []) as rows:
+                            rows[:] = [{'id': 'cli', 'executor': 'codex-cli'}] if name == filename else []
+                    before = {name: self.rows(name) for name in ('agents.json', 'agent-queue.json')}
+                    args = ['--description', 'working'] if command == 'start' else []
+                    with self.assertRaisesRegex(SystemExit, 'board-dispatcher.py'):
+                        self.command(command, 'cli', *args)
+                    self.assertEqual({name: self.rows(name) for name in before}, before)
+
+    def test_unknown_completion_fails_without_creating_record(self):
+        self.enqueue('other')
+        with self.assertRaisesRegex(SystemExit, 'no agent missing'):
+            self.command('done', 'missing')
+        self.assertEqual(self.rows('agents.json'), [])
+        self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['other'])
+
+
+if __name__ == '__main__':
+    unittest.main()

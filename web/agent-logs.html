@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Полные логи агента</title>
+<style>
+/* Keep the palette aligned with the main board in review-board.py. */
+:root{color-scheme:light;--btn:#eef1f6;--btnh:#e2e8f2;--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6eb;--accent:#2f6fde;--perm:#7a4fd0;--l3:#fde8e7;--l3i:#a83229}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--btn:#2a303a;--btnh:#333b47;--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333c;--accent:#6a9cff;--perm:#b393ff;--l3:#3d1d1b;--l3i:#f39a93}}
+*{box-sizing:border-box}
+body{font:15px/1.6 system-ui,sans-serif;margin:0;color:var(--ink);background:var(--bg)}
+main{max-width:1120px;margin:auto;padding:28px 32px 64px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+nav,.controls{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+nav{font-size:14px}h1{font-size:28px;margin:24px 0 8px;line-height:1.3}
+#log-job{display:block;font:13px/1.6 ui-monospace,monospace;color:var(--mute);overflow-wrap:anywhere;margin-top:8px}
+p{margin:8px 0 16px}.intro,small{color:var(--mute)}
+.controls{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+button,select,input{font:inherit}button,select,input[type=number]{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
+button{cursor:pointer;background:var(--btn)}button:hover{background:var(--btnh)}button:disabled{opacity:.45;cursor:default}input[type=number]{width:120px}
+#log-status{margin:18px 0 4px;font-size:13px;color:var(--mute)}small{display:block;font-size:12px}
+#log-timeline{margin-top:24px;display:grid;gap:16px}[hidden]{display:none!important}
+.log-card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--mute);border-radius:10px;padding:18px 22px;min-width:0;box-shadow:0 2px 5px #1e293b04}
+.log-card.message{border-left-color:var(--accent)}.log-card.command{border-left-color:var(--perm)}.log-card.error{border-left-color:var(--l3i)}.log-card.system{background:var(--btn);box-shadow:none}
+.log-card header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+h2{font-size:15px;line-height:1.4;margin:0}.number{font:12px ui-monospace,monospace;color:var(--mute)}
+.badge{font-size:12px;background:var(--btn);color:var(--mute);border-radius:20px;padding:2px 10px;margin-left:auto}
+.error .badge{background:var(--l3);color:var(--l3i)}.message,.preview{white-space:pre-wrap;overflow-wrap:anywhere}
+pre{font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;background:var(--bg);border:1px solid var(--line);padding:14px;border-radius:6px;tab-size:4}
+pre.command-line{color:var(--ink);background:var(--btn);border-color:var(--line)}details{margin-top:12px}summary{font-size:13px;color:var(--mute);cursor:pointer}details pre{max-height:65vh;overflow:auto}
+.changes{padding-left:22px;font-family:ui-monospace,monospace;font-size:13px}.empty{color:var(--mute);padding:24px;text-align:center}
+@media(max-width:650px){main{padding:18px 12px}.log-card{padding:14px}.controls{gap:10px}select{max-width:100%}h1{font-size:24px}.badge{margin-left:0}}
+</style></head><body><main>
+<nav><a href="/agents">← Журнал агентов</a><a href="/">Доска</a></nav>
+<h1>Ход работы агента: <span id="log-job"></span></h1>
+<p class="intro">Сообщения, команды и результаты в порядке выполнения. Длинный вывод и исходные события можно раскрыть в каждой карточке.</p>
+<div class="controls"><label>Вид <select id="log-view"><option value="formatted">Читаемый</option><option value="raw">Исходный текст</option></select></label><label>Файл <select id="log-file">
+<option value="prompt.txt">Полное задание — prompt.txt</option>
+<option value="events.jsonl" selected>Сообщения, команды и вывод — events.jsonl</option>
+<option value="stderr.log">Ошибки CLI — stderr.log</option>
+<option value="supervisor.log">Журнал запуска — supervisor.log</option>
+<option value="result.json">Результат — result.json</option>
+<option value="job.json">Контракт — job.json</option>
+<option value="schema.json">Схема результата — schema.json</option>
+<option value="state.json">Состояние — state.json</option>
+<option value="worker.json">Исполнитель — worker.json</option>
+<option value="receipt.json">Завершение — receipt.json</option>
+</select></label><button id="log-prev">Предыдущие 64 КиБ</button><button id="log-next">Следующие 64 КиБ</button><button id="log-reload">С начала</button>
+<label>С байта <input id="log-offset" type="number" min="0" step="1" value="0"></label><button id="log-jump">Перейти</button>
+<label><input type="checkbox" id="log-live" checked>Обновлять каждые 3 с</label>
+<a id="log-download">Скачать полный файл</a></div>
+<div id="log-status" role="status">Загрузка…</div>
+<small>Просмотр загружает по 64 КиБ; на странице хранится до 1 МиБ. Для всего файла используйте скачивание. Размер скачивания фиксируется на начало запроса.</small>
+<section id="log-timeline" aria-label="Ход работы агента"></section>
+<pre hidden id="log-content" tabindex="0" aria-label="Содержимое лога"></pre>
+<script src="/agent-logs.js" defer></script></main></body></html>
