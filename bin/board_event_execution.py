@@ -90,8 +90,10 @@ def enable(queue, enabled):
 def capacity_full(queue, saved, dispatcher):
     ids = {r['id'] for name in ('agents.json', 'agent-queue.json')
            for r in dispatcher.agents.running(journal_json(queue, queue / name, []))}
+    # An intent is not yet work: counting intents lets several of them block
+    # each other forever. Queued, running and reserved jobs take the places.
     for record in saved.values():
-        if record['status'] in LIVE:
+        if record['status'] in LIVE - {'intent'}:
             ids.add(record['job_id'])
         # Completed/superseded requests cannot reserve capacity through stale
         # diagnostic intents. Actual queued/running jobs are counted above.
@@ -99,7 +101,7 @@ def capacity_full(queue, saved, dispatcher):
             continue
         triage = record.get('triage') or {}
         for item in (triage, triage.get('repair') or {}, triage.get('runtime_preflight') or {}):
-            if item.get('status') in ('intent', 'queued') and item.get('job_id'):
+            if item.get('status') == 'queued' and item.get('job_id'):
                 path = dispatcher.job_dir(queue, item['job_id'])
                 state = journal_json(queue, path / 'state.json', {})
                 receipt = journal_json(queue, path / 'receipt.json', {})

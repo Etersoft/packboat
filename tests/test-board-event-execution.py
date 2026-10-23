@@ -306,6 +306,14 @@ class ExecutionTest(unittest.TestCase):
         with patch.object(execution.settings, 'package_dir', return_value=Path(self.spec['cwd'])):
             self.assertEqual(execution.make_contract(self.queue, record)['packages'], ['two'])
 
+    def test_intents_do_not_take_capacity(self):
+        dispatcher = execution.module('capacity_dispatcher', 'board-dispatcher.py')
+        intents = {str(n): {'status': 'intent', 'job_id': f'job-{n}'} for n in range(3)}
+        with patch.object(dispatcher.agents, 'limit', return_value=1):
+            self.assertFalse(execution.capacity_full(self.queue, intents, dispatcher))
+            intents['0']['status'] = 'queued'
+            self.assertTrue(execution.capacity_full(self.queue, intents, dispatcher))
+
     def test_linked_stuck_is_not_pending(self):
         self.append(kind='stuck', items=[{'line': 1, 'task': 42}])
         execution.enable(self.queue, True)
