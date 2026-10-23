@@ -17,8 +17,8 @@ Usage:
                                              model/type/prompt - nothing to decide, nothing to wait for
   board-agents.py queue                      the jobs still waiting
   board-agents.py stale [--report] [--json]  running agents with no sign of life for AGENT_STALE_MINUTES
-                                             (default 90): history/PKG.md, the package checkout's git,
-                                             its docker test, `note`; --report marks them and writes an
+                                             (default 90): start or explicit `note`; package file mtimes
+                                             are only work evidence; --report marks them and writes an
                                              agent-stale event once (the board runs it every 10 min) —
                                              the session checks the agent and restarts a dead one
   (every command takes [--queue UPDATE_QUEUE])
@@ -34,6 +34,7 @@ import argparse
 import json
 import re
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -82,9 +83,21 @@ def agent_packages(agent):
     return [w for w in re.findall(r'[\w.+-]+', agent.get('description', '')) if (history / f'{w}.md').exists()]
 
 
+def last_confirmation(agent):
+    """Last explicit registration/note; filesystem activity cannot confirm an executor is alive."""
+    times = [0]
+    for key in ('started', 'noted'):
+        try:
+            stamp = datetime.fromisoformat(agent.get(key, ''))
+            times.append(stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).timestamp())
+        except (TypeError, ValueError):
+            pass
+    return max(times)
+
+
 def last_activity(agent, directory):
-    """Unix time of the latest sign of life: start, note, history, the checkout's git, the docker test."""
-    times = [datetime.fromisoformat(agent[k]).timestamp() for k in ('started', 'noted') if agent.get(k)]
+    """Latest work evidence, including shared files; not proof of executor liveness."""
+    times = [last_confirmation(agent)]
     for name in agent_packages(agent):
         times.append(mtime(settings.history_dir() / f'{name}.md'))
         checkout = settings.package_dir(name)
@@ -97,20 +110,30 @@ def last_activity(agent, directory):
 
 
 def stale(directory, report=False):
-    """Running agents silent for longer than AGENT_STALE_MINUTES; report: mark them, one event each."""
+    """Unconfirmed registrations, not proven dead executors; report: mark them, one event each."""
     found, events = [], []
     limit_s, clock = stale_minutes() * 60, datetime.now(timezone.utc).timestamp()
-    with locked(directory / 'agents.json', []) as agents:
+    if report:
+        records = locked(directory / 'agents.json', [])
+    else:
+        try:
+            records = nullcontext(json.loads((directory / 'agents.json').read_text()))
+        except (OSError, ValueError):
+            records = nullcontext([])
+    with records as agents:
         for agent in agents:
             if agent.get('done'):
                 continue
-            last = last_activity(agent, directory)
+            last = last_confirmation(agent)
             if clock - last < limit_s:
-                agent.pop('stale', None)
+                if report:
+                    agent.pop('stale', None)
                 continue
             since = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec='seconds')
+            work = datetime.fromtimestamp(last_activity(agent, directory), timezone.utc).isoformat(timespec='seconds')
             row = {'id': agent['id'], 'description': agent.get('description', ''), 'packages': agent_packages(agent),
-                   'last_activity': since, 'minutes': int((clock - last) // 60)}
+                   'last_activity': since, 'minutes': int((clock - last) // 60),
+                   'reason': 'executor-unconfirmed', 'work_last_activity': work}
             found.append(row)
             if report and (agent.get('stale') or {}).get('since') != since:
                 agent['stale'] = {'since': since, 'reported': now()}
@@ -154,6 +177,10 @@ def take(directory, max_start=None):
             free = 1  # one new building agent at a time: its builds raise the load before the next one is judged
         rest = []
         for job in queue:
+            # CLI jobs have a separate process owner and completion protocol.
+            if job.get('executor') == 'codex-cli':
+                rest.append(job)
+                continue
             if (max_start is None or len(taken) < max_start) and (job.get('kind') in FREE_KINDS or free > 0):
                 if job.get('kind') not in FREE_KINDS:
                     free -= 1
@@ -243,7 +270,9 @@ def main():
     directory = args.directory or settings.require_queue()
 
     if args.command == 'enqueue':
-        with locked(directory / 'agent-queue.json', []) as queue:
+        with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
+            if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
+                sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py')
             queue[:] = [job for job in queue if job['id'] != args.id]
             queue.insert(0 if args.first else len(queue), {'id': args.id, 'description': args.description, 'packages': args.package,
                           'kind': args.kind, 'model': args.model, 'type': args.type,
@@ -259,7 +288,8 @@ def main():
         if args.json:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         for row in [] if args.json else rows:
-            print(f"{row['id']}: no sign of life for {row['minutes']} min (since {row['last_activity']}): {row['description']}")
+            print(f"{row['id']}: executor unconfirmed for {row['minutes']} min "
+                  f"(since {row['last_activity']}): {row['description']}")
         return 0
     if args.command == 'bump':
         with locked(directory / 'agent-queue.json', []) as queue:
@@ -300,24 +330,57 @@ def main():
             if reason:
                 print(f'host busy: {reason}', file=sys.stderr)
             return 0
-        if args.command == 'start':
-            if (args.kind not in FREE_KINDS and not args.force and args.id not in {a['id'] for a in running(agents)}
-                    and (len(running(agents)) >= limit() or busy_host())):
-                print(f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running) or host busy '
-                      f'({busy_host() or "no"}): enqueue {args.id} (board-agents.py enqueue) instead', file=sys.stderr)
-                return 4
-            agents[:] = [a for a in agents if a['id'] != args.id]
-            agents.append({'id': args.id, 'description': args.description, 'packages': args.package,
-                           'kind': args.kind, 'started': now()}
-                          | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}))
+        if args.command in ('start', 'done'):
+            # Match take()/enqueue()/dispatcher lock order and hold both locks until
+            # the transition is complete: no launcher may take a stale queued copy.
+            with locked(directory / 'agent-queue.json', []) as queue:
+                if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
+                    sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py; use recover to confirm completion')
+                job = next((j for j in queue if j['id'] == args.id), {})
+                if args.command == 'start':
+                    kind = args.kind or job.get('kind', '')
+                    if (
+                        kind not in FREE_KINDS
+                        and not args.force
+                        and args.id not in {a['id'] for a in running(agents)}
+                        and (len(running(agents)) >= limit() or busy_host())
+                    ):
+                        print(
+                            f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running) or host busy '
+                            f'({busy_host() or "no"}): enqueue {args.id} (board-agents.py enqueue) instead',
+                            file=sys.stderr,
+                        )
+                        return 4
+                    agent = dict(job) | {
+                        'id': args.id,
+                        'description': args.description,
+                        'packages': args.package or job.get('packages', []),
+                        'kind': kind,
+                        'started': now(),
+                    }
+                    if args.decision:
+                        agent['decision'] = decision_ref(directory, args.decision)
+                    agents[:] = [a for a in agents if a['id'] != args.id]
+                    agents.append(agent)
+                else:
+                    agent = next((a for a in agents if a['id'] == args.id), None)
+                    if not agent:
+                        if not job:
+                            sys.exit(f'no agent {args.id}')
+                        # An external worker can complete without a start registration.
+                        # Keep its queued evidence, without inventing a start time.
+                        agent = dict(job)
+                        agents.append(agent)
+                    for key, value in job.items():
+                        agent.setdefault(key, value)
+                    if not agent.get('done'):
+                        agent['done'] = now()
+                queue[:] = [j for j in queue if j['id'] != args.id]
         else:
             agent = next((a for a in agents if a['id'] == args.id), None)
             if not agent:
                 sys.exit(f'no agent {args.id}')
-            if args.command == 'note':
-                agent['note'], agent['noted'] = args.text, now()
-            else:
-                agent['done'] = now()
+            agent['note'], agent['noted'] = args.text, now()
         agents[:] = prune(agents)
     if args.command == 'done' and args.next:
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
