@@ -60,6 +60,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cache  # noqa: E402
+import host_env  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
 from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
@@ -3086,6 +3087,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {'error': 'cross-origin request rejected'})
         if not self.authenticate():
             return
+        host_env.refresh()  # buttons run gita/rpmbs over ssh; the service has no login agent
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         except ValueError:

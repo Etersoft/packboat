@@ -14,6 +14,16 @@ python3 scripts/board-dispatcher-service.py status
 python3 scripts/board-dispatcher-service.py stop
 ```
 
+In production the service runs as the systemd user unit
+`packboat-dispatcher.service` (with the board as `packboat.service`), installed by
+`scripts/install-services.sh`, so it does not depend on any Claude Code or Codex
+session and survives their exit. With the unit enabled, `start`/`stop` for the
+default queue go through `systemctl --user`; `run` is what the unit executes.
+`KillMode=process` keeps running workers and their supervisors across a restart.
+The unit has the installing user's PATH; `scripts/host_env.py` picks a live
+ssh-agent with keys before each job and each board action, since a service
+inherits no login agent.
+
 `run` runs in the foreground. `--queue /absolute/queue` before the command
 isolates a queue; `--codex /absolute/fake`
 and `--interval 5` support tests. Defaults use settings' queue and $TMPDIR/claude.

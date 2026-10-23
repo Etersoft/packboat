@@ -15,6 +15,7 @@ import time
 import threading
 import uuid
 
+import host_env
 import settings
 
 SCRIPT = Path(__file__).with_name('board-dispatcher-service.py').resolve()
@@ -474,6 +475,9 @@ def serve(args, queue):
         return 0
 
 
+UNIT = 'packboat-dispatcher.service'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--queue', type=Path)
@@ -492,6 +496,12 @@ def main():
     if args.command == 'run':
         # Foreground identity is pinned by starttime and script; detached runs also use a token.
         return serve(args, queue)
+    if args.queue is None and host_env.systemd_unit(UNIT):
+        # The service runs under systemd (install-services.sh), independent of any
+        # agent session: start/stop go through systemctl, never a detached copy.
+        code = host_env.systemctl(args.command, UNIT)
+        print(json.dumps(get_service_status(queue)))
+        return code
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
     state = read(path / 'state.json', {})

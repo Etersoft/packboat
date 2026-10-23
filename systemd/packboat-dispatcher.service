@@ -1,0 +1,16 @@
+[Unit]
+Description=Packboat dispatcher (board events and CLI workers)
+After=network-online.target
+
+[Service]
+WorkingDirectory=@REPO@
+Environment=PATH=@PATH@
+ExecStart=/usr/bin/python3 @REPO@/scripts/board-dispatcher-service.py run
+# Workers and their supervisors outlive a restart of the service: they keep
+# their package reservations and completion receipts.
+KillMode=process
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

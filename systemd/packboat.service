@@ -1,0 +1,13 @@
+[Unit]
+Description=Packboat web board
+After=network-online.target
+
+[Service]
+WorkingDirectory=@REPO@
+Environment=PATH=@PATH@
+ExecStart=/usr/bin/python3 @REPO@/scripts/review-board.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

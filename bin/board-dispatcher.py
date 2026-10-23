@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import settings
+import host_env
 import package_checkout
 import package_worker_context
 from jsonstore import locked
@@ -319,6 +320,7 @@ def supervise(path, lock_fd, executable):
                 receipt.update(exit_code=0, finished=agents.now(), model_started=False)
                 write(path / 'receipt.json', receipt)
                 return 0
+        host_env.refresh(max_age=0)
         env = dict(os.environ)
         with (path / 'prompt.txt').open() as prompt, (path / 'events.jsonl').open('w') as events, \
                 (path / 'stderr.log').open('w') as errors:

@@ -154,10 +154,17 @@ def start():
     return 1
 
 
+UNIT = 'packboat.service'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('start', 'stop', 'restart', 'status'))
     action = parser.parse_args().action
+    import host_env
+    if action != 'status' and host_env.systemd_unit(UNIT):
+        # The board runs as a systemd user service: never start a second copy beside it.
+        return host_env.systemctl(action, UNIT)
     if action == 'stop':
         return stop()
     if action == 'restart':
