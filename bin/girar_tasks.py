@@ -104,6 +104,28 @@ def _details(tasks, fresh=False):
     return result
 
 
+def _package_membership(task):
+    """Comparable complete membership, or None for an ambiguous API record.
+
+    Removed subtask slots contain only userid (the full API expands null fields).
+    An active but unnamed/unknown subtask must never authorize removing packages.
+    """
+    subtasks = task.get('subtasks')
+    if not isinstance(subtasks, dict) or not subtasks:
+        return None
+    members = {}
+    for number, sub in subtasks.items():
+        kind = sub.get('type')
+        if not any(sub.get(k) for k in ('type', 'pkgname', 'dir', 'tag_name', 'srpm', 'copy_repo')):
+            continue  # deleted slot, not an active repo subtask
+        package = sub.get('pkgname') or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+        if kind not in ('repo', 'srpm', 'copy', 'delete') or not package:
+            return None
+        members[str(number)] = (kind, package, sub.get('tag_name') or '',
+                                sub.get('srpm') or '', sub.get('copy_repo') or '')
+    return members or None
+
+
 def _row(task, full=None, unmet=None):
     subtasks = (full or task).get('subtasks') or {}
     attempt = str(task['try']) if task.get('iter', 0) <= 1 else f"{task['try']}.{task['iter']}"
@@ -135,13 +157,18 @@ def _row(task, full=None, unmet=None):
                 words.append(srpm or package)
         elif package:
             words.append(package)
-        items.append({'id': int(number), 'type': kind, 'pkgname': package, 'tag': tag, 'dir': sub.get('dir'),
+        version = f"{sub['version']}-{sub['release']}" if sub.get('version') and sub.get('release') else None
+        items.append({'id': int(number), 'type': kind, 'pkgname': package, 'tag': tag, 'version': version, 'dir': sub.get('dir'),
                       'srpm': sub.get('srpm'), 'copy_repo': sub.get('copy_repo'), 'approved_by': approved,
                       'disapproved_by': sub.get('disapproved_by') or [], 'need': need, 'build': sub.get('build') or {}})
+    membership = _package_membership(task)
+    complete = bool(full and membership and membership == _package_membership(full)
+                    and set(task['subtasks']) == set(full['subtasks']))
     return {'task': task['id'], 'state': task['state'], 'try': attempt, 'branch': task['repo'],
             'subtasks': ' '.join(words), 'owner': task.get('owner'), 'created': task.get('created'),
             'build_time': task.get('build_time'), 'message': task.get('message'),
-            'test_only': bool(task.get('test_only')), 'depends': (full or {}).get('depends') or task.get('depends') or [], 'items': items}
+            'test_only': bool(task.get('test_only')), 'depends': (full or {}).get('depends') or task.get('depends') or [],
+            'items': items, 'packages_complete': complete}
 
 
 def task_rows(user=USER, state=None, repo=None, fresh=False):
