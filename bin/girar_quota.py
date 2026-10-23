@@ -75,6 +75,37 @@ def quotas(fresh=False, cached_only=False):
     return rows
 
 
+SIZE_UNITS = {'': 1 / 1048576, 'K': 1 / 1024, 'M': 1, 'G': 1024}
+
+
+def listing_mb(url):
+    """Total size (MB) of the files in an Apache directory listing; 0 when it is missing."""
+    try:
+        text = cache.cached('girar-task-listing', url, lambda: cache.eget(url), text=True, ttl=3600)
+    except cache.Unavailable:
+        return 0.0
+    return sum(float(n) * SIZE_UNITS[u] for n, u in re.findall(r'<td align="right">\s*([\d.]+)([KMG]?)\s*</td>', text))
+
+
+def task_size_mb(task):
+    """Estimated size of a girar task on gyle: its built RPMs (all arches) and src.rpm (build/repo/*)."""
+    base = f'https://git.altlinux.org/tasks/{task}/build/repo/'
+    dirs = ['SRPMS.task/'] + [f'{arch}/RPMS.task/' for arch in ('x86_64', 'i586', 'aarch64', 'noarch')]
+    return round(sum(listing_mb(base + d) for d in dirs), 1)
+
+
+def biggest_tasks(user=None, top=10):
+    """The TOP biggest girar tasks of USER (any branch, not DONE): [{task, state, branch, subtasks, mb}]."""
+    from concurrent.futures import ThreadPoolExecutor
+    from girar_tasks import task_rows
+    rows = [r for r in (task_rows(user) if user else task_rows()) if r.get('state') not in ('DONE', 'DELETED')]
+    with ThreadPoolExecutor(8) as pool:
+        sizes = list(pool.map(lambda r: task_size_mb(r['task']), rows))
+    found = [{'task': r['task'], 'state': r['state'], 'branch': r.get('branch'), 'subtasks': r.get('subtasks', ''),
+              'created': r.get('created'), 'mb': size} for r, size in zip(rows, sizes)]
+    return sorted(found, key=lambda x: -x['mb'])[:top]
+
+
 def main():
     netlog.enable()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
