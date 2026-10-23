@@ -1,0 +1,138 @@
+"""Prompts for package workers started from board events.
+
+A worker gets a short working recipe: the goal, what the supervisor already
+prepared, the steps with exact commands, when to ask the user and what counts
+as done. Restrictions stay in the dispatcher header and the contract fields.
+"""
+import json
+
+import settings
+
+KIND_TITLE = {
+    'ftbfs-fix': 'исправление FTBFS',
+    'build-order': 'сборка по заказу',
+    'rework': 'переделка задачи',
+    'decision': 'указание пользователя',
+}
+
+KIND_SCOPE = {
+    'ftbfs-fix': 'Исправить сборку только этого пакета и отправить его в test-only задачу girar.',
+    'build-order': 'Собрать или обновить только этот пакет по заказу и отправить в test-only задачу girar.',
+    'rework': 'Сделать только запрошенную переделку этой задачи и переотправить пакет в ту же задачу girar.',
+    'decision': 'Выполнить указание из ответа пользователя на доске для этого пакета.',
+}
+
+KIND_STEPS = {
+    'ftbfs-fix': (
+        '3. Работа. Причину ищи в логе сборки только grep-ом (±20 строк). Порядок: сначала '
+        'новейшая версия апстрима (`rpmrb -U ВЕРСИЯ`), если она чинит сборку; иначе — патч '
+        '(отдельным коммитом перед spec-коммитом) или правка spec. Release поднимается одной '
+        'записью changelog (`add_changelog`).\n'
+    ),
+    'build-order': (
+        '3. Работа. Если пакет уже есть в Sisyphus — обновить до новейшей версии апстрима '
+        '(`rpmrb -U ВЕРСИЯ`; без `-U` rpmrb сам отправит пакет, так нельзя). Если пакета нет — '
+        'собрать новый по роли build ниже. Текст заказа уточняет, что именно нужно; '
+        'если он противоречит правилам, задай вопрос (см. «Когда спрашивать»).\n'
+    ),
+    'rework': (
+        '3. Работа. Сделай ровно то, что просит текст переделки, ничего сверх. Проверь задачу: '
+        '`gita show ЗАДАЧА`. Если она ещё не DONE — релиз не выпущен: spec правь через `gamend` '
+        '(тот же Release), исходники и патчи — отдельными коммитами перед spec-коммитом. '
+        'Если задача уже DONE — новый Release и новая задача.\n'
+    ),
+}
+
+
+def decision_step(event):
+    return (
+        f'3. Работа. На вопрос «{event.get("title", "")}» пользователь ответил своим текстом: '
+        f'«{event.get("text", "")}». Сделай ровно то, что сказано в ответе; полный текст вопроса — '
+        'в карточке ниже (decisions). Если для этого пакета уже есть задача girar и она не DONE — '
+        'правка идёт в неё (`gamend`, `rpmbs -B -a ЗАДАЧА -F`), иначе — новый Release и `rpmbs -B -u`. '
+        'Если ответ не требует изменения пакета, запиши его в history и заверши done.\n'
+    )
+
+
+def package_prompt(kind, package, event, record, queue, repo, role):
+    """Return (prompt, scope) for a package-build worker."""
+    task = event.get('task')
+    decision = (f'{repo}/scripts/board-decision.py add --source-event {record["sha256"]} '
+                f'--source-job {record["job_id"]} --package {package}'
+                + (f' --task {task}' if task else '')
+                + f' --title ... --text ... --option РЕКОМЕНДУЕМЫЙ --option ... {queue}')
+    if kind == 'rework' and task:
+        send = (f'`rpmbs -B -a {task} -F` — переотправка в ту же задачу {task} (если она ещё не DONE). '
+                'Новую задачу (`rpmbs -B -u`) не создавай')
+    else:
+        send = '`rpmbs -B -u` (src.rpm-пакет — `rpmbs -B -u -S`)'
+    if settings.get('PACKAGE_WORKER_SANDBOX') == 'danger-full-access':
+        access = ('- Есть сеть, gear/gitery, hasher, docker и запись в каталог пакета и в репозиторий '
+                  f'Packboat {repo}. Если команда упала из-за доступа, повтори её один раз; '
+                  'если снова не вышло — это blocked с точной командой и текстом ошибки.\n')
+    else:
+        access = ('- Работа идёт в sandbox: сеть и запись вне каталога пакета могут быть закрыты. '
+                  'Первая же такая ошибка — blocked с точной командой и текстом ошибки, без обходов.\n')
+    prompt = (
+        f'# Задание: {KIND_TITLE[kind]} — {package}\n\n'
+        f'Запрос с доски Packboat (строка {record["line"]} журнала, отпечаток {record["sha256"]}):\n'
+        + json.dumps(event, ensure_ascii=False) + '\n\n'
+        f'Цель: {KIND_SCOPE[kind]} Ответ и все тексты для человека — по-русски.\n\n'
+        '## Что уже готово\n'
+        '- Текущий каталог — git-репозиторий пакета, подготовленный супервизором. '
+        'Не клонируй заново и не создавай вложенный каталог.\n'
+        + access +
+        '- Карточка задачи (решения человека, комментарии, баги) — в конце промпта.\n'
+        f'- Правила: прочитай один раз {repo}/docs/instructions/packaging.md и '
+        f'{repo}/docs/instructions/minimum.md. Роль ниже уже в промпте — не перечитывай её. '
+        'Из docs/ читай только нужный раздел (`grep -n "^## " ФАЙЛ`, затем этот кусок).\n\n'
+        '## Шаги\n'
+        '1. `gpull gear`, затем `BASE=$(git rev-parse HEAD)` — запомни BASE для ревью.\n'
+        '2. Проверь, что запрос ещё актуален: нет ли уже новой версии/исправления в Sisyphus, '
+        f'нет ли другой задачи girar на этот пакет (`{repo}/scripts/girar_tasks.py`). '
+        'Устарел — заверши со статусом done и доказательством, ничего не собирая.\n'
+        + (decision_step(event) if kind == 'decision' else KIND_STEPS[kind]) +
+        f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh -i`. '
+        'Логи — только grep. Три неудачных цикла подряд — остановись и задай вопрос.\n'
+        '5. Проверки перед отправкой. Хуков Claude Code здесь нет — запусти всё сам, '
+        'каждая проверка должна пройти:\n'
+        f'   - `{repo}/scripts/review-task.sh . $BASE`\n'
+        f'   - `{repo}/scripts/changelog-lint.py {package}.spec` (или имя spec из «Runtime checkout facts»)\n'
+        f'   - `{repo}/scripts/patch-audit.py .`\n'
+        f'   - `{repo}/scripts/bugs-addressed.py {package}`\n'
+        f'   - `{repo}/scripts/package-source.py {package}` — gear или src.rpm\n'
+        f'   - `{repo}/scripts/package-docker-test.sh {package} last` и свой тест пакета '
+        f'(`{repo}/scripts/test-findings.py specific {package}`; нет теста — напиши его по роли)\n'
+        f'6. Отправка: {send}. Отдельный `gpush` не нужен и запрещён: rpmbs сам ставит тег, '
+        'пушит и создаёт или обновляет задачу. Никогда `gita commit` и `rpmbs -G`.\n'
+        f'7. Карточка: `{repo}/scripts/board-card.py ЗАДАЧА --package "{package} СТАРАЯ -> НОВАЯ" '
+        '--dir . --level version|spec|rework --comment "что изменено, тесты, риски"`, '
+        f'затем `{repo}/scripts/queue-sync-tasks.py {queue}`.\n'
+        f'8. Запиши в `{repo}/history/{package}.md`, что сделано, почему, номер задачи и тесты.\n\n'
+        '## Когда спрашивать человека\n'
+        'Если дальше нельзя без решения человека — не останавливайся с blocked, а задай вопрос:\n'
+        f'`{decision}`\n'
+        'Вопрос — абзацами: что случилось, что проверено, варианты; рекомендуемый вариант первым. '
+        'Верни needs-input и ID вопроса в next_action. Ответ, который уже есть на карточке, '
+        'применяй и не спрашивай снова. Типичные случаи:\n'
+        '- пакет чужой по ACL (в том числе @nobody): продолжай работу и спроси только, '
+        'оформлять ли как NMU (Release через точку); ответ примени до записи changelog;\n'
+        '- подпись GPG не работает при отправке: вопрос «выполни `! rpmbs -G`» с номером '
+        'пакета и попытки; есть неотвеченный такой же вопрос — используй его, на уже '
+        'исполненный ответ при новой ошибке — новый вопрос. Ошибка sandbox при доступе '
+        'к gpg-agent сама по себе не значит, что пароль истёк;\n'
+        '- нужна более старая версия зависимости, смена схемы исходников, удаление пакета, '
+        'пересборка зависимых — это решения человека.\n\n'
+        '## Итог\n'
+        '- done — задача girar создана или обновлена, карточка заведена, история записана; '
+        'или запрос устарел (с доказательством).\n'
+        '- needs-input — вопрос заведён на доске (ID в next_action).\n'
+        '- blocked — только если препятствие не снимается ни тобой, ни ответом человека '
+        '(например, нет сети после повтора). В summary — на каком шаге, точная команда и ошибка.\n'
+        '- failed — сломалось что-то в самой автоматике (скрипт Packboat упал).\n'
+        'В summary всегда: что сделано, на каком шаге остановился, номер задачи girar, если есть.\n'
+    )
+    if package in {'node', 'node24'}:
+        prompt += ('\nДля Node: менять подчинённые библиотеки можно только свои (ACL и зависимость '
+                   'подтверждены); без этого — вопрос на доске. Само обновление Node это не запрещает.\n')
+    return prompt, KIND_SCOPE[kind]

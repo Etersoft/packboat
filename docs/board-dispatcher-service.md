@@ -251,7 +251,14 @@ only that package), with the existing workspace-write sandbox. Authorized
 record required queue/history updates. No external STATE_DIR, cache or parent
 directory is added. Network and approval policy stay unchanged: other unavailable
 paths or approvals must produce a precise blocker. No Codex configuration is modified.
-Routine work uses Luna low; code/patch writing follows the required Astra delegation.
+Package workers (`ftbfs-fix`, `build-order`, `rework`) use Luna medium with a
+Russian step recipe from `scripts/worker_prompts.py`: what the supervisor
+prepared, exact commands (`hasher-build.py`, the pre-send checks that Claude Code
+hooks would run, `rpmbs -B -u` or `rpmbs -B -a TASK -F` for a rework, `board-card.py`),
+when to ask through `board-decision.py` instead of blocking, and what counts as
+done. A separate `gpush` is forbidden: `rpmbs` tags, pushes and submits. Bug
+replies and check orders stay on Luna low; code/patch writing follows the
+required Astra delegation.
 Node-specific subordinate-library ownership restrictions apply only to Node work.
 
 The events page/API, waiter and stuck check share receipt-aware pending semantics:
