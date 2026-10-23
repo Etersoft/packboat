@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline regression tests for board waiting and bounded queue dispatch."""
+import settings
 import contextlib
 import importlib.util
 import io
@@ -24,7 +25,7 @@ agents = module('board-agents')
 
 class BoardWaitTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.clock = 1_800_000_000

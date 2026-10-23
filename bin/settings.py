@@ -214,6 +214,12 @@ class Settings:
         """Per-user private tmp of ALT (pam_mktemp): $TMPDIR, else /tmp/.private/USER."""
         return Path(os.environ.get('TMPDIR') or f'/tmp/.private/{getpass.getuser()}')
 
+    def tmp_dir(self):
+        """Disposable agent work under $TMPDIR/claude; inherit TMPDIR unchanged."""
+        directory = self.tmp_base() / 'claude'
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
     def hasher_dir(self):
         return self.path('HASHER_DIR') or self.tmp_base() / 'hasher-sisyphus-64'
 
@@ -268,10 +274,11 @@ orders_file = SETTINGS.orders_file
 build_plan_file = SETTINGS.build_plan_file
 queues, latest_queue, update_queue = SETTINGS.queues, SETTINGS.latest_queue, SETTINGS.update_queue
 require_queue = SETTINGS.require_queue
+tmp_dir = SETTINGS.tmp_dir
 tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
 
 DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
-           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'hasher_dir')
+           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'hasher_dir', 'tmp_dir')
 
 
 def show(value):

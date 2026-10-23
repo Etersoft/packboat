@@ -21,7 +21,7 @@ rdeps = board.RDEPS
 
 class Rdeps(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=settings.get('TMP_DIR'))
+        self.tmp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         self.addCleanup(self.tmp.cleanup)
         self.queue = Path(self.tmp.name)
         self.board = board.Board(self.queue)

@@ -15,7 +15,7 @@ import upstream_prs
 
 class PrCache(unittest.TestCase):
     def test_deadline_survives_failed_refresh_and_changes_after_success(self):
-        with tempfile.TemporaryDirectory(dir=settings.get('TMP_DIR')) as tmp, \
+        with tempfile.TemporaryDirectory(dir=settings.tmp_dir()) as tmp, \
                 patch.object(cache, 'ROOT', Path(tmp)), \
                 patch.object(upstream_prs, 'GITHUB_USER', 'demo'), \
                 patch.dict(cache.TTL, {'github-prs': 17}), \

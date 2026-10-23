@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline regression tests for mentee task loading and cache failures."""
+import settings
 import importlib.util
 import tempfile
 import threading
@@ -82,7 +83,7 @@ class MenteesTest(unittest.TestCase):
         self.assertEqual(result['errors'], [])
 
     def test_listing_cache_and_failure_backoff(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(cache, 'ROOT', Path(directory)), \
+        with tempfile.TemporaryDirectory(dir=settings.tmp_dir()) as directory, patch.object(cache, 'ROOT', Path(directory)), \
                 patch.object(girar_tasks, 'taskoteka', return_value=[]) as source:
             self.assertEqual(girar_tasks.full_tasks('a'), [])
             self.assertEqual(girar_tasks.full_tasks('a'), [])

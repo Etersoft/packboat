@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests of scripts/cache.py: TTL, failure backoff, stale value on failure, refresh, memo."""
+import settings
 import os
 import sys
 import tempfile
@@ -31,7 +32,7 @@ def age(path, seconds):
 
 class CacheTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         patcher = patch.object(cache, 'ROOT', Path(self.temp.name))
         patcher.start()
         self.addCleanup(patcher.stop)

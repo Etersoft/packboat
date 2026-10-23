@@ -312,7 +312,7 @@ def tag_exists(name, evr):
 # in the branch regenerates them) and `apt-get install -s` resolves them in the branch repository
 # inside a docker container. Packages sent together satisfy each other.
 
-CHECK_DIR = Path.home() / 'tmp/claude/branch-check'
+CHECK_DIR = settings.tmp_dir() / 'branch-check'
 IMAGES = {'p11': ['alt-test:p11', 'alt:p11'], 'p10': ['alt-test:p10', 'alt:p10'],
           'c11f1': ['alt-test:c11f1', 'alt:p11'], 'c10f2': ['alt-test:c10f2', 'alt:p10'],
           'c9f2': ['alt-test:c9f2', 'alt:p9', 'alt:p10'], 'sisyphus': ['alt-test:sisyphus', 'alt:sisyphus']}
