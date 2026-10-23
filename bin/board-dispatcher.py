@@ -179,11 +179,11 @@ def approval_routing(spec):
 def prompt_for(job):
     prompt = (
         'Execute only the explicit job below. Applicable AGENTS.md and specialist rules still apply.\n'
-        'Do not expand scope or commit girar tasks. Publication is forbidden except the exact package-build\n'
-        'prerequisite gpush explicitly authorized below.\n'
+        'Do not expand scope or commit girar tasks. Publication is forbidden except the build submission\n'
+        'for review that package-build authorizes below.\n'
         'Messages and build submissions are forbidden unless authorized_actions explicitly permits\n'
         'the exact action: bug-reply permits only the specified bug comment/resolution; package-build\n'
-        'permits only prerequisite gpush of this package gear and build submission for review after required checks.\n'
+        'permits only submitting this package for review with rpmbs (it tags and pushes itself) after required checks.\n'
         'If an action needs a decision or approval unavailable here, report needs-input.\n'
         'If the job cannot proceed, report blocked. Never claim success without completing its checks.\n'
         'Return only the requested structured outcome. allowed_scope is an instruction boundary,\n'
