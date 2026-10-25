@@ -4768,6 +4768,9 @@ load();setInterval(load,600000);setInterval(updatePrCache,1000);
 
 ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Заказы</title>') + r"""
 .ord td{vertical-align:top;font-size:14px}.oq{margin:8px 0 0;padding:8px 10px;border:1px solid var(--warn,#c80);border-radius:8px;background:var(--card)}.oq .txt{margin:4px 0;font-size:13px}.oq textarea{width:100%;min-height:48px;margin:6px 0 4px}.oqo{display:flex;flex-wrap:wrap;gap:6px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
+.ord tr.hl>td{background:color-mix(in srgb,var(--accent) 22%,var(--card));border-top:3px solid var(--accent);border-bottom:3px solid var(--accent)}
+.ord tr.hl>td:first-child{border-left:5px solid var(--accent);font-weight:800}
+.ord tr.hl>td:last-child{border-right:3px solid var(--accent)}
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
 .orderform input,.orderform textarea,.orderform select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .orderform textarea{min-height:70px}.plan{margin:0 0 22px}.plan h2,main>h2{font-size:18px;margin:10px 0 6px}.orderform .actions{display:flex;gap:10px;align-items:center}
