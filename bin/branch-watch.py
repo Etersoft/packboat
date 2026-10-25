@@ -145,21 +145,8 @@ def package_dir(name, cards):
         for directory in card.get('dirs', []):
             if Path(directory).name == name:
                 return Path(directory)
-    return package_dirs().get(name)
+    return settings.package_dir(name)
 
-
-@functools.lru_cache(maxsize=1)
-def package_dirs():
-    """{name: checkout} from PACKAGE_ROOT/dirs.cache (lines «./CATEGORY/NAME/.git»), read once per run."""
-    root = settings.path('PACKAGE_ROOT')
-    found = {}
-    try:
-        for line in (root / 'dirs.cache').read_text().splitlines() if root else ():
-            if line.endswith('/.git'):
-                found.setdefault(line[:-5].rsplit('/', 1)[-1], root / line[2:-5])
-    except OSError:
-        pass
-    return found
 
 
 def spec_text(name, directory):

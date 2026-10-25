@@ -223,42 +223,21 @@ class Settings:
     def hasher_dir(self):
         return self.path('HASHER_DIR') or self.tmp_base() / 'hasher-sisyphus-64'
 
-    def package_dir(self, name):
-        """Local checkout of package NAME: PACKAGE_EXTRA_ROOTS/NAME first, then PACKAGE_ROOT/CATEGORY/NAME, else the shallowest match in
-        PACKAGE_ROOT/dirs.cache (what dirs_search.sh reads; deeper ones are old copies like DONE.1.39/NAME);
-        None when there is none."""
-        # roots the user keeps some packages in instead of PACKAGE_ROOT (the wine family: ~/Projects/WINE/NAME) win
-        for extra in self.get_list('PACKAGE_EXTRA_ROOTS'):
-            candidate = Path(extra).expanduser() / name
-            if (candidate / '.git').exists():
-                return candidate
-        root = self.path('PACKAGE_ROOT')
-        if not root:
-            return None
-        found = next((d for d in sorted(root.glob(f'*/{name}')) if (d / '.git').exists()), None)
+    def package_dirs(self, name):
+        """Exact indexed matches; additional configured roots take precedence."""
+        import project_index
+        extra = [Path(p).expanduser() / name for p in self.get_list('PACKAGE_EXTRA_ROOTS')]
+        found = [p for p in extra if (p / '.git').exists()]
         if found:
             return found
-        hit = self._dirs_index(root).get(name)
-        return root / hit if hit else None
+        root = self.path('PACKAGE_ROOT')
+        return [root / p for p in project_index.search(root, name, exact=True)
+                if (root / p / '.git').exists()] if root else []
 
-    def _dirs_index(self, root):
-        """{name: shallowest PATH} from PACKAGE_ROOT/dirs.cache, parsed once per change of the file (the board asks
-        for hundreds of packages a minute; reading the whole cache each time cost a CPU)."""
-        cache = root / 'dirs.cache'
-        try:
-            stamp = cache.stat().st_mtime
-        except OSError:
-            return {}
-        if getattr(self, '_dirs', (None,))[0] != (cache, stamp):
-            index = {}
-            for line in cache.read_text(errors='replace').splitlines():
-                if line.endswith('/.git'):
-                    path = line[2:-5]
-                    name = path.rsplit('/', 1)[-1]
-                    if name not in index or path.count('/') < index[name].count('/'):
-                        index[name] = path
-            self._dirs = ((cache, stamp), index)
-        return self._dirs[1]
+    def package_dir(self, name):
+        """Preferred checkout from the shared index, without a directory scan."""
+        found = self.package_dirs(name)
+        return min(found, key=lambda p: (len(p.parts), str(p))) if found else None
 
 
 SETTINGS = Settings.load()

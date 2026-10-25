@@ -7,7 +7,7 @@
       @norebuild ACL users skipped), started test-only with the message "test rebuild".
       More than RDEPS_TASK_MAX consumers (settings, default 100; perl-podlators has ~1000) is refused
       with exit code 5 unless --force: that is a decision for the user, not a button press.
-      src.rpm subtasks of MAIN are re-sent from the local package dir (DIRS_SEARCH / PACKAGE_ROOT) with
+      src.rpm subtasks of MAIN are re-sent from the local package dir (shared project index) with
       `rpmbs -B -a TASK -S` when its HEAD is the same version-release; otherwise listed as skipped.
   rdeps-task.py status [MAIN...]   state of the test tasks and the consumers that failed to build
   rdeps-task.py cleanup            `gita rm` the test task once MAIN is DONE (or gone)
@@ -47,16 +47,7 @@ def gita(*args):
 
 
 def package_dir(name):
-    """Local checkout of NAME: DIRS_SEARCH scripts, else PACKAGE_ROOT/*/NAME."""
-    for script in settings.get_list('DIRS_SEARCH'):
-        result = subprocess.run([script, name], capture_output=True, text=True, cwd=Path(script).parent)
-        for line in result.stdout.split():
-            path = (Path(script).parent / line).resolve()
-            if path.name == name and (path / '.git').exists():
-                return path
-    root = settings.path('PACKAGE_ROOT')
-    found = sorted(root.glob(f'*/{name}')) if root else []
-    return found[0] if found else None
+    return settings.package_dir(name)
 
 
 def describe(path):
