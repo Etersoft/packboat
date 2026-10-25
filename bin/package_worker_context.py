@@ -9,6 +9,8 @@ POLICY = '''Package worker information boundary:
 DO NOT read, search, summarize or reconstruct agent journals or previous CLI runs.
 This includes evidence/cli-jobs, evidence/cli-inputs, events.jsonl, supervisor logs,
 agent-log HTTP endpoints and previous agents' prompts/transcripts, even to debug a blocker.
+Do not read review-board.json or its archive directly.
+To retrieve a full exact request or answer use python3 scripts/board-context.py --event SHA or --decision ID (absolute script path from the repository), never grep the board JSON. Invoke this Python script through python3; execute permission is not required.
 Work from the task card snapshot below: request, comments, operator decisions and
 linked package artifacts. Missing facts must be obtained from the package itself or
 reported on the card, never recovered from agent journals. Build/test logs are allowed.
