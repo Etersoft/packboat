@@ -112,7 +112,7 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'7. Карточка: `{repo}/scripts/board-card.py ЗАДАЧА --package "{package} СТАРАЯ -> НОВАЯ" '
         '--dir . --level version|spec|rework --comment "что изменено, тесты, риски"`, '
         f'затем `{repo}/scripts/queue-sync-tasks.py {queue}`.\n'
-        f'8. Запиши в `{repo}/history/{package}.md`, что сделано, почему, номер задачи и тесты.\n\n'
+        f'8. Запиши в `{repo}/history/{package}.md`, что сделано, почему, номер задачи и тесты. Каждую запись начинай с даты и времени `YYYY-MM-DD HH:MM UTC` (текущее время получи командой `date -u`).\n\n'
         '## Когда спрашивать человека\n'
         'Если дальше нельзя без решения человека — не останавливайся с blocked, а задай вопрос:\n'
         f'`{decision}`\n'
