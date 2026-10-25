@@ -160,10 +160,23 @@ class CheckoutTests(unittest.TestCase):
         path = self.repo(self.root / 'other/sample')
         checkout.git(path, 'remote', 'rename', 'gear', 'git.alt')
         self.presence_mock.return_value = True
-        with patch.object(checkout, 'run_clone') as run:
+        with patch.object(checkout, 'run_clone', return_value=1) as run:
             with self.assertRaisesRegex(checkout.CheckoutError, 'gear is missing'):
                 checkout.synchronize(path, 'sample', self.log)
-        run.assert_not_called()
+        self.assertEqual([c.args[0] for c in run.call_args_list], [['gremote', '-o']])
+
+    def test_existing_package_missing_gear_adds_it_with_gremote(self):
+        path = self.repo(self.root / 'other/sample')
+        checkout.git(path, 'remote', 'rename', 'gear', 'git.alt')
+        self.presence_mock.return_value = True
+
+        def run_clone(argv, cwd, env, log, timeout):
+            if argv == ['gremote', '-o']:
+                checkout.git(cwd, 'remote', 'add', 'gear', 'git.alt:/gears/s/sample.git')
+            return 0
+        with patch.object(checkout, 'run_clone', side_effect=run_clone) as run:
+            checkout.synchronize(path, 'sample', self.log)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [['gremote', '-o'], ['gpull', '-r', 'gear']])
 
     def test_existing_package_accepts_gremote_ssh_url(self):
         path = self.repo(self.root / 'other/sample')

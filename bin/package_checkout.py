@@ -51,10 +51,13 @@ def synchronize(path, name, log):
     if not in_sisyphus(name):
         print(f'[checkout] {name} absent from Sisyphus: no gear pull required', file=log, flush=True)
         return
-    remotes = git(path, 'remote').splitlines()
-    if 'gear' not in remotes:
-        raise CheckoutError(f'{name} exists in Sisyphus but gear is missing; restore the canonical remote. '
-                            'git.alt/origin are not substitutes')
+    if 'gear' not in git(path, 'remote').splitlines():
+        # gremote -o asks girar for the package repository (/gears or /srpms) and adds it as gear
+        print(f'[checkout] {name} has no gear remote; running gremote -o', file=log, flush=True)
+        code = run_clone(['gremote', '-o'], path, dict(os.environ, GIT_TERMINAL_PROMPT='0'), log, timeout=180)
+        if code or 'gear' not in git(path, 'remote').splitlines():
+            raise CheckoutError(f'{name} exists in Sisyphus but gear is missing and gremote -o failed '
+                                f'(exit {code}); git.alt/origin are not substitutes')
     remote = git(path, 'remote', 'get-url', 'gear')
     parsed = urlsplit(remote)
     host, remote_path = parsed.hostname, parsed.path
