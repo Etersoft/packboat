@@ -1,7 +1,66 @@
 """Positive completion evidence for event receipts and their reminder chains."""
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+def link_branch(queue, identifiers, api, apply=False):
+    """Link a never-started notification to exact existing branch submissions."""
+    from girar_tasks import task_full
+    if len(identifiers) < 2:
+        raise ValueError('Specify notification job ID and existing target task IDs')
+    job, *targets = identifiers
+    with api.locked(api.root(queue) / 'control.json', {}):
+        matches = [r for r in api.records(queue).values() if r['job_id'] == job]
+        if len(matches) != 1:
+            raise ValueError('No unique notification')
+        record = matches[0]
+        event = record['event']
+        if (event.get('kind') != 'branch-bug-sends' or record.get('contract')
+                or record['status'] not in ('blocked', 'linked')
+                or (queue / 'evidence/cli-jobs' / job).exists()):
+            raise ValueError('Only a never-started branch notification can be linked')
+        source = task_full(event['task'])
+        if source.get('repo') != 'sisyphus' or source.get('state') not in ('DONE', 'TESTED'):
+            raise ValueError('Source task is not verified TESTED/DONE in Sisyphus')
+
+        def releases(task):
+            result = {}
+            for sub in task.get('subtasks', {}).values():
+                package = sub.get('pkgname')
+                if not package:
+                    continue
+                if re.fullmatch(r'[0-9a-f]{40}', sub.get('tag_id') or ''):
+                    result[package] = ('tag', sub['tag_id'])
+                elif sub.get('version') and sub.get('release'):
+                    result[package] = ('evr', sub.get('epoch') or 0, sub['version'], sub['release'])
+            return result
+
+        source_releases = releases(source)
+        expected = {(m['package'], m['branch']) for m in event.get('missing', [])}
+        if not expected or any(p not in source_releases for p, _ in expected):
+            raise ValueError('Missing exact source package releases')
+        covered, links = set(), []
+        cards = api.journal_json(queue, queue / 'review-board.json', {}).get('tasks', [])
+        for ident in targets:
+            task = int(ident)
+            target = task_full(task)
+            matched = {(p, target.get('repo')) for p, release in releases(target).items()
+                       if (p, target.get('repo')) in expected and release == source_releases.get(p)}
+            if (not matched or target.get('owner') != source.get('owner')
+                    or target.get('state') not in ('FAILED', 'TESTED', 'DONE', 'BUILDING', 'AWAITING', 'PENDING', 'EPERM')
+                    or not any(c.get('task') == task for c in cards)):
+                raise ValueError('Target lacks a matching release, owner, state or board card')
+            covered.update(matched)
+            links.append({'task': task})
+        if covered != expected:
+            raise ValueError('Existing tasks do not cover every requested branch target')
+        if apply:
+            record.update(status='linked', reason='Existing branch submissions own this notification; target task cards retain build failures',
+                          links=links, transfer_reconciled=api.now())
+            api.save(queue, record)
+        return {'applied': apply, 'job': job, 'links': links}
 
 
 def research_approval(queue, order, record):

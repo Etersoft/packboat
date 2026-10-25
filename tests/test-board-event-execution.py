@@ -55,6 +55,35 @@ class ExecutionTest(unittest.TestCase):
                 'event': dict(kind='upstream-pr', task=123, index=0, user='operator', pr=None,
                               **{k: fix[k] for k in ('title', 'project', 'bugs')})}
 
+    def test_link_existing_branch_submission_preserves_failed_task(self):
+        from board_event_resolution import link_branch
+        record = dict(sha256='a' * 64, line=1, job_id='branch-notification', status='blocked',
+                      event=dict(kind='branch-bug-sends', task=123,
+                                 missing=[{'package': 'example', 'branch': 'c11f1'}]))
+        execution.save(self.queue, record)
+        execution.atomic(self.queue / 'review-board.json', {'tasks': [{'task': 124}]})
+        source = dict(repo='sisyphus', state='DONE', owner='operator',
+                      subtasks={'100': dict(pkgname='example', version='1', release='alt2')})
+        target = dict(source, repo='c11f1', state='FAILED')
+        with patch('girar_tasks.task_full', side_effect=lambda task: source if task == 123 else target):
+            result = link_branch(self.queue, ['branch-notification', '124'], execution, True)
+            self.assertTrue(result['applied'])
+            self.assertEqual(execution.records(self.queue)[record['sha256']]['status'], 'linked')
+            self.assertEqual(target['state'], 'FAILED')
+            target['subtasks'] = {'100': dict(pkgname='example', version='1', release='alt1')}
+            with self.assertRaises(ValueError):
+                link_branch(self.queue, ['branch-notification', '124'], execution, True)
+            target['subtasks'] = source['subtasks']
+            source['subtasks']['100']['tag_id'] = 'b' * 40
+            target['subtasks'] = {'100': dict(pkgname='example', tag_id='b' * 40)}
+            self.assertTrue(link_branch(self.queue, ['branch-notification', '124'], execution)['links'])
+            target['subtasks']['100']['tag_id'] = 'c' * 40
+            with self.assertRaises(ValueError):
+                link_branch(self.queue, ['branch-notification', '124'], execution, True)
+            source['state'] = 'FAILED'
+            with self.assertRaises(ValueError):
+                link_branch(self.queue, ['branch-notification', '124'], execution, True)
+
     def test_upstream_request_has_only_explicit_pr_authority(self):
         record = self.upstream_request()
         contract = fixtures.dispatcher.contract(execution.make_contract(self.queue, record))

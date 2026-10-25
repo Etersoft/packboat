@@ -222,6 +222,13 @@ checks and repairs remain assigned to the coordinator, without asking the user
 to perform or confirm them. A question suspends related queued work until
 answered. This grants no new permissions or authority to replay ambiguous actions.
 
+A coordinator can reconcile a never-started ordinary branch notification with
+existing submissions using `board-event-execution.py link-branch JOB TARGET_TASK...`
+(preview), then `--apply`. It verifies TESTED/DONE Sisyphus, exact matching Git tag
+IDs (or complete EVRs), target branches, owner and existing task cards for every
+requested target. The notification becomes linked; failed target tasks remain
+failed on their cards. This performs no submission, retry or girar commit.
+
 ## Job contract
 
 An expert supplies a JSON file containing these required fields. All paths must

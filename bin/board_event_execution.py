@@ -603,7 +603,7 @@ def pending(raw, number, seen, receipts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--queue', type=Path, default=settings.update_queue())
-    parser.add_argument('command', choices=('enable', 'disable', 'status', 'recover-startup', 'reconcile', 'recheck-blocker', 'internalize-blocker'))
+    parser.add_argument('command', choices=('enable', 'disable', 'status', 'recover-startup', 'reconcile', 'link-branch', 'recheck-blocker', 'internalize-blocker'))
     parser.add_argument('job_ids', nargs='*')
     parser.add_argument('--apply', action='store_true', help='apply the selected recovery operation (default: inspect)')
     parser.add_argument('--note', help='internal repair note for internalize-blocker')
@@ -618,9 +618,12 @@ def main():
     if args.note and args.command != 'internalize-blocker':
         parser.error('--note requires internalize-blocker')
     queue = args.queue.resolve()
-    if args.command in ('recover-startup', 'recheck-blocker', 'internalize-blocker'):
+    if args.command in ('recover-startup', 'recheck-blocker', 'internalize-blocker', 'link-branch'):
         try:
-            if args.command == 'internalize-blocker':
+            if args.command == 'link-branch':
+                from board_event_resolution import link_branch
+                result = link_branch(queue, args.job_ids, sys.modules[__name__], args.apply)
+            elif args.command == 'internalize-blocker':
                 from board_event_triage import internalize
                 result = internalize(queue, args.job_ids, sys.modules[__name__], args.apply, args.note)
             elif args.command == 'recheck-blocker':
