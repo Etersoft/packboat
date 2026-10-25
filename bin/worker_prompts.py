@@ -94,6 +94,10 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         + (decision_step(event) if kind == 'decision' else KIND_STEPS[kind]) +
         f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh -i`. '
         'Логи — только grep. Три неудачных цикла подряд — остановись и задай вопрос.\n'
+        f'Текст для add_changelog формируй через `python3 {repo}/scripts/changelog-lint.py '
+        '--format-entry SPEC -e "- текст"`: общий алгоритм взвешивает последние 15 записей '
+        'по давности. Для дополнения уже созданной записи — `--current`; '
+        'не создавай повторный заголовок EVR. После записи lint обязателен.\n'
         '5. Проверки перед отправкой. Хуков Claude Code здесь нет — запусти всё сам, '
         'каждая проверка должна пройти:\n'
         f'   - `{repo}/scripts/review-task.sh . $BASE`\n'
