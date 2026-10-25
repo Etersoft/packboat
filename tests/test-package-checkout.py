@@ -50,6 +50,9 @@ class CheckoutTests(unittest.TestCase):
         self.source = patch.object(checkout, 'source_for', return_value={'source': 'gear', 'evidence': 'fixture'})
         self.source_mock = self.source.start()
         self.addCleanup(self.source.stop)
+        self.presence = patch.object(checkout, 'in_sisyphus', return_value=False)
+        self.presence_mock = self.presence.start()
+        self.addCleanup(self.presence.stop)
         self.real_run = subprocess.run
 
     def repo(self, path, name='sample', kind='gears'):
@@ -63,10 +66,21 @@ class CheckoutTests(unittest.TestCase):
         git('remote', 'add', 'gear', f'https://git.altlinux.org/{kind}/s/sample.git')
         return path
 
-    def clone(self, args, stage, env, log):
+    def clone(self, args, stage, env, log, timeout=600):
+        if args == ['gpull', '-r', 'gear']:
+            self.assertTrue((Path(stage) / '.git').is_dir())
+            return 0
         self.assertEqual(args[1:], ['-g', 'sample'])
         self.repo(Path(stage) / 'sample', kind=self.kind)
         return 0
+
+    def test_new_package_discovery_does_not_assume_existing_alt_source(self):
+        self.spec['package_setup'] = 'discover'
+        self.assertIsNone(checkout.prepare(self.spec, self.log))
+        self.source_mock.assert_not_called()
+        self.spec['cwd'] = str(self.root / 'main/sample')
+        with self.assertRaises(checkout.CheckoutError):
+            checkout.prepare(self.spec, self.log)
 
     def test_differently_named_spec_uses_ebu_and_remote(self):
         path = self.repo(self.root / 'other/sample', name='python-old-name')
@@ -105,6 +119,7 @@ class CheckoutTests(unittest.TestCase):
             self.fail('clone descendant survived timeout')
 
     def test_clone_both_proven_sources(self):
+        self.presence_mock.return_value = True
         for kind in ('gears', 'srpms'):
             with self.subTest(kind=kind):
                 self.kind = kind
@@ -112,6 +127,8 @@ class CheckoutTests(unittest.TestCase):
                 with patch.object(checkout, 'run_clone', side_effect=self.clone):
                     target = checkout.prepare(self.spec, self.log)
                 self.assertEqual(target, self.root / 'main/sample')
+                import project_index
+                self.assertEqual(project_index.search(self.root, 'sample', exact=True), ['main/sample'])
                 target.rename(self.base / kind)
 
     def test_reuse_preserves_dirty_files(self):
@@ -121,6 +138,92 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(checkout.prepare(self.spec, self.log), path)
         self.source_mock.assert_not_called()
         self.assertEqual((path / 'user-file').read_text(), 'keep\n')
+
+    def test_existing_package_pulls_gear_before_return(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        with patch.object(checkout.settings, 'package_dir', return_value=path), \
+                patch.object(checkout, 'run_clone', return_value=0) as run:
+            self.assertEqual(checkout.prepare(self.spec, self.log), path)
+        self.assertEqual(run.call_args.args[:2], (['gpull', '-r', 'gear'], path))
+
+    def test_new_package_with_submission_remote_does_not_pull(self):
+        path = self.repo(self.root / 'other/sample')
+        checkout.git(path, 'remote', 'rename', 'gear', 'git.alt')
+        checkout.git(path, 'remote', 'set-url', 'git.alt', 'git.alt:/people/lav/packages/sample.git')
+        with patch.object(checkout.settings, 'package_dir', return_value=path), \
+                patch.object(checkout, 'run_clone') as run:
+            self.assertEqual(checkout.prepare(self.spec, self.log), path)
+        run.assert_not_called()
+
+    def test_existing_package_missing_gear_fails_without_submission_fallback(self):
+        path = self.repo(self.root / 'other/sample')
+        checkout.git(path, 'remote', 'rename', 'gear', 'git.alt')
+        self.presence_mock.return_value = True
+        with patch.object(checkout, 'run_clone') as run:
+            with self.assertRaisesRegex(checkout.CheckoutError, 'gear is missing'):
+                checkout.synchronize(path, 'sample', self.log)
+        run.assert_not_called()
+
+    def test_existing_package_accepts_gremote_ssh_url(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        for remote in ('git.alt:/gears/s/sample.git', 'gitery:/gears/s/sample.git',
+                       'ssh://alt_lav@gitery.altlinux.org/gears/s/sample.git'):
+            with self.subTest(remote=remote):
+                checkout.git(path, 'remote', 'set-url', 'gear', remote)
+                with patch.object(checkout, 'run_clone', return_value=0) as run:
+                    checkout.synchronize(path, 'sample', self.log)
+                run.assert_called_once()
+
+    def test_failed_pull_blocks_without_retry(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        with patch.object(checkout, 'run_clone', return_value=1) as run:
+            with self.assertRaisesRegex(checkout.CheckoutError, 'gpull -r gear failed'):
+                checkout.synchronize(path, 'sample', self.log)
+        run.assert_called_once()
+
+    def test_dirty_existing_checkout_is_preserved(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        (path / 'sample.spec').write_text('user edits\n')
+        with patch.object(checkout, 'run_clone') as run:
+            with self.assertRaisesRegex(checkout.CheckoutError, 'Uncommitted tracked'):
+                checkout.synchronize(path, 'sample', self.log)
+        run.assert_not_called()
+        self.assertEqual((path / 'sample.spec').read_text(), 'user edits\n')
+
+    def test_presence_failure_is_not_a_new_package(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.side_effect = checkout.CheckoutError('API unavailable')
+        with patch.object(checkout, 'run_clone') as run:
+            with self.assertRaisesRegex(checkout.CheckoutError, 'API unavailable'):
+                checkout.synchronize(path, 'sample', self.log)
+        run.assert_not_called()
+
+    def test_submission_remote_named_gear_is_rejected(self):
+        path = self.repo(self.root / 'other/sample')
+        checkout.git(path, 'remote', 'set-url', 'gear', 'git.alt:/people/lav/packages/sample.git')
+        self.presence_mock.return_value = True
+        with patch.object(checkout, 'run_clone') as run:
+            with self.assertRaisesRegex(checkout.CheckoutError, 'not the canonical'):
+                checkout.synchronize(path, 'sample', self.log)
+        run.assert_not_called()
+
+    def test_presence_query_validates_response_and_failure(self):
+        self.presence.stop()
+        for present in (True, False):
+            data = dict(name='sample', branch='sisyphus', present=present)
+            reply = subprocess.CompletedProcess([], 0, json.dumps(data), '')
+            with patch.object(checkout.subprocess, 'run', return_value=reply) as run:
+                self.assertEqual(checkout.in_sisyphus('sample'), present)
+                self.assertEqual(run.call_args.args[0][-4:], ['package', 'sample', '--repo', 'sisyphus'])
+        for code, output in ((1, ''), (0, '{}'), (0, 'null'), (0, 'not json')):
+            with patch.object(checkout.subprocess, 'run', return_value=
+                              subprocess.CompletedProcess([], code, output, 'query failed')):
+                with self.assertRaises(checkout.CheckoutError):
+                    checkout.in_sisyphus('sample')
 
     def test_identity_mismatch(self):
         path = self.repo(self.root / 'other/sample', name='wrong')
@@ -238,7 +341,7 @@ class CheckoutTests(unittest.TestCase):
         if not child:
             child = unittest.mock.Mock(pid=123)
             child.wait.return_value = 0
-        with patch.object(dispatcher.subprocess, 'Popen', return_value=child) as spawn:
+        with patch('host_env.refresh'), patch.object(dispatcher.subprocess, 'Popen', return_value=child) as spawn:
             dispatcher.supervise(path, 99, 'codex')
         return path, spawn, child
 

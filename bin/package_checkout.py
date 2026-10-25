@@ -4,13 +4,16 @@ import ctypes
 import errno
 import fcntl
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+from urllib.parse import urlsplit
 
 import settings
 
@@ -24,6 +27,52 @@ def source_for(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.package_source(name)
+
+
+def in_sisyphus(name):
+    """Exact current source-package presence; query failures must not mean new."""
+    result = subprocess.run([sys.executable, str(Path(__file__).with_name('altrepo-query.py')),
+                             'package', name, '--repo', 'sisyphus'],
+                            capture_output=True, text=True, timeout=180)
+    if result.returncode:
+        raise CheckoutError(f'Cannot establish Sisyphus presence for {name}: {result.stderr[:1500]}')
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as error:
+        raise CheckoutError('Invalid Sisyphus presence response') from error
+    if (not isinstance(data, dict) or data.get('name') != name or data.get('branch') != 'sisyphus'
+            or type(data.get('present')) is not bool):
+        raise CheckoutError('Invalid Sisyphus presence response')
+    return data['present']
+
+
+def synchronize(path, name, log):
+    """Synchronize existing ALT packages before launch; new packages have no gear."""
+    if not in_sisyphus(name):
+        print(f'[checkout] {name} absent from Sisyphus: no gear pull required', file=log, flush=True)
+        return
+    remotes = git(path, 'remote').splitlines()
+    if 'gear' not in remotes:
+        raise CheckoutError(f'{name} exists in Sisyphus but gear is missing; restore the canonical remote. '
+                            'git.alt/origin are not substitutes')
+    remote = git(path, 'remote', 'get-url', 'gear')
+    parsed = urlsplit(remote)
+    host, remote_path = parsed.hostname, parsed.path
+    if '://' not in remote and ':' in remote:
+        host, remote_path = remote.split(':', 1)
+        host = host.rsplit('@', 1)[-1]
+    expected = rf'/(?:gears|srpms)/{re.escape(name[0].lower())}/{re.escape(name)}\.git/?'
+    if host not in ('git.altlinux.org', 'git.alt', 'gitery.altlinux.org', 'gitery') or not re.fullmatch(expected, remote_path):
+        raise CheckoutError(f'gear is not the canonical ALT package repository: {remote}')
+    if git(path, 'status', '--porcelain', '--untracked-files=no'):
+        raise CheckoutError('Uncommitted tracked changes: preserve and resolve them before gpull -r gear')
+    before = git(path, 'rev-parse', 'HEAD')
+    print(f'[checkout] {name} exists in Sisyphus; running gpull -r gear (HEAD {before})', file=log, flush=True)
+    code = run_clone(['gpull', '-r', 'gear'], path,
+                     dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true'), log, timeout=180)
+    if code:
+        raise CheckoutError(f'gpull -r gear failed (exit {code}); inspect checkout, no automatic reset or retry')
+    print(f'[checkout] gpull -r gear passed; HEAD {git(path, "rev-parse", "HEAD")}', file=log, flush=True)
 
 
 def category_for(name):
@@ -187,6 +236,13 @@ def prepare(spec, log):
     cwd = Path(spec['cwd']).resolve()
     if cwd != root and not any(cwd != item and cwd.is_relative_to(item) for item in roots):
         raise CheckoutError(f'Contract cwd is outside authorized package roots: {cwd}')
+    if spec.get('package_setup') == 'discover':
+        if cwd != root:
+            raise CheckoutError('Package discovery must start in PACKAGE_ROOT')
+        # New packaging requests must resolve the ALT name/source first. The
+        # specialist follows build.md; do not clone a presumed existing package.
+        print(f'[checkout] discover package identity/source for {name} from {root}', file=log, flush=True)
+        return None
     print(f'[checkout] preparing {name}', file=log, flush=True)
     lock_path = root / f'.packboat-checkout-{name}.lock'
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -201,6 +257,7 @@ def prepare(spec, log):
             if cwd != root and cwd != path:
                 raise CheckoutError(f'Contract cwd differs from selected checkout: {cwd} != {path}')
             print(f'[checkout] reuse {path}', file=log, flush=True)
+            synchronize(path, name, log)
             return path
         target = root / category_for(name) / name
         if cwd != root and cwd != target:
@@ -231,5 +288,8 @@ def prepare(spec, log):
             if not re.search(rf'/{kind}/[^/]+/{re.escape(name)}\.git$', remote):
                 raise CheckoutError(f'Source mismatch: expected /{kind}/ repository, got {remote}')
             place_checkout(checkout, target)
+        import project_index
+        project_index.update(root, [target], True)
         print(f'[checkout] ready {target}', file=log, flush=True)
+        synchronize(target, name, log)
         return target
