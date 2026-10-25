@@ -58,6 +58,7 @@ TTL = {
     'rdb-my-bugs': HOUR,            # bugs by maintainer
     'rdb-misc': HOUR,
     'bugzilla-comments': HOUR,      # bug texts through lavtomate
+    'bugzilla-bug': 30 * 60,        # status of a bug a card waits for (bug_deps.py)
     'beehive': HOUR,                # FTBFS lists
     'beehive-log': None,            # build logs of an EVR never change
     'github-prs': HOUR,

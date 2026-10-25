@@ -68,6 +68,7 @@ from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import screenshots  # noqa: E402
 import bug_replies  # noqa: E402
+import bug_deps  # noqa: E402
 import bugrefs  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
@@ -1066,6 +1067,15 @@ class Board:
                 self.branch_bugs_sent = sent
             except (subprocess.TimeoutExpired, ValueError) as error:
                 print(f'branch bugs: {error}', flush=True)
+            try:  # «Ждёт решения бага»: a resolved bug goes to the session once (bug_deps.py marks it)
+                found = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/bug_deps.py'), 'poll', '--json',
+                                                   '--queue', str(self.directory)],
+                                                  capture_output=True, text=True, timeout=300).stdout or '[]')
+                for item in found:
+                    self.event('bug-dep-resolved', item['task'], bug=item['bug'], status=item['status'],
+                               resolution=item['resolution'], summary=item['summary'])
+            except (subprocess.TimeoutExpired, ValueError) as error:
+                print(f'bug deps: {error}', flush=True)
             try:  # «Ответить после коммита»: the task is DONE now — the reply goes to the session
                 self.due_bug_replies()
             except Exception as error:
@@ -1217,6 +1227,8 @@ class Board:
                                'bugs': self.bugs({'packages': names})})
         for item in review:
             item['commit_blockers'] = self.commit_blockers(item, item.get('live'))
+            if item.get('bug_deps'):  # cached Bugzilla status; the board loop refreshes it (bug_deps.poll)
+                item['bug_deps'] = [{**bug_deps.info(d['bug']), **d} for d in item['bug_deps']]
         review.sort(key=lambda item: int(item['task']), reverse=True)  # newest tasks first
         committed.sort(key=lambda item: int(item['task']), reverse=True)
         listed = {int(item['task']) for item in review + committed} | set(member_of)
@@ -3438,6 +3450,13 @@ class Handler(BaseHTTPRequestHandler):
             code, result = self.board.task_return(task, str(body.get('package', '')).strip(),
                                                   str(body.get('text', '')).strip(), self.user)
             self.send(code, result)
+        elif self.path == '/api/bug-dep':  # «Ждёт бага»: the task waits for an ALT Bugzilla bug (or drop it)
+            try:
+                deps = bug_deps.set_dep(self.board.directory, task, body.get('bug', ''),
+                                        str(body.get('note', '')).strip(), self.user or '', bool(body.get('remove')))
+            except ValueError as error:
+                return self.send(400, {'error': str(error)})
+            self.send(200, {'bug_deps': deps})
         elif self.path == '/api/rework':
             text = str(body.get('text', '')).strip()
             if not text:
@@ -3964,7 +3983,7 @@ function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
 function selectTested(){document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});updSel()}
 function clearSel(){SEL.clear();document.querySelectorAll('#review .sel').forEach(c=>c.checked=false);updSel()}
 async function groupCommit(btn){const list=[...SEL].sort();
- const message=await askPrompt('Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita merge NEW from задачи (теги gear, src.rpm, del, copy); gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
+ const message=await askPrompt(bugDepsWarn(((LASTS||{}).review||[]).filter(x=>list.includes(parseInt(x.task,10))))+'Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita merge NEW from задачи (теги gear, src.rpm, del, copy); gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
  btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/group-commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:list,message})});const j=await r.json();
  btn.textContent='Commit одной задачей';
@@ -4023,6 +4042,18 @@ function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)
  const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
  return `<div class="deps">${(t.live||{}).state==='POSTPONED'?'Ждёт':'Зависит от'}: `+d.map(x=>`<a ${depLink(x,cards,sent)}>#${x}</a>${st[x]?` <span class="st ${esc(st[x])}">${esc(st[x])}</span>`:' <span class="mute">(не наша или DONE)</span>'}`).join(', ')
   +(d.every(x=>st[x]==='TESTED')?' <span class="mute">— соберётся после коммита этих задач</span>':'')+'</div>'}
+// «Ждёт решения бага» (bug_deps.py): the task waits for an ALT Bugzilla bug; Commit asks while it is open
+function bugDepClosed(x){return ['RESOLVED','CLOSED','VERIFIED'].includes(x.status)||!!x.resolved}
+function bugDepsHtml(t){const d=t.bug_deps||[];if(!d.length)return '';
+ return '<div class="deps">Ждёт решения бага: '+d.map(x=>{const n=parseInt(x.bug,10),done=bugDepClosed(x);
+  return `<span><a href="https://bugzilla.altlinux.org/${n}" target="_blank">#${n}</a>${x.summary?' — '+esc(x.summary):''}${x.status?` <span class="st">${esc(x.status)}${x.resolution?' '+esc(x.resolution):''}</span>`:' <span class="mute">(статус ещё не получен)</span>'}${x.component?' <span class="mute">('+esc(x.component)+')</span>':''}${done?' <b class="ok">— решён</b>':''}${x.note?' <span class="mute">· '+esc(x.note)+'</span>':''} <button class="sm" title="Снять зависимость от бага" onclick="bugDep(${parseInt(t.task,10)},${n},true)">×</button></span>`}).join('; ')+'</div>'}
+function bugDepsWarn(cards){const w=cards.flatMap(t=>(t.bug_deps||[]).filter(x=>!bugDepClosed(x)).map(x=>`#${parseInt(t.task,10)} ждёт решения бага #${parseInt(x.bug,10)}${x.status?' ('+x.status+')':''}${x.summary?': '+x.summary:''}`));
+ return w.length?'⚠ '+w.join('\n⚠ ')+'\nВсё равно коммитить? Отмена — не коммитить.\n\n':''}
+async function bugDep(task,bug,remove){let note='';
+ if(!remove){const v=await askPrompt('#'+task+' ждёт решения бага в ALT Bugzilla.\nНомер бага или ссылка на него:','');if(v===null||!v.trim())return;bug=v.trim();
+  const n=await askPrompt('Чего ждём от бага #'+bug.replace(/\D+/g,' ').trim().split(' ').pop()+' (необязательно):','');if(n===null)return;note=n.trim()}
+ const r=await fetch('/api/bug-dep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,bug,note,remove})});const j=await r.json();
+ toast(r.ok?(remove?'Зависимость от бага снята':'#'+task+' ждёт решения бага'):'Ошибка: '+(j.error||''));load()}
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
 // test stands (board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
 function standLine(x){const ago=Math.round((Date.now()-Date.parse(x.created))/3600000);
@@ -4037,19 +4068,19 @@ function renderStands(){const el=document.getElementById('stands');if(!el)return
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
-  <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
-  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
+  <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="bugDep(${t.task},'',false)" title="Задача ждёт решения бага в ALT Bugzilla (не своего): баг и его статус видны в карточке, Commit спросит подтверждение, пока баг открыт">Ждёт бага</button>`}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
   ${taskRestartButton(t.task,t.live,LASTS||{})}
   ${(()=>{const al=(LASTS||{}).allowed||{},[k,label,cls]=stopBtn(al,st,'Удалить');const ok=(al[k]||[]).includes(st);
    return `<button class="${cls.trim()}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(st)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc((t.live||{}).branch||'')}',this)">${k==='cancel'?'Отменить':label}</button>`})()}
   ${tr?'':`<span class="commit-control"${blocked?` tabindex="0" title="${esc(why)}" aria-label="Commit недоступен: ${esc(why)}"`:''}><button class="primary" ${blocked?'disabled style="pointer-events:none"':''} onclick="commit(${t.task},this)">Commit</button></span>`}${blocked?`<div class="mute commit-blockers">До Commit: ${blockers.map(esc).join('; ')}</div>`:''}</div></div></div>`}
-async function commit(task,btn){const cur=(((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===task)||{live:{}}).live.message||'';
- const message=await askPrompt('gita commit '+task+'\nСообщение задачи для -m (в историю репозитория; без имени и версии пакета: «security fixes», «fix CVE-…»; пусто — без -m):',cur);if(message===null)return;btn.disabled=true;btn.textContent='…';
+async function commit(task,btn){const card=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===task)||{live:{}},cur=card.live.message||'';
+ const message=await askPrompt(bugDepsWarn([card])+'gita commit '+task+'\nСообщение задачи для -m (в историю репозитория; без имени и версии пакета: «security fixes», «fix CVE-…»; пусто — без -m):',cur);if(message===null)return;btn.disabled=true;btn.textContent='…';
  const r=await fetch('/api/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,message:message.trim()})});const j=await r.json();
  toast(r.ok?('#'+task+' отправлена на commit\n'+(j.output||'').slice(-400)):('Ошибка: '+(j.error||j.output)),10000);load()}
 let rwTask=0,rwHold=false;function rework(task){rwTask=task;rwPkg='';rwHold=false;$('#rwtitle').textContent='Переделать';$('#rwtask').textContent='#'+task;$('#rwtext').value='';$('#rework').showModal()}

@@ -10,6 +10,9 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
       review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
       status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
+  board-record.py bug-dep TASK BUG [--note TEXT] [--remove]
+      review-board.json card TASK, list "bug_deps": the task waits for ALT Bugzilla bug BUG (number or
+      link); the card shows its status, Commit asks for a confirmation while it is open (bug_deps.py)
   board-record.py order ID --status requested|working|sent|done|needs-user|rejected [--task N] [--note TEXT]
       STATE_DIR/manifests/orders.json: progress of build order ID (Заказы page, «В сборку» in the queue)
   board-record.py plan PKG [--text TEXT]
@@ -36,6 +39,7 @@ import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
 import upstream_prs  # noqa: E402
 import bug_replies  # noqa: E402
+import bug_deps  # noqa: E402
 
 
 def now():
@@ -75,6 +79,11 @@ def main():
     p.add_argument('--on', required=True)
     p.add_argument('--remove', action='store_true')
     p.add_argument('--note')
+    p = sub.add_parser('bug-dep', help='card TASK waits for ALT Bugzilla bug BUG (review-board.json bug_deps)')
+    p.add_argument('task', type=int)
+    p.add_argument('bug')
+    p.add_argument('--note', default='')
+    p.add_argument('--remove', action='store_true')
     p = sub.add_parser('pr-rework')
     p.add_argument('url')
     p.add_argument('--status', choices=('working', 'done'), required=True)
@@ -163,6 +172,13 @@ def main():
                 entry['note'] = text(args.note)
     elif args.command == 'pr-dep':
         print(json.dumps(upstream_prs.set_dep(args.url, args.on, args.remove, args.note), ensure_ascii=False))
+        return 0
+    elif args.command == 'bug-dep':
+        try:
+            deps = bug_deps.set_dep(directory, args.task, args.bug, text(args.note), 'agent', args.remove)
+        except ValueError as error:
+            sys.exit(str(error))
+        print(json.dumps(deps, ensure_ascii=False))
         return 0
     elif args.command == 'upstream':
         with locked(directory / 'review-board.json', {'tasks': []}) as board:
