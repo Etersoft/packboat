@@ -497,6 +497,7 @@ def serve(args, queue):
                             free -= 1
                             occupied.update(packages)
                     next_scan = time.monotonic() + args.interval
+                host_env.refresh()  # keeps the agent link of running workers on a live agent (once a minute)
                 time.sleep(min(args.interval, 1.0))
         except (OSError, ValueError, TypeError) as error:
             event(path, 'service_error', status=type(error).__name__)
