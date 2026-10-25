@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Local regression for untagged src.rpm task diffs."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+board = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(board)
+
+
+class ReleaseDiffTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=Path.home() / 'tmp/claude')
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name) / 'package'
+        self.directory.mkdir()
+        self.git('init', '-q')
+        (self.directory / '.gear').mkdir()
+        self.specfile = self.directory / '.gear/package.spec'
+        self.commit_spec('alt1')
+        self.git('tag', '1-alt1')
+        (self.directory / 'fix.patch').write_text('patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Fix test compatibility')
+        self.commit_spec('alt1.1')
+        self.release = self.git('rev-parse', 'HEAD')
+        self.commit_spec('alt2')
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.directory), '-c', 'user.name=Test',
+            '-c', 'user.email=test@example.org', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit_spec(self, release):
+        self.specfile.write_text(f'Name: package\nVersion: 1\nRelease: {release}\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Update spec')
+
+    def test_src_rpm_uses_matching_release_instead_of_newer_head(self):
+        b = board.Board(Path(self.temp.name))
+        b.review = lambda: [{'task': 123, 'dirs': [str(self.directory)], 'packages': ['package 1-alt1 -> 1-alt1.1']}]
+        b.gita_ls = lambda: ([{'task': 123, 'branch': 'sisyphus', 'subtasks': '[test-only] package=1-alt1.1'}], None)
+        status, text = b.diff(123)
+        self.assertEqual(status, 200)
+        self.assertIn('src.rpm, без тега', text)
+        self.assertIn('Fix test compatibility', text)
+        self.assertIn('diff --git', text)
+        self.assertNotIn('+Release: alt2', text)
+        self.assertEqual(b.local_release_commit(str(self.directory), '1-alt1.1'), self.release)
+
+    def test_missing_tag_reports_missing_commit(self):
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', 'missing', 'missing'))
+        self.assertIn('нет коммита missing', text)
+        self.assertNotIn('Коммиты релиза · 0', text)
+        self.assertEqual(board.Board.local_release_commit(str(self.directory), '9-alt9'), '')
+
+    def test_each_spec_patch_gets_one_preserved_pr_proposal(self):
+        from board_patch_proposals import sync_card
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\n'
+                                 'Url: https://github.com/example/package\nPatch0: fix.patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Declare patch')
+        card = {'packages': ['package 1-alt1 -> 1-alt2'], 'dirs': [str(self.directory)]}
+        self.assertTrue(sync_card(card))
+        self.assertEqual(card['upstream'][0]['patch'], 'fix.patch')
+        self.assertEqual(card['upstream'][0]['status'], 'proposed')
+        self.assertEqual(card['upstream'][0]['project'], 'https://github.com/example/package')
+        card['upstream'][0].update(status='pr', pr='https://github.com/example/package/pull/1')
+        self.assertFalse(sync_card(card))
+        self.assertEqual(len(card['upstream']), 1)
+        self.assertEqual(card['upstream'][0]['status'], 'pr')
+
+    def test_patch_view_uses_recorded_revision_not_worktree_or_new_head(self):
+        from board_patch_proposals import sync_card, read_patch
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch0: fix.patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Declare patch')
+        card = {'task': 123, 'packages': ['package 1-alt1 -> 1-alt2'], 'dirs': [str(self.directory)]}
+        sync_card(card)
+        revision = card['upstream'][0]['patch_revision']
+        (self.directory / 'fix.patch').write_text('<script>different patch</script>\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Change patch later')
+        code, text = read_patch(card, 0)
+        self.assertEqual(code, 200)
+        self.assertIn(revision, text)
+        self.assertTrue(text.endswith('patch\n'))
+        self.assertNotIn('different patch', text)
+        self.assertEqual(read_patch(card, -1)[0], 404)
+        self.assertEqual(read_patch(card, 3)[0], 404)
+        card['upstream'][0]['patch'] = '../outside'
+        self.assertEqual(read_patch(card, 0)[0], 404)
+        card['upstream'][0]['patch'] = 'missing.patch'
+        self.assertEqual(read_patch(card, 0)[0], 404)
+
+    def test_patch_api_returns_plain_text(self):
+        from unittest.mock import Mock
+        handler = object.__new__(board.Handler)
+        handler.path = '/api/upstream-patch?task=123&index=0'
+        handler.redirect_to_fqdn = lambda: False
+        handler.board = Mock()
+        handler.board.upstream_patch.return_value = (200, '<script>patch text</script>\n')
+        handler.send = Mock()
+        handler.do_GET()
+        handler.send.assert_called_once_with(200, b'<script>patch text</script>\n', 'text/plain; charset=utf-8')
+        handler.send.reset_mock()
+        handler.path = '/api/upstream-patch?task=123&index=-1'
+        handler.do_GET()
+        self.assertEqual(handler.send.call_args.args[0], 400)
+        self.assertIn('/api/upstream-patch?task=', board.PAGE)
+        self.assertIn('/api/upstream-patch?task=', board.PRS_PAGE)
+
+
+if __name__ == '__main__':
+    unittest.main()

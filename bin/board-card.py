@@ -266,6 +266,9 @@ def update_card(board, args):
         if not any(entry['title'] == title for entry in entries):
             entries.append({'title': title, 'project': project, 'status': 'proposed',
                             'bugs': [int(b) for b in bugs.split(',') if b.strip().isdigit()]})
+    if not args.hide:
+        from board_patch_proposals import sync_card
+        sync_card(card)
     card['screenshot_warnings'] = screenshot_warnings(card, getattr(args, 'screenshot_queue', settings.update_queue()))
     tasks[:] = [t for t in tasks if int(t['task']) != args.task] + ([] if args.hide else [card])
     if args.hide:

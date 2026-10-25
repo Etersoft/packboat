@@ -501,6 +501,16 @@ class Board:
         with locked(self.directory / 'review-board.json', {'tasks': []}) as board:
             return change(board)
 
+    def upstream_patch(self, task, index):
+        from board_patch_proposals import read_patch
+        card = next((item for item in self.review() if int(item['task']) == task), None)
+        if not card:
+            return 404, 'Нет такой карточки.\n'
+        try:
+            return read_patch(card, index)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 503, 'Патч временно недоступен.\n'
+
     def upstream_request(self, task, index, action, user):
         """«Отправить PR» / «Ссылку в баг» on a card's upstream fix: mark it and write an event for the agent."""
         def change(board):
@@ -622,6 +632,7 @@ class Board:
                 row = live.get(task)
                 result.append({'task': task, 'index': index, 'packages': names, 'history': card.get('history', []),
                                'title': fix.get('title'), 'project': fix.get('project'), 'status': fix.get('status'),
+                               'patch': fix.get('patch'),
                                'bugs': fix.get('bugs') or [], 'note': fix.get('note'),
                                'where': 'archive' if task in archived else
                                         'tasks' if row and '[test-only]' not in row.get('subtasks', '') else 'review',
@@ -2015,8 +2026,9 @@ class Board:
         """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
         SINCE - the release a branch has now), then the diff of every commit that changes packaging (spec,
         .gear, patches); source imports are only listed."""
-        git = lambda *args: subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True,
-                                           timeout=120).stdout.strip()
+        def git(*args):
+            result = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True, timeout=120)
+            return result.stdout.strip() if not result.returncode else ''
         head = git('rev-parse', tag + '^{commit}')
         if not head:
             return [f'### {name} {label}\nнет коммита {tag}']
@@ -2612,12 +2624,34 @@ class Board:
                 # sent as src.rpm (rpmbs -S): no tag, the release commit is named after it
                 found = subprocess.run(['git', '-C', directory, 'log', '-1', '--format=%H', '--fixed-strings',
                                         '--grep', tag], capture_output=True, text=True).stdout.strip()
+                if not found:
+                    found = self.local_release_commit(directory, tag)
                 label, tag = (f'{tag} (src.rpm, без тега)', found) if found else (tag, tag)
             else:
                 label = tag
             parts.extend(self.release_diff(directory, name, label + (f' (в {branch} сейчас {have[name]})' if have.get(name) else ''),
                                            tag, have.get(name)))
         return 200, '\n'.join(parts)
+
+    @staticmethod
+    def local_release_commit(directory, evr):
+        """Find a local spec commit for an untagged src.rpm release, never assume HEAD."""
+        version, separator, release = evr.rpartition('-')
+        if not separator:
+            return ''
+        def git(*args):
+            result = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True, timeout=30)
+            return result.stdout if not result.returncode else ''
+        for commit in git('log', '-50', '--format=%H', '--', '*.spec').splitlines():
+            specs = [path for path in git('ls-tree', '-r', '--name-only', commit).splitlines()
+                     if path.endswith('.spec')]
+            for spec in specs:
+                text = git('show', f'{commit}:{spec}')
+                fields = {key.lower(): value.strip() for key, value in
+                          re.findall(r'^(Version|Release):\s*(.+)$', text, re.M | re.I)}
+                if fields.get('version') == version and fields.get('release') == release:
+                    return commit
+        return ''
 
 
 BOARD_CCACHE = 'MEMORY:review-board'
@@ -2853,6 +2887,16 @@ class Handler(BaseHTTPRequestHandler):
         if route.path == '/agent-journal.js':
             return self.send(200, (Path(__file__).parent / 'board-static/agent-journal.js').read_bytes(),
                              'text/javascript; charset=utf-8')
+        if route.path == '/api/upstream-patch':
+            query = urllib.parse.parse_qs(route.query)
+            try:
+                task, index = int(query.get('task', [''])[0]), int(query.get('index', [''])[0])
+                if task <= 0 or index < 0:
+                    raise ValueError()
+            except ValueError:
+                return self.send(400, b'Invalid task or patch index', 'text/plain; charset=utf-8')
+            code, text = self.board.upstream_patch(task, index)
+            return self.send(code, text.encode(), 'text/plain; charset=utf-8')
         if route.path == '/api/dispatcher':
             # Viewing follows the existing read-only board policy; never start a worker here.
             try:
@@ -3722,7 +3766,7 @@ function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
  const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
- return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${escUrl(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
+ return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${x.patch?`<a href="/api/upstream-patch?task=${Number(t.task)}&index=${i}" target="_blank" rel="noopener" title="Посмотреть предлагаемый патч">${esc(x.title)}</a>`:esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${escUrl(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}${screenshotSlot('upstream',x.title,t.task)}</li>`).join('')}</ul></div>`}
 async function upstreamAct(task,index,action,btn){if(!await askConfirm(action==='pr'?'Подготовить и отправить PR в апстрим?':'Отправить ссылку на PR комментарием в баг(и)?'))return;
  btn.disabled=true;const r=await fetch('/api/upstream-pr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,index,action})});const j=await r.json();
@@ -4547,7 +4591,7 @@ function taskLink(x){const t=parseInt(x.task,10);
 const fixText=x=>[(x.packages||[]).join(' '),x.title,x.project,x.note,x.status,fixStatus(x.status).label,'#'+x.task,(x.bugs||[]).join(' ')].join(' ').toLowerCase();
 function renderUnsent(list){const all=DATA.unsent||[];
  $('#upstream').innerHTML=list.length?`<table class="fx"><colgroup><col class="c1"><col><col class="c3"></colgroup><thead><tr><th>Пакет, задача</th><th>Исправление</th><th>Статус</th></tr></thead><tbody>`
-  +list.map(x=>{const s=fixStatus(x.status),pk=fixPkg(x);return `<tr><td><span class="pk" title="${esc((x.packages||[]).join(', '))}">${esc(pk)}</span>${taskLink(x)}</td><td>${esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${moreHtml(x.note,'why',2,160)}${screenshotSlot('upstream',x.title,x.task)}</td>
+  +list.map(x=>{const s=fixStatus(x.status),pk=fixPkg(x);return `<tr><td><span class="pk" title="${esc((x.packages||[]).join(', '))}">${esc(pk)}</span>${taskLink(x)}</td><td>${x.patch?`<a href="/api/upstream-patch?task=${Number(x.task)}&index=${Number(x.index)}" target="_blank" rel="noopener" title="Посмотреть предлагаемый патч">${esc(x.title||'')}</a>`:esc(x.title||'')}<div class="mute">${esc(x.project||'')}${(x.bugs||[]).length?' · баги '+x.bugs.map(b=>`<a href="https://bugzilla.altlinux.org/${b}" target="_blank">#${b}</a>`).join(', '):''}</div>${moreHtml(x.note,'why',2,160)}${screenshotSlot('upstream',x.title,x.task)}</td>
   <td>${sbHtml(s.label,s.tone,x.status)}${s.why?moreHtml(s.why,'why',2,90):''}${!x.status||x.status==='proposed'?`<div><button class="sm fix" style="margin-top:6px" onclick="upstreamAct(${parseInt(x.task,10)},${parseInt(x.index,10)},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button></div>`:''}${(x.questions||[]).map(q=>`<a class="q" href="/#dq-${encodeURIComponent(q.id)}" title="вопрос в «Требуется решение» на главной">вопрос: ${esc(q.title||q.id)} →</a>`).join('')}</td></tr>`}).join('')+'</tbody></table>'
   :`<p class="mute">${all.length?'Нет исправлений по фильтру.':'Все исправления для апстрима из карточек отправлены или не нужны.'}</p>`}
 const ST={open:'открыт',merged:'принят',closed:'закрыт без слияния'},STT={open:'info',merged:'ok',closed:'bad'};
