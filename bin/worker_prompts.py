@@ -25,13 +25,13 @@ KIND_SCOPE = {
 KIND_STEPS = {
     'ftbfs-fix': (
         '3. Работа. Причину ищи в логе сборки только grep-ом (±20 строк). Порядок: сначала '
-        'новейшая версия апстрима (`rpmrb -U ВЕРСИЯ`), если она чинит сборку; иначе — патч '
+        'новейшая версия апстрима (`rpmrb -n -U ВЕРСИЯ`), если она чинит сборку; иначе — патч '
         '(отдельным коммитом перед spec-коммитом) или правка spec. Release поднимается одной '
         'записью changelog (`add_changelog`).\n'
     ),
     'build-order': (
         '3. Работа. Если пакет уже есть в Sisyphus — обновить до новейшей версии апстрима '
-        '(`rpmrb -U ВЕРСИЯ`; без `-U` rpmrb сам отправит пакет, так нельзя). Если пакета нет — '
+        '(`rpmrb -n -U ВЕРСИЯ`; без `-U` rpmrb сам отправит пакет, так нельзя). Если пакета нет — '
         'собрать новый по роли build ниже. Текст заказа уточняет, что именно нужно; '
         'если он противоречит правилам, задай вопрос (см. «Когда спрашивать»).\n'
     ),
@@ -92,7 +92,7 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'нет ли другой задачи girar на этот пакет (`{repo}/scripts/girar_tasks.py`). '
         'Устарел — заверши со статусом done и доказательством, ничего не собирая.\n'
         + (decision_step(event) if kind == 'decision' else KIND_STEPS[kind]) +
-        f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh -i`. '
+        f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh`. '
         'Логи — только grep. Три неудачных цикла подряд — остановись и задай вопрос.\n'
         f'Текст для add_changelog формируй через `python3 {repo}/scripts/changelog-lint.py '
         '--format-entry SPEC -e "- текст"`: общий алгоритм взвешивает последние 15 записей '
