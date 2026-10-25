@@ -11,7 +11,8 @@ Usage:
                           [--model sonnet|opus|haiku] [--type update|build|general-purpose|...]
                           [--first]          put an agent job into the queue (the prompt is stored in it);
                                              --first: to the head (direct requests of the user)
-  board-agents.py next [--json]              take queued jobs for the free places (FIFO; research/review
+  board-agents.py owner [dispatcher|agent]   inspect owner; change only after service/workers stop
+  board-agents.py next [--json]              agent mode: take queued jobs for the free places (FIFO; research/review
                                              kinds always), register them as started and print them:
                                              the session launches each (Agent tool) with the printed
                                              model/type/prompt - nothing to decide, nothing to wait for
@@ -42,6 +43,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import hostload  # noqa: E402
 import settings  # noqa: E402
+import board_queue  # noqa: E402
+import board_queue_health  # noqa: E402
 import board_store  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
@@ -168,7 +171,7 @@ def decision_ref(directory, ident):
 def take(directory, max_start=None):
     """Move queued jobs that fit into the free places into agents.json; return them."""
     taken = []
-    with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
+    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'agent'), locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
         free = limit() - len(running(agents))
         reason = busy_host()
         if reason and free > 0:  # building agents wait for the host to calm down; review/research still go
@@ -177,9 +180,15 @@ def take(directory, max_start=None):
         elif free > 1:
             free = 1  # one new building agent at a time: its builds raise the load before the next one is judged
         rest = []
+        occupied = {p for row in agents if not row.get('done') for p in row.get('packages', [])}
         for job in queue:
-            # CLI jobs have a separate process owner and completion protocol.
-            if job.get('executor') == 'codex-cli':
+            if not board_queue.ready(job):
+                rest.append(job)
+                continue
+            if not board_queue_health.admit(health, job):
+                rest.append(job)
+                continue
+            if any(a['id'] == job['id'] and not a.get('done') for a in agents) or occupied.intersection(job.get('packages', [])):
                 rest.append(job)
                 continue
             if (max_start is None or len(taken) < max_start) and (job.get('kind') in FREE_KINDS or free > 0):
@@ -188,7 +197,21 @@ def take(directory, max_start=None):
                 agents[:] = [a for a in agents if a['id'] != job['id']]
                 agents.append({k: job.get(k) for k in ('id', 'description', 'packages', 'kind', 'decision') if k in job}
                               | {'started': now()})
+                if 'contract' in job:
+                    import importlib.util
+                    spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
+                    dispatcher = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(dispatcher)
+                    dispatcher.contract(job['contract'], queued=True)
+                    if job['contract'].get('input_mode') == 'snapshot':
+                        import hashlib
+                        payload = dispatcher.snapshot_path(directory, job['id']).read_bytes()
+                        if hashlib.sha256(payload).hexdigest() != job.get('snapshot_sha256'):
+                            raise ValueError('snapshot evidence hash mismatch; refusing dispatch')
+                        job = dict(job, input_snapshots=json.loads(payload))
+                    job = dict(job, prompt=dispatcher.prompt_for(job), model=job['contract']['model'])
                 taken.append(job)
+                occupied.update(job.get('packages', []))
             else:
                 rest.append(job)
         queue[:] = rest
@@ -238,6 +261,8 @@ def main():
     done.add_argument('--max-start', type=int, help='maximum jobs to take with --next, including review/research')
     sub.add_parser('list')
     sub.add_parser('slots')
+    owner = sub.add_parser('owner', help='show or explicitly hand over the single queue; stop dispatcher first')
+    owner.add_argument('consumer', nargs='?', choices=('dispatcher', 'agent'))
     enqueue = sub.add_parser('enqueue')
     enqueue.add_argument('id')
     enqueue.add_argument('--description', required=True)
@@ -270,14 +295,29 @@ def main():
         parser.error('--max-start must be nonnegative')
     directory = args.directory or settings.require_queue()
 
+    if args.command == 'owner':
+        if args.consumer:
+            board_queue.transfer(directory, args.consumer)
+        with board_queue.ownership(directory) as state:
+            print(state['owner'])
+        return 0
+
     if args.command == 'enqueue':
+        job = {'id': args.id, 'description': args.description, 'packages': args.package,
+               'kind': args.kind, 'model': args.model, 'type': args.type,
+               'prompt': args.prompt_file.read_text(), 'queued': now()}
+        # Validate ordinary requests at entry, not only after a daemon launch.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
+        dispatcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dispatcher)
+        contract = dispatcher.contract(board_queue.execution_contract(job))
+        job.update(contract=contract, role_text=Path(contract['role_file']).read_text())
         with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
             if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
                 sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py')
             queue[:] = [job for job in queue if job['id'] != args.id]
-            queue.insert(0 if args.first else len(queue), {'id': args.id, 'description': args.description, 'packages': args.package,
-                          'kind': args.kind, 'model': args.model, 'type': args.type,
-                          'prompt': args.prompt_file.read_text(), 'queued': now()}
+            queue.insert(0 if args.first else len(queue), job
                          | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}))
             print(f'{args.id} queued ({len(queue)} waiting)')
         return 0
@@ -319,7 +359,8 @@ def main():
             print(f"{job['id']}: {job['description']} (queued {job['queued']}, {job.get('model') or '-'})")
         return 0
 
-    with locked(directory / 'agents.json', []) as agents:
+    # Serialize queued manual starts with ownership changes and dispatcher claims.
+    with board_queue.ownership(directory) as ownership, locked(directory / 'agents.json', []) as agents:
         if args.command == 'list':
             for agent in agents:
                 if not agent.get('done'):
@@ -338,6 +379,8 @@ def main():
                 if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
                     sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py; use recover to confirm completion')
                 job = next((j for j in queue if j['id'] == args.id), {})
+                if job and ownership['owner'] != 'agent':
+                    sys.exit('Queue is managed by dispatcher; explicit handover required')
                 if args.command == 'start':
                     kind = args.kind or job.get('kind', '')
                     if (

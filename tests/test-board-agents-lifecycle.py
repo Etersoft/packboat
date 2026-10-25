@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline legacy queue transitions, evidence retention and dispatcher ownership."""
+"""Offline queue transitions, evidence retention and dispatcher ownership."""
 
 import settings
 import importlib.util
@@ -24,6 +24,7 @@ class Lifecycle(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='board-lifecycle-', dir=settings.tmp_dir())
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
+        board.board_queue.transfer(self.directory, 'agent')
         self.prompt = self.directory / 'prompt.txt'
         self.prompt.write_text('Complete this task.\n')
         for name, value in (('busy_host', ''), ('limit', 4)):

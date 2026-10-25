@@ -4,7 +4,7 @@ import re
 import shlex
 
 
-ERROR = re.compile(r"^(?:No user exists for uid \d+|(?:fatal|error): .*Read-only file system|ssh: Could not resolve hostname .*)$")
+ERROR = re.compile(r"^(?:No user exists for uid \d+|(?:fatal|error): .*Read-only file system|ssh: Could not resolve hostname .*|hsh: Failed to deduce hasher config number from directory ownership\.)$")
 
 
 def runtime_query(command):
@@ -13,7 +13,7 @@ def runtime_query(command):
     This deliberately incomplete shell reader only selects ambiguous evidence
     for an independently authorized probe. It never executes the input.
     """
-    if len(command) > 16384 or re.search(r'No user exists for uid|Read-only file system|Could not resolve hostname', command):
+    if len(command) > 16384 or re.search(r'No user exists for uid|Read-only file system|Could not resolve hostname|Failed to deduce hasher config', command):
         return False
     try:
         args = shlex.split(command)
@@ -106,7 +106,7 @@ def environment_diagnosis(evidence):
     return {'safe_to_resume': False, 'intervention_owner': 'internal',
             'reason': 'Worker environment failure: ' + '; '.join(dict.fromkeys(e['error'] for e in evidence['errors'])),
             'intervention': 'Verify the affected operation in the worker environment after fixing its identity, '
-                            'hostname or permitted filesystem access. Host checkout bootstrap does not fix these failures. '
+                            'hostname, hasher configuration or permitted filesystem access. Host checkout bootstrap does not fix these failures. '
                             'Record the concrete change and check result in the original receipt/history; do not broaden sandbox access.',
             'evidence': [evidence['trace_path'] + '#' + str(e['id']) + ': ' + e['error'] for e in evidence['errors']]}
 

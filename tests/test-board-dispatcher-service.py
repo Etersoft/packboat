@@ -64,7 +64,45 @@ class ServiceTest(unittest.TestCase):
         (b / 'release').touch()
         fixtures.wait_for(lambda: service.read(b / 'state.json', {}).get('status') == 'done')
 
-    def test_sequence_failure_and_legacy(self):
+    def test_ordinary_enqueue_is_consumed_by_service(self):
+        prompt = self.root / 'ordinary.txt'
+        prompt.write_text('Inspect this bounded fixture.\n')
+        result = subprocess.run([sys.executable, str(fixtures.BOARD), '--queue', str(self.queue),
+                                 'enqueue', 'ordinary', '--description', 'Ordinary enqueue',
+                                 '--prompt-file', str(prompt), '--type', 'general-purpose'],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.cli('start').returncode, 0)
+        path = self.queue / 'evidence/cli-jobs/ordinary'
+        fixtures.wait_for(lambda: service.read(path / 'state.json', {}).get('status') == 'done')
+        self.assertEqual(service.rows(self.queue, 'agent-queue.json'), [])
+        self.assertIn('Inspect this bounded fixture.', service.read(path / 'captured.json')['prompt'])
+
+    def test_service_refuses_agent_owned_queue(self):
+        fixtures.dispatcher.board_queue.transfer(self.queue, 'agent')
+        self.enqueue('queued')
+        self.assertNotEqual(self.cli('start').returncode, 0)
+        self.assertEqual(len(service.rows(self.queue, 'agent-queue.json')), 1)
+
+    def test_environment_pause_survives_service_restart_until_operator_answer(self):
+        health = service.board_queue_health
+        path = self.enqueue('paused-job')
+        with health.guard(self.queue) as state:
+            health.pause(state, 'Disk full: free space and confirm recovery')
+        service.atomic(self.queue / 'review-board.json', {'decisions': []})
+        self.assertEqual(self.cli('start').returncode, 0)
+        fixtures.wait_for(lambda: bool(service.read(self.queue / 'review-board.json')['decisions']))
+        self.assertFalse(path.exists())
+        self.assertEqual(self.cli('stop').returncode, 0)
+        self.assertEqual(self.cli('start').returncode, 0)
+        self.assertTrue(service.get_dashboard(self.queue)['queue_health']['paused'])
+        self.assertFalse(path.exists())
+        with fixtures.dispatcher.locked(self.queue / 'review-board.json', {}) as board:
+            board['decisions'][0]['answer'] = health.RESUME
+        fixtures.wait_for(lambda: service.read(path / 'state.json', {}).get('status') == 'done')
+        self.assertFalse(health.status(self.queue)['paused'])
+
+    def test_sequence_failure_and_invalid_row(self):
         a = self.enqueue('a', 'nonzero', ['pkg'])
         b = self.enqueue('b', packages=['one', 'two'])
         with fixtures.dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:

@@ -16,6 +16,17 @@ spec.loader.exec_module(evidence)
 
 
 class ContextTest(unittest.TestCase):
+    def test_exact_record_reader_preserves_long_archived_answer(self):
+        spec = importlib.util.spec_from_file_location('board_context', Path(__file__).with_name('board-context.py'))
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        self.write('review-board.json', {'decisions': [{'id': 'other', 'answer_text': 'unrelated'}]})
+        answer = {'id': 'selected', 'answer_text': 'x' * 40000 + ' complete answer'}
+        self.write('review-board.archive.json', {'decisions': [answer]})
+        self.assertEqual(reader.select(self.root, 'decision', 'selected'), answer)
+        with self.assertRaises(ValueError):
+            reader.select(self.root, 'decision', 'missing')
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         self.addCleanup(temporary.cleanup)

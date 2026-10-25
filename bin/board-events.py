@@ -135,6 +135,8 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     """Lines that must wake the session: a free place with jobs queued, agents gone silent (each silence once)."""
     agents = agents_module()
     lines, data = [], state(directory)
+    with agents.board_queue.ownership(directory) as owner:
+        manual = owner['owner'] == 'agent'
     try:
         queue = json.loads((directory / 'agent-queue.json').read_text())
     except (OSError, ValueError):
@@ -151,7 +153,7 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     signature = hashlib.sha256(signature.encode()).hexdigest()
     changed = signature != data.get('slot_signature')
     delay = data.get('slot_delay', SLOT_WAKE) if slot_backoff and not changed else SLOT_WAKE
-    if queue and queue_slots != 0 and (free > 0 or len(building) < len(queue)) and (
+    if manual and queue and queue_slots != 0 and (free > 0 or len(building) < len(queue)) and (
             not woke or (slot_backoff and changed)
             or time.time() - datetime.fromisoformat(woke).timestamp() >= delay):
         command = 'board-agents.py next'

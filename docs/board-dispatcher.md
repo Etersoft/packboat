@@ -1,12 +1,61 @@
-# Opt-in CLI dispatcher pilot
+# Single queue and CLI dispatcher
 
 `scripts/board-dispatcher.py` runs one explicitly specified specialist job in a
-fresh `codex exec` session. It never plans package fixes or consumes legacy queue
-entries. Existing `board-agents.py next` skips jobs marked `executor: codex-cli`.
+fresh `codex exec` session. There is one queue, `agent-queue.json`, consumed by
+the dispatcher by default. `board-agents.py enqueue` creates an execution contract;
+existing rows without a contract are validated and converted when claimed. Their
+prompt, order and operator decision link are preserved. Executor metadata never
+selects a separate queue.
+
+`queue-owner.json` records `dispatcher` (default) or `agent`. Only on an explicit
+operator request, stop the service and run `board-agents.py owner agent`, then use
+`next`. Handover refuses a live service or unfinished workers. To return control,
+finish manual workers, run `board-agents.py owner dispatcher`, then start the service.
+The owner lock serializes claims and handover; starting the service in agent mode
+is refused. Manual `next` consumes the same queue, including CLI contracts and
+verified snapshots.
+
+Live workers load the current specialist role from the contract's validated
+`role_file` when claimed, including queued continuations. The launched text and
+its SHA-256 are recorded in `job.json`. Updating operational instructions therefore
+takes effect without recreating queue entries. Explicit read-only input-snapshot
+jobs retain the captured role and artifacts for reproducible evidence analysis.
+
+New-package enqueue (`--type build`) uses `package_setup: discover`: the build
+worker starts at PACKAGE_ROOT and determines ALT package identity and source
+before creating a checkout. Updates retain the validated checkout bootstrap.
 
 ## Automatic blocked-event diagnosis
 
-Recognized current UID/NSS, read-only filesystem and SSH resolution failures
+Explicit `upstream-pr` requests have a dedicated handler. It binds authority to
+the exact task/index, package, title, project and bug list on a `pr-requested`
+card entry without an existing PR. The contract permits only the requested
+upstream publication, not package releases or unrelated messages. Previously
+unhandled requests can acquire this handler only if no worker ever started.
+Publication still requires current upstream duplicate checks and normal approvals.
+
+Live blocker diagnostics carry a validated `diagnostic_source` and use the
+configured package runtime (`PACKAGE_WORKER_SANDBOX`), with inherited approvals.
+They may write the shared cache required by read-only queries; they receive no
+package-build or external-mutation authorization. General research and immutable
+read-only snapshot jobs retain their original sandbox. Unresolved internal stops
+follow the configured repair executor; the current coordinator mode leaves them
+for the main session. Only a concrete
+user decision becomes an operator question.
+Dependent branch jobs leave the queue while their source task has an unanswered
+question and return only after it is answered.
+
+Branch transfers use `branch-send` contracts with a positive `prerequisite_task`.
+They stay in the single queue until that Sisyphus task is TESTED/DONE, without
+reserving an executor or preventing independent jobs from running. Security
+events require an exact source card with CVE/GHSA evidence. Ordinary branch bug
+transfers require the exact causally linked operator scope choice. Matching bug
+and security notifications share one transfer; local task cards/history are part
+of completion, while external messaging and girar commit remain forbidden.
+The homepage excludes requests awaiting an operator decision from its task queue.
+
+Recognized current UID/NSS, read-only filesystem, SSH resolution and hasher
+configuration ownership failures
 first enter deterministic package-runtime preflight, before model diagnosis or
 repair. `board_runtime_preflight.py` revalidates the original completed attempt
 and current request. Only the explicitly configured `danger-full-access` package
@@ -14,7 +63,11 @@ executor with inherited approval policy is supported; restrictive policies fail
 closed without probing from a more privileged host context. The exact existing
 checkout is validated before disposable Git metadata writes. Checks cover NSS,
 mount flags, write/cleanup, configured SSH hostname resolution and read-only
-remote HEAD access. No fetch, checkout bootstrap or package build is performed.
+remote HEAD access and hasher-priv identities. The configured base chroot is not
+the selected build slot: its ownership cannot block unrelated jobs at prelaunch.
+`rpmbsh` selects and locks a directory; `hsh` then validates that directory's
+ownership and locks its user pair, waiting by default when the pair is busy.
+No fetch, checkout bootstrap, chroot initialization or package build is performed.
 
 Mixed shell output with standalone runtime errors and simple `gita acl show` or
 `gita find` queries can also select preflight, even when the shell exits zero.
@@ -136,8 +189,16 @@ answered question is preserved, including an answer arriving during removal.
 The same command can recheck an internal repair after a concrete fix; it still
 performs fresh diagnosis and does not grant retry authority.
 
+When the operator explicitly requests continuation after inspecting a completed
+package attempt, add `--continue-after-check`. This validates current scope and
+the completion receipt, then queues fresh runtime checks. It also accepts a
+completed failure that has not yet received diagnostic triage. Checks enter the
+same queue even if an executor is busy; dispatcher slot limits remain in force.
+The event is shown as queued only while its concrete check job exists in that
+queue. The original failed attempt remains unchanged in the audit trail.
+
 `python3 scripts/board-event-execution.py internalize-blocker DECISION_ID...`
-previews reclassification of explicitly selected unanswered managed questions;
+previews reclassification of explicitly selected unanswered causally linked questions;
 `--note TEXT` attaches the concrete next internal repair step;
 `--apply` closes only those questions and records `internal-repair-pending` on
 their original receipts. It validates event/job links and preserves the complete
@@ -146,6 +207,20 @@ questions are refused; unrelated questions are untouched. The operation is
 idempotent after interruption and never schedules the original execution.
 The enabled dispatcher subsequently assigns internal repair. Original evidence,
 source event and diagnostics remain available in the execution ledger.
+
+With `INTERNAL_REPAIR_EXECUTOR: agent`, internal stops automatically acquire a
+repair worker with bounded retry/backoff. Diagnostics and repairs enter the queue
+even when execution slots are busy; dispatcher capacity limits their launch. An
+existing package reservation delays competing repair until that work finishes.
+The event view tracks actual queued/running repair work without declaring the
+original request complete. No new user acknowledgement is needed for this handoff.
+
+With the selected `INTERNAL_REPAIR_EXECUTOR: coordinator`, the main agent first checks facts,
+fixes the code or workflow, and resumes the authorized work. If a stopped request
+requires a concrete user decision, it becomes a visible board question. Internal
+checks and repairs remain assigned to the coordinator, without asking the user
+to perform or confirm them. A question suspends related queued work until
+answered. This grants no new permissions or authority to replay ambiguous actions.
 
 ## Job contract
 
@@ -215,7 +290,13 @@ and a read-only remote query; never fetch into a package merely to test access.
 
 Before launching a full-access package model, the supervisor now checks NSS,
 disposable Git metadata writes, DNS and read-only remote HEAD access in the
-prepared checkout. It records `access-preflight.json`; failure produces a
+prepared checkout, then both hasher-priv identities for every configured pair
+and their membership in the current process supplementary/effective groups.
+NSS membership alone is insufficient: a long-running user service manager can
+retain groups from before additional hasher pairs were configured. Restarting
+only its child service does not refresh those groups. Chroot ownership is validated by
+hasher only after the build command selects its directory, not at prelaunch.
+It records `access-preflight.json`; failure produces a
 structured blocked result before any model starts. This checks the inherited
 OS environment only for the already-authorized full-access mode; it does not
 simulate or widen a restricted worker's permissions. Restricted workers retain
@@ -232,6 +313,18 @@ must match the selected `/gears` or `/srpms` history. `-m` imports local artifac
 it is not a fallback for a failed download. Spec selection uses EBU
 `get_gear_spec` (gear rules, then root spec), without evaluating RPM macros.
 A differently named tracked spec is accepted with matching package remote provenance.
+
+For both reused and freshly cloned checkouts, preparation queries exact source
+package presence with `altrepo-query.py package NAME --repo sisyphus`. Query errors
+or malformed replies stop the job; they never classify it as new. An existing
+Sisyphus package must have a canonical `gear` remote (`/gears/` or `/srpms/`, not
+`/people/`). The supervisor runs `gpull -r gear` before launching the model and
+logs HEAD before/after. A failed pull or uncommitted tracked changes blocks this
+job without reset, stash or automatic retry. A package absent from Sisyphus skips
+the pull and does not require gear, even when it already has a checkout or a
+TESTED task. This is separate from the network connectivity preflight. Initial
+discovery without a checkout still runs the build role to establish the package
+identity; this synchronization gate applies when preparing an identified checkout.
 
 The host uses its ordinary OS permissions only within configured package roots
 and $TMPDIR/claude. Existing unrelated paths are never overwritten. A per-package lock
@@ -341,6 +434,14 @@ Batch never recovers or releases unconfirmed reservations automatically.
 
 ## Execution, results and recovery
 
+Shared environment failures are handled by the durable queue health gate described
+in [the service documentation](board-dispatcher-service.md#shared-environment-pause-and-continuation).
+Use `SYSTEM_BLOCKER[disk|network|permissions|hasher|runtime]: ...` in `next_action`,
+choosing one category and including the failed check and corrective action. This
+stops new launches and creates one operator decision; package-specific failures
+retain normal diagnosis. Continuations require an explicit operator acknowledgement
+and resource recheck, and preserve completed work instead of blindly replaying it.
+
 Completed `check-order` answers are delivered by reconciliation to «Требуется
 решение» without a model call. The decision includes the recorded answer and a
 reference to package history. A stable order-based ID prevents duplicates and
@@ -373,8 +474,8 @@ in effect. This pilot does not disable or truncate global instructions.
 Each job reserves one ordinary board slot under the existing locks and respects
 configured capacity and host load checks. Independent CLI workers share configured capacity. A short queue-wide claim lock
 protects transitions; each worker inherits its own `execution.lock`. Package
-reservations exclude overlapping CLI work, including reconciliation. Legacy workers
-can still use the remaining shared capacity. Legacy `start`, `enqueue` and `done` cannot
+reservations exclude overlapping CLI work, including reconciliation. Manual workers
+run only after an explicit handover. Direct `start`, `enqueue` and `done` cannot
 overwrite or release a CLI reservation. IDs cannot be reused automatically.
 
 Evidence lives in `QUEUE/evidence/cli-jobs/ID/`: `job.json`, `prompt.txt`,

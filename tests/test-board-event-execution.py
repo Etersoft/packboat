@@ -23,6 +23,91 @@ def record_sha(execution, queue):
 
 
 class ExecutionTest(unittest.TestCase):
+    def test_repair_projection_tracks_actual_work_without_hiding_failure(self):
+        from board_event_status import category
+        self.reply()
+        execution.enable(self.queue, True)
+        execution.tick(self.queue)
+        record = next(iter(execution.records(self.queue).values()))
+        for status, key in [('queued', 'job_id'), ('waiting-package', 'waiting_job_id')]:
+            with self.subTest(status=status):
+                record.update(status='failed', triage={'status': 'internal-repair-pending',
+                                                      'repair': {'status': status, key: 'repair-worker'}})
+                execution.save(self.queue, record)
+                execution.atomic(self.queue / 'agent-queue.json', [{'id': 'repair-worker'}])
+                projected = execution.projection(self.queue)['records'][0]
+                self.assertEqual(category({}, 1, 0, projected, set()), 'queued')
+                self.assertEqual(projected['status'], 'failed')
+                execution.atomic(self.queue / 'agent-queue.json', [])
+                path = self.queue / 'evidence/cli-jobs/repair-worker/state.json'
+                execution.atomic(path, {'status': 'running'})
+                projected = execution.projection(self.queue)['records'][0]
+                self.assertEqual(category({}, 1, 0, projected, set()), 'running')
+                execution.atomic(path, {'status': 'done', 'finished': 'now'})
+                projected = execution.projection(self.queue)['records'][0]
+                self.assertEqual(category({}, 1, 0, projected, set()), 'failed')
+
+    def upstream_request(self):
+        fix = {'package': 'example', 'title': 'Fix compiler error', 'project': 'https://example.org',
+               'bugs': [], 'status': 'pr-requested', 'patch': 'fix.patch'}
+        execution.atomic(self.queue / 'review-board.json', {'tasks': [{'task': 123, 'upstream': [fix]}]})
+        return {'sha256': 'a' * 64, 'line': 1, 'job_id': 'upstream-example',
+                'event': dict(kind='upstream-pr', task=123, index=0, user='operator', pr=None,
+                              **{k: fix[k] for k in ('title', 'project', 'bugs')})}
+
+    def test_upstream_request_has_only_explicit_pr_authority(self):
+        record = self.upstream_request()
+        contract = fixtures.dispatcher.contract(execution.make_contract(self.queue, record))
+        self.assertEqual(contract['authorized_actions'], ['upstream-pr'])
+        self.assertEqual(contract['packages'], ['example'])
+        self.assertIn('docs/upstream-pr-task.md', contract['prompt'])
+
+    def test_upstream_rejects_missing_authority_changed_entry_and_existing_pr(self):
+        for key, value in [('user', None), ('index', -1), ('index', True),
+                           ('title', 'Different patch'), ('project', 'Different project'),
+                           ('pr', 'https://example.org/pull/1')]:
+            with self.subTest(key=key):
+                record = self.upstream_request()
+                record['event'][key] = value
+                with self.assertRaises(ValueError):
+                    execution.make_contract(self.queue, record)
+        record = self.upstream_request()
+        board = json.loads((self.queue / 'review-board.json').read_text())
+        board['tasks'][0]['upstream'][0]['pr'] = 'https://example.org/pull/1'
+        execution.atomic(self.queue / 'review-board.json', board)
+        with self.assertRaises(ValueError):
+            execution.make_contract(self.queue, record)
+
+    def test_never_started_upstream_request_acquires_handler_once(self):
+        record = self.upstream_request()
+        record.update(status='blocked', reason='No authorized deterministic handler for this event kind')
+        execution.save(self.queue, record)
+        execution.enable(self.queue, True)
+        execution.tick(self.queue)
+        self.assertEqual(execution.records(self.queue)[record['sha256']]['status'], 'queued')
+        execution.tick(self.queue)
+        self.assertEqual(len(json.loads((self.queue / 'agent-queue.json').read_text())), 1)
+
+    def test_only_actual_queued_probe_changes_event_category(self):
+        from board_event_status import category
+        self.reply()
+        execution.enable(self.queue, True)
+        execution.tick(self.queue)
+        record = next(iter(execution.records(self.queue).values()))
+        record.update(status='blocked', triage={'runtime_preflight': {'job_id': 'probe'}})
+        execution.save(self.queue, record)
+        def projected():
+            return execution.projection(self.queue)['records'][0]
+        self.assertEqual(category({}, 1, 0, projected(), set()), 'blocked')
+        execution.atomic(self.queue / 'agent-queue.json', [{'id': 'probe'}])
+        self.assertEqual(category({}, 1, 0, projected(), set()), 'queued')
+        execution.atomic(self.queue / 'agent-queue.json', [])
+        self.assertEqual(category({}, 1, 0, projected(), set()), 'blocked')
+        execution.atomic(self.queue / 'evidence/cli-jobs/probe/state.json', {'status': 'running'})
+        self.assertEqual(category({}, 1, 0, projected(), set()), 'running')
+        execution.atomic(self.queue / 'evidence/cli-jobs/probe/state.json', {'status': 'done', 'finished': 'now'})
+        self.assertEqual(category({}, 1, 0, projected(), set()), 'blocked')
+
     def setUp(self):
         # These tests isolate the original execution/startup lifecycle. The automatic
         # blocker handoff and answer loop have their own integration tests.
@@ -46,6 +131,32 @@ class ExecutionTest(unittest.TestCase):
         self.original_watch = self.watch.read_bytes()
         self.env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(self.config))
         self.addCleanup(lambda: self.cli('stop'))
+
+    def test_environment_continuation_preserves_event_and_retires_old_triage(self):
+        self.reply()
+        execution.enable(self.queue, True)
+        execution.tick(self.queue)
+        record = next(iter(execution.records(self.queue).values()))
+        old = record['job_id']
+        record.update(status='blocked', triage={'status': 'blocked'}, finished='before')
+        execution.save(self.queue, record)
+        job = json.loads((self.queue / 'agent-queue.json').read_text())[0]
+        job['id'] = 'resumed-example'
+        job['contract']['id'] = job['id']
+        execution.atomic(self.queue / 'agent-queue.json', [job])
+        execution.atomic(self.queue / 'queue-health.json', {'paused': True, 'resumed_jobs': {old: job['id']}})
+        execution.tick(self.queue)
+        self.assertEqual(execution.records(self.queue)[record['sha256']]['job_id'], old)
+        execution.atomic(self.queue / 'queue-health.json', {'paused': False, 'resumed_jobs': {old: job['id']}})
+        execution.tick(self.queue)
+        updated = execution.records(self.queue)[record['sha256']]
+        self.assertEqual(updated['job_id'], job['id'])
+        self.assertEqual(updated['status'], 'queued')
+        self.assertNotIn('triage', updated)
+        self.assertEqual(updated['prior_attempts'][0]['job_id'], old)
+        execution.tick(self.queue)
+        self.assertEqual(len(execution.records(self.queue)[record['sha256']]['prior_attempts']), 1)
+        self.assertEqual(len(json.loads((self.queue / 'agent-queue.json').read_text())), 1)
 
     def test_finished_repair_does_not_reserve_capacity(self):
         dispatcher = fixtures.dispatcher
@@ -105,6 +216,16 @@ class ExecutionTest(unittest.TestCase):
         rows = json.loads((self.queue / 'agent-queue.json').read_text())
         self.assertEqual({row['packages'][0] for row in rows}, {'sample', 'other'})
         self.assertEqual(len(execution.records(self.queue)), 2)
+
+    def test_full_capacity_does_not_prevent_recording_answers(self):
+        self.append(kind='decision', id='blocker-existing', answer='Proceed', user='lav')
+        execution.enable(self.queue, True)
+        with patch.object(execution, 'capacity_full', return_value=True):
+            execution.tick(self.queue)
+        record = next(iter(execution.records(self.queue).values()))
+        self.assertEqual(record['event']['id'], 'blocker-existing')
+        self.assertEqual(record['status'], 'blocked')
+        self.assertFalse((self.queue / 'agent-queue.json').exists())
 
     def test_request_authority_ignores_only_scheduling_reservations(self):
         event = self.reply()
@@ -305,6 +426,16 @@ class ExecutionTest(unittest.TestCase):
         self.board([{'id': execution.scope_decision_id(record), 'answer': 'two'}], [card])
         with patch.object(execution.settings, 'package_dir', return_value=Path(self.spec['cwd'])):
             self.assertEqual(execution.make_contract(self.queue, record)['packages'], ['two'])
+        choice = {'id': 'source-correction', 'source_event': record['sha256'], 'task': 7,
+                  'answer': 'custom', 'answer_text': 'Fix the section in one', 'answered_at': 'now'}
+        self.board([{'id': execution.scope_decision_id(record), 'answer': 'two'}, choice], [card])
+        record['source_override'] = {'package': 'one', 'decision_id': choice['id'],
+                                    **{k: choice[k] for k in ('answer', 'answer_text', 'answered_at')}}
+        with patch.object(execution.settings, 'package_dir', return_value=Path(self.spec['cwd'])):
+            self.assertEqual(execution.make_contract(self.queue, record)['packages'], ['one'])
+            record['source_override']['answered_at'] = 'older'
+            with self.assertRaisesRegex(ValueError, 'choice changed'):
+                execution.make_contract(self.queue, record)
 
     def test_intents_do_not_take_capacity(self):
         dispatcher = execution.module('capacity_dispatcher', 'board-dispatcher.py')

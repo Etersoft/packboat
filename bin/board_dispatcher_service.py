@@ -17,6 +17,8 @@ import uuid
 
 import host_env
 import settings
+import board_queue_health
+import board_queue
 
 SCRIPT = Path(__file__).with_name('board-dispatcher-service.py').resolve()
 DISPATCHER = Path(__file__).with_name('board-dispatcher.py').resolve()
@@ -147,7 +149,8 @@ def get_service_status(queue_directory):
     return {'status': 'running' if fresh else 'stale' if running else 'stopped',
             'pid': runtime.get('pid') if type(runtime.get('pid')) is int else None,
             'heartbeat': runtime.get('heartbeat') if isinstance(runtime.get('heartbeat'), str) else None,
-            'heartbeat_age_seconds': age, 'heartbeat_fresh': fresh}
+            'heartbeat_age_seconds': age, 'heartbeat_fresh': fresh,
+            'queue_health': board_queue_health.public_status(queue)}
 
 
 def get_dashboard(queue_directory):
@@ -180,7 +183,7 @@ def get_dashboard(queue_directory):
     active = [r.get('id') for r in rows(queue, 'agents.json') if r.get('executor') == 'codex-cli' and not r.get('done')]
     measured = sum(j['usage_source'] != 'unknown' for j in jobs)
     return {'schema_version': 1, **runtime, 'active_job': active[0] if active else None, 'active_jobs': active,
-            'queued_cli_count': sum(r.get('executor') == 'codex-cli' for r in rows(queue, 'agent-queue.json')),
+            'queued_cli_count': len(rows(queue, 'agent-queue.json')),
             'events': events, 'jobs': jobs[:30], 'packages': packages[:100],
             'coverage': {'jobs': len(jobs), 'measured_jobs': measured, 'missing_jobs': len(jobs) - measured},
             'usage': sum_usage(jobs)}
@@ -202,8 +205,28 @@ def journal_bytes(queue, path, limit=LIMIT):
 
 
 def journal_json(queue, path, default):
+    # Execution receipts retain contracts and prior attempts and can exceed 1 MiB.
+    # Never turn an oversized control record into an absent source attempt.
+    if path.parent == queue / 'evidence/event-execution/receipts':
+        data = journal_bytes(queue, path, limit=32 * LIMIT)
+        if data is None and not path.is_symlink() and path.is_file() and path.stat().st_size > 32 * LIMIT:
+            raise ValueError('Execution receipt exceeds control-file limit')
+        try:
+            return json.loads(data)
+        except (TypeError, ValueError):
+            return default
+    if path.name == 'review-board.json':
+        data = journal_bytes(queue, path, limit=32 * LIMIT)
+        if data is not None:
+            from board_store import read as read_board
+            return read_board(path)
+        if (not path.is_symlink() and path.resolve().is_relative_to(queue)
+                and path.is_file() and path.stat().st_size > 32 * LIMIT):
+            raise ValueError('Board exceeds control-file limit; archive it, never treat it as empty')
+
     try:
-        return json.loads(journal_bytes(queue, path))
+        return json.loads(journal_bytes(queue, path, limit=32 * LIMIT if path.name in
+                                       {'review-board.json', 'agents.json', 'agent-queue.json'} else LIMIT))
     except (TypeError, ValueError):
         return default
 
@@ -368,6 +391,7 @@ def capture_output(pipe, path):
 
 
 def serve(args, queue):
+    from board_queue import ownership
     path = root(queue)
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
@@ -376,6 +400,8 @@ def serve(args, queue):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 4
+        with ownership(queue, 'dispatcher'):
+            pass
         stopping = False
 
         def stop(signum, frame):
@@ -406,10 +432,16 @@ def serve(args, queue):
                     reader.join(timeout=1)
                     del children[current_id]
                 if time.monotonic() >= next_scan:
+                    try:
+                        paused = board_queue_health.tick(queue)
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        paused = True
+                        event(path, 'queue_health_error', reason=str(error)[:500])
                     # Disabled unless a bounded preview campaign was explicitly created.
                     from board_event_preview import tick
                     try:
-                        tick(queue)
+                        if not paused:
+                            tick(queue)
                         preview_error = None
                     except (OSError, ValueError, TypeError, KeyError) as error:
                         failure = (type(error).__name__, str(error)[:240])
@@ -418,7 +450,8 @@ def serve(args, queue):
                         preview_error = failure
                     from board_event_execution import tick as execution_tick
                     try:
-                        execution_tick(queue)
+                        if not paused:
+                            execution_tick(queue)
                         execution_error = None
                     except (OSError, ValueError, TypeError, KeyError) as error:
                         failure = (type(error).__name__, str(error)[:240])
@@ -430,7 +463,7 @@ def serve(args, queue):
                     agents = module('service_agents', 'board-agents.py')
                     recoveries = [r for r in active if r.get('executor') == 'codex-cli' and not r.get('done')
                                   and (queue / 'evidence/cli-jobs' / str(r.get('id')) / 'receipt.json').is_file()]
-                    queued = [r for r in rows(queue, 'agent-queue.json') if r.get('executor') == 'codex-cli']
+                    queued = [] if paused else rows(queue, 'agent-queue.json')
                     occupied = {p for r in active if not r.get('done') for p in r.get('packages', [])}
                     free = max(0, agents.limit() - len(agents.running(active)))
                     for selected in recoveries + queued:
@@ -441,7 +474,7 @@ def serve(args, queue):
                         packages = set(selected.get('packages', []))
                         if len(children) >= agents.limit():
                             break
-                        if not recover and (not free or occupied.intersection(packages)):
+                        if not recover and (not free or occupied.intersection(packages) or not board_queue.ready(selected)):
                             continue
                         command = [sys.executable, str(DISPATCHER), '--queue', str(queue)]
                         if recover:

@@ -28,6 +28,7 @@ class BoardWaitTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
+        agents.board_queue.transfer(self.directory, 'agent')
         self.clock = 1_800_000_000
         for target, name, replacement in (
                 (watch, 'agents_module', lambda: agents),
@@ -48,6 +49,10 @@ class BoardWaitTest(unittest.TestCase):
 
     def wake(self, **kwargs):
         return watch.agent_wakeups(self.directory, **kwargs)
+
+    def test_dispatcher_ownership_suppresses_manual_slot_prompt(self):
+        agents.board_queue.transfer(self.directory, 'dispatcher')
+        self.assertFalse(self.wake(queue_slots=4))
 
     def test_zero_capacity_keeps_queue_and_urgent_notifications(self):
         queued = (self.directory / 'agent-queue.json').read_bytes()

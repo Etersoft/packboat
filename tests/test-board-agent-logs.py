@@ -112,7 +112,7 @@ class AgentLogs(unittest.TestCase):
 
     def test_routes_require_authorization_before_read(self):
         for path in ('/agent-logs?job=test-job', '/api/agent-log?job=test-job',
-                     '/api/agent-log?job=test-job&download=1'):
+                     '/api/agent-log?job=test-job&download=1', '/api/agent-activity?job=test-job'):
             handler = self.handler(path)
             handler.authenticate.return_value = False
             board.Handler.do_GET(handler)

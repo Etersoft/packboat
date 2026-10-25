@@ -91,6 +91,9 @@ class DispatcherTest(unittest.TestCase):
             'PACKAGE_WORKER_APPROVAL_ROUTING': 'inherit', 'PACKAGE_WORKER_SANDBOX': 'workspace-write'}.get(key))
         approval.start()
         self.addCleanup(approval.stop)
+        paths = patch.object(dispatcher.settings, 'get_list', return_value=[])
+        paths.start()
+        self.addCleanup(paths.stop)
         for key, value in (('limit', lambda: 2), ('busy_host', lambda: '')):
             p = patch.object(dispatcher.agents, key, value)
             p.start()
@@ -103,10 +106,49 @@ class DispatcherTest(unittest.TestCase):
     def enqueue(self):
         dispatcher.enqueue(self.queue, self.spec)
 
+    def test_diagnostic_uses_configured_runtime_without_package_authority(self):
+        diagnostic = dict(self.spec, sandbox='workspace-write',
+            role_file=str(Path(dispatcher.__file__).resolve().parents[1] / '.claude/agents/board-blocker.md'),
+            diagnostic_source={'job_id': 'original', 'event': 'a' * 64})
+        diagnostic = dispatcher.contract(diagnostic)
+        with patch.object(dispatcher.settings, 'get', side_effect=lambda key:
+                          'danger-full-access' if key == 'PACKAGE_WORKER_SANDBOX' else None):
+            argv = dispatcher.argv_for({'contract': diagnostic}, self.path, str(self.fake))
+        self.assertEqual(argv[argv.index('--sandbox') + 1], 'danger-full-access')
+        self.assertFalse(diagnostic.get('authorized_actions'))
+        with self.assertRaises(ValueError):
+            dispatcher.contract(dict(diagnostic, authorized_actions=['package-build']))
+
+    def test_waiting_prerequisite_does_not_block_ready_job(self):
+        waiting = dict(self.spec, id='waiting-branch', sandbox='workspace-write',
+                       authorized_actions=['branch-send'], prerequisite_task=123)
+        dispatcher.enqueue(self.queue, waiting)
+        self.enqueue()
+        with patch('girar_tasks.task_info', return_value={'repo': 'sisyphus', 'state': 'FAILED'}):
+            selected = dispatcher.claim(self.queue)
+        self.assertEqual(dispatcher.read(selected / 'job.json')['id'], self.spec['id'])
+        self.assertEqual([j['id'] for j in dispatcher.read(self.queue / 'agent-queue.json')], ['waiting-branch'])
+
     def run_job(self, mode='done'):
         (Path(self.spec['cwd']) / 'mode').write_text(mode + '\n')
         self.enqueue()
         return dispatcher.run(self.queue, None, str(self.fake))
+
+    def test_explicit_write_roots_preserve_sandbox_and_readonly_jobs(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        with patch.object(dispatcher.settings, 'get_list', return_value=[str(cache), str(cache)]):
+            spec = dict(self.spec, sandbox='workspace-write', authorized_actions=['upstream-pr'])
+            argv = dispatcher.argv_for({'contract': spec}, self.path, str(self.fake))
+            self.assertEqual(argv.count('--add-dir'), 1)
+            self.assertEqual(argv[argv.index('--add-dir') + 1], str(cache.resolve()))
+            self.assertEqual(argv[argv.index('--sandbox') + 1], 'workspace-write')
+            readonly = dispatcher.argv_for({'contract': self.spec}, self.path, str(self.fake))
+            self.assertNotIn('--add-dir', readonly)
+        for value in (['/'], ['relative-path'], [str(self.root / 'absent')]):
+            with self.subTest(value=value), patch.object(dispatcher.settings, 'get_list', return_value=value):
+                with self.assertRaises(ValueError):
+                    dispatcher.argv_for({'contract': spec}, self.path, str(self.fake))
 
     def test_success_scope_argv_usage(self):
         state, code = self.run_job()
@@ -146,6 +188,13 @@ class DispatcherTest(unittest.TestCase):
             self.assertNotIn('--skip-git-repo-check', dispatcher.argv_for(
                 {'contract': checkout}, self.path, str(self.fake)))
 
+    def test_discovery_does_not_require_an_existing_package_checkout(self):
+        spec = dict(self.spec, package_setup='discover')
+        prompt = dispatcher.prompt_for({'contract': spec, 'role_text': 'Build the requested new package.'})
+        self.assertIn('expected not to be a Git repository', prompt)
+        self.assertIn('creating PACKAGE_ROOT/category/package', prompt)
+        self.assertIn('Operator resume continues this original new-package scope', prompt)
+
     def test_package_scope_conflict_stops_before_checkout_or_model(self):
         self.enqueue()
         dispatcher.claim(self.queue)
@@ -175,6 +224,9 @@ class DispatcherTest(unittest.TestCase):
         prompt = dispatcher.read(self.path / 'captured.json')['prompt']
         self.assertIn('DO NOT read, search, summarize or reconstruct agent journals', prompt)
         self.assertIn('card-only', prompt)
+        package_prompt = dispatcher.prompt_for(job)
+        self.assertIn('Package-build includes the required local board records', package_prompt)
+        self.assertIn('Posting bug comments', package_prompt)
         self.assertEqual(dispatcher.read(self.path / 'receipt.json')['exit_code'], 0)
 
     def test_automatic_approval_review_is_explicit_and_package_scoped(self):
@@ -235,11 +287,37 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(json.loads((self.path / 'result.json').read_text())['status'], 'blocked')
         self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['status'], 'failed')
 
+    def test_checkout_preflight_failure_does_not_pause_queue(self):
+        import board_runtime_preflight
+        import board_queue_health
+        with patch.object(dispatcher, 'effective_sandbox', return_value='danger-full-access'), \
+                patch.object(dispatcher, 'approval_routing', return_value='inherit'), \
+                patch.object(board_runtime_preflight, 'checks', side_effect=
+                             board_runtime_preflight.CheckoutPreflightError('No configured Git remote')):
+            with self.assertRaises(OSError):
+                dispatcher.prelaunch_access(self.spec, self.path, self.root)
+        result = json.loads((self.path / 'result.json').read_text())
+        self.assertEqual(result['status'], 'blocked')
+        self.assertNotIn('SYSTEM_BLOCKER', result['next_action'])
+        self.assertFalse(board_queue_health.report(self.root, self.path, result))
+        self.assertFalse((self.root / 'queue-health.json').exists())
+        self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['failure_scope'], 'checkout')
+
     def test_prelaunch_access_preserves_restricted_jobs(self):
         import board_runtime_preflight
         with patch.object(board_runtime_preflight, 'checks') as checks:
             dispatcher.prelaunch_access(self.spec, self.path, self.root)
             checks.assert_not_called()
+
+    def test_prelaunch_hasher_failure_blocks_before_model(self):
+        import board_runtime_preflight
+        with patch.object(dispatcher, 'effective_sandbox', return_value='danger-full-access'), \
+                patch.object(dispatcher, 'approval_routing', return_value='inherit'), \
+                patch.object(board_runtime_preflight, 'checks'), \
+                patch.object(board_runtime_preflight, 'hasher_checks', side_effect=ValueError('Hasher chroot group')):
+            with self.assertRaisesRegex(OSError, 'Hasher chroot group'):
+                dispatcher.prelaunch_access(self.spec, self.path, self.root)
+        self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['status'], 'failed')
 
     def batch_jobs(self, modes):
         for index, mode in enumerate(modes):
@@ -254,7 +332,7 @@ class DispatcherTest(unittest.TestCase):
     def queued_ids(self):
         return [job['id'] for job in dispatcher.read(self.queue / 'agent-queue.json')]
 
-    def test_batch_bound_success_and_legacy_exclusion(self):
+    def test_batch_bound_includes_ordinary_jobs(self):
         self.batch_jobs(['done', 'done', 'done'])
         with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
             queue.insert(0, {'id': 'legacy', 'description': 'legacy', 'prompt': 'legacy'})
@@ -262,8 +340,8 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         result = json.loads(process.stdout)
         self.assertEqual(result['stop_reason'], 'max-jobs')
-        self.assertEqual([item['id'] for item in result['results']], ['job-0', 'job-1'])
-        self.assertEqual(self.queued_ids(), ['legacy', 'job-2'])
+        self.assertEqual([item['id'] for item in result['results']], ['legacy', 'job-0'])
+        self.assertEqual(self.queued_ids(), ['job-1', 'job-2'])
         for item in result['results']:
             self.assertEqual(item['status'], 'done')
             self.assertEqual(item['usage'], {'input_tokens': 17, 'output_tokens': 5})
@@ -344,6 +422,41 @@ class DispatcherTest(unittest.TestCase):
     def test_nonzero_never_success(self):
         state, code = self.run_job('nonzero')
         self.assertEqual((state['status'], state['exit_code'], code), ('failed', 7, 1))
+
+    def test_worker_receives_current_preflight_without_reading_agent_journals(self):
+        self.enqueue()
+        passed = {'status': 'passed', 'checked_at': '2026-10-24T06:30:00+00:00',
+                  'checks': ['hasher-priv user identities accessible']}
+        path = dispatcher.claim(self.queue)
+        with (path / 'execution.lock').open('a') as lock, patch.object(dispatcher, 'prelaunch_access',
+                side_effect=lambda spec, path, checkout: dispatcher.write(path / 'access-preflight.json', passed)):
+            self.assertEqual(dispatcher.supervise(path, lock.fileno(), str(self.fake)), 0)
+        self.assertEqual(json.loads((path / 'result.json').read_text())['status'], 'done')
+        prompt = json.loads((self.path / 'captured.json').read_text())['prompt']
+        self.assertIn('hasher-priv user identities accessible', prompt)
+        self.assertIn(passed['checked_at'], prompt)
+        self.assertIn('run the required build/check through the normal slot selector', prompt)
+        self.assertIn('rerun the relevant check in this attempt', prompt)
+
+    def test_package_prompt_distinguishes_canonical_and_submission_remotes(self):
+        spec = dict(self.spec, authorized_actions=['package-build'], prompt='Old recipe: gpull gear')
+        prompt = dispatcher.prompt_for({'contract': spec, 'role_text': 'Package worker'})
+        self.assertIn('For an existing package, run gpull -r gear', prompt)
+        self.assertIn('git.alt/origin cannot substitute', prompt)
+        self.assertIn('For a new package not yet published in Sisyphus, absence of gear is expected', prompt)
+        self.assertIn('This supersedes unconditional gpull commands in older queued recipes', prompt)
+
+    def test_queued_worker_uses_current_role_and_records_launch_text(self):
+        self.enqueue()
+        current = 'Read and search through altrepo; writes through gita.\n'
+        Path(self.spec['role_file']).write_text(current)
+        state, code = dispatcher.run(self.queue, None, str(self.fake))
+        self.assertEqual((state['status'], code), ('done', 0))
+        job = dispatcher.read(self.path / 'job.json')
+        self.assertEqual(job['role_text'], current)
+        self.assertEqual(job['role_sha256'], hashlib.sha256(current.encode()).hexdigest())
+        prompt = (self.path / 'prompt.txt').read_text()
+        self.assertIn('Specialist role (current at launch):\n' + current, prompt)
 
     def test_snapshots_survive_source_changes_and_removal(self):
         self.spec['input_mode'] = 'snapshot'
@@ -462,26 +575,46 @@ class DispatcherTest(unittest.TestCase):
         state, code = self.run_job('needs-input')
         self.assertEqual((state['status'], code), ('needs-input', 3))
 
-    def test_legacy_isolation_and_concurrency(self):
+    def test_explicit_owner_handover(self):
         self.enqueue()
-        legacy = {'id': 'legacy', 'description': 'legacy', 'kind': 'update', 'prompt': 'legacy', 'queued': 'now'}
-        with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue.insert(0, legacy)
-        taken = dispatcher.agents.take(self.queue)
-        self.assertEqual([j['id'] for j in taken], ['legacy'])
-        self.assertEqual([j['id'] for j in dispatcher.read(self.queue / 'agent-queue.json')], ['fake-pilot'])
-        with patch.object(dispatcher.agents, 'limit', lambda: 1):
-            self.assertIsNone(dispatcher.claim(self.queue))
-        state, code = dispatcher.run(self.queue, None, str(self.fake))
-        self.assertEqual(code, 0)
-        self.assertFalse(dispatcher.read(self.queue / 'agents.json')[0].get('done'))
-        self.assertEqual(dispatcher.run(self.queue, None, str(self.fake))[0]['status'], 'idle')
+        with self.assertRaisesRegex(ValueError, 'managed by dispatcher'):
+            dispatcher.agents.take(self.queue)
+        dispatcher.board_queue.transfer(self.queue, 'agent')
+        with self.assertRaisesRegex(ValueError, 'managed by agent'):
+            dispatcher.claim(self.queue)
+        taken = dispatcher.agents.take(self.queue, max_start=1)
+        self.assertEqual([j['id'] for j in taken], ['fake-pilot'])
+        self.assertIn('Inspect the named local input', taken[0]['prompt'])
+        self.assertEqual(self.queued_ids(), [])
+        with self.assertRaisesRegex(ValueError, 'active workers'):
+            dispatcher.board_queue.transfer(self.queue, 'dispatcher')
 
-    def test_cli_does_not_claim_legacy_jobs(self):
+    def test_claim_normalizes_ordinary_jobs_and_preserves_decision(self):
+        decision = {'id': 'operator-answer', 'answer': 'Build it'}
         with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue.append({'id': 'legacy', 'description': 'legacy', 'prompt': 'legacy', 'queued': 'now'})
-        self.assertIsNone(dispatcher.claim(self.queue))
-        self.assertEqual(dispatcher.read(self.queue / 'agent-queue.json')[0]['id'], 'legacy')
+            queue.append({'id': 'ordinary', 'description': 'ordinary', 'prompt': 'Inspect inputs',
+                          'queued': 'now', 'decision': decision})
+        path = dispatcher.claim(self.queue)
+        job = dispatcher.read(path / 'job.json')
+        self.assertEqual(job['contract']['prompt'], 'Inspect inputs')
+        self.assertEqual(job['decision'], decision)
+        self.assertEqual(dispatcher.read(self.queue / 'agents.json')[0]['decision'], decision)
+        self.assertEqual(self.queued_ids(), [])
+
+    def test_owner_handover_refuses_live_service_and_corrupt_state(self):
+        import fcntl
+        service = self.queue / 'evidence/dispatcher-service'
+        service.mkdir(parents=True)
+        with (service / 'service.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, 'Stop the dispatcher'):
+                dispatcher.board_queue.transfer(self.queue, 'agent')
+        (self.queue / 'agents.json').write_text('broken JSON')
+        with self.assertRaises(ValueError):
+            dispatcher.board_queue.transfer(self.queue, 'agent')
+        (self.queue / 'queue-owner.json').write_text('broken JSON')
+        with self.assertRaises(ValueError):
+            dispatcher.claim(self.queue)
 
     def test_corrupt_accounting_does_not_create_free_slots(self):
         self.enqueue()

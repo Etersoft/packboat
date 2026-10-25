@@ -10,6 +10,9 @@ def category(event, number, seen, receipt, done_by_board):
     if event.get('kind') in done_by_board:
         return 'processed'
     if receipt:
+        work_status = (receipt.get('pending_work') or {}).get('status')
+        if work_status in ('queued', 'running'):
+            return work_status
         status = receipt.get('status')
         if status in ('intent', 'queued'):
             return 'queued'

@@ -67,6 +67,7 @@ def main():
     add.add_argument('--branch', default='sisyphus', help='the repository the question is about (p11, c11f1...; default sisyphus)')
     add.add_argument('--id')
     add.add_argument('--if-absent', action='store_true', help='preserve an existing question, including its answer')
+    add.add_argument('--refresh-unanswered', action='store_true', help='refresh text/options only while no answer exists')
     add.add_argument('--source-event', help='original execution event fingerprint')
     add.add_argument('--source-job', help='original dispatcher job ID')
     add.add_argument('--diagnostic-job', help='read-only diagnostic job ID')
@@ -103,6 +104,12 @@ def main():
     if args.command == 'add':
         ident = args.id or re.sub(r'[^a-z0-9]+', '-', ('-'.join(args.package) or args.title).lower()).strip('-')[:40]
         if args.if_absent and any(d['id'] == ident for d in decisions):
+            existing = next(d for d in decisions if d['id'] == ident)
+            if args.refresh_unanswered and not existing.get('answer'):
+                changes = dict(title=args.title, text=args.text, options=args.option)
+                if any(existing.get(key) != value for key, value in changes.items()):
+                    existing.update(changes)
+                    save(path, board)
             print(ident)
             return 0
         if any(d['id'] == ident and not d.get('answer') for d in decisions):

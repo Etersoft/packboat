@@ -23,17 +23,42 @@ def reconcile(queue, saved, read, save, now, orders_file):
     bugs = read(queue, queue / 'evidence/bug-fix.json', {})
     changed = []
     decisions = read(queue, queue / 'review-board.json', {}).get('decisions', [])
+    # Delivery retries are links, not new failed work or proof of completion.
+    from board_event_identity import branch_key
+    canonical = {}
+    for record in sorted(saved.values(), key=lambda r: r['line']):
+        key = branch_key(record['event'])
+        if key is None:
+            continue
+        owner = canonical.setdefault(key, record)
+        if owner is not record and record['status'] == 'blocked' and not record.get('contract'):
+            record.update(status='linked', reason='Repeated notification; original event owns the work',
+                          links=[{'line': owner['line'], 'job': owner['job_id']}])
+            save(queue, record)
+            changed.append(record['line'])
+
     for record in saved.values():
         event = record['event']
         if record['status'] not in {'blocked', 'failed'} or event.get('kind') != 'decision':
             continue
         decision = next((d for d in decisions if d.get('id') == event.get('id')), {})
         owner = saved.get(decision.get('source_event'))
-        if not decision.get('answer') or not owner:
+        if not decision.get('answer'):
+            continue
+        if not owner:
+            jobs = read(queue, queue / 'agents.json', []) + read(queue, queue / 'agent-queue.json', [])
+            matches = [j for j in jobs if (j.get('decision') or {}).get('id') == event.get('id')
+                       and (j.get('decision') or {}).get('answer') == event.get('answer')]
+            if matches:
+                record.update(status='linked', reason='Answered decision already dispatched to its registered jobs',
+                              links=[{'job': j['id']} for j in matches])
+                save(queue, record)
+                changed.append(record['line'])
             continue
         # A new diagnostic round replaces decision_id, but retains the answer
         # that caused it. Exact ownership survives both rounds and attempts.
-        histories = [owner, *owner.get('prior_attempts', [])]
+        histories = [owner, *owner.get('prior_attempts', []),
+                     *({'triage': t} for t in owner.get('diagnostic_history', []))]
         owned = owner.get('scope_decision') == decision['id'] or any(
             (item.get('triage') or {}).get('decision_id') == decision['id']
             or ((item.get('triage') or {}).get('answer') or {}).get('id') == decision['id']
@@ -49,6 +74,28 @@ def reconcile(queue, saved, read, save, now, orders_file):
         record.update(status='done', finished=now(), reason=reason)
         save(queue, record)
         changed.append(record['line'])
+
+    for record in saved.values():
+        event = record['event']
+        if record['status'] not in {'blocked', 'failed'}:
+            continue
+        if event.get('kind') == 'decision' and not event.get('text'):
+            decision = next((d for d in decisions if d.get('id') == event.get('id')), {})
+            if (event.get('answer') == 'Дождаться ответа upstream (рекомендация)'
+                    and decision.get('answer') == event['answer'] and not decision.get('answer_text')
+                    and decision.get('task') == event.get('task')):
+                finish(record, 'Operator chose to await upstream; decision recorded, no package action requested')
+        if event.get('kind') == 'branch-bug-sends' and not record.get('contract'):
+            targets = {(m.get('package'), m.get('branch')) for m in event.get('missing', [])}
+            owner = next((r for r in saved.values() if r['event'].get('kind') == 'security-branches'
+                          and r['event'].get('task') == event.get('task')
+                          and targets and targets <= {(m.get('package'), m.get('branch'))
+                                                       for m in r['event'].get('missing', [])}), None)
+            if owner:
+                record.update(status='linked', reason='Same targets owned by the source security transfer',
+                              links=[{'line': owner['line'], 'job': owner['job_id']}])
+                save(queue, record)
+                changed.append(record['line'])
 
     for record in saved.values():
         event = record['event']

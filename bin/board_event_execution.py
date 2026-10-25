@@ -14,6 +14,7 @@ from board_dispatcher_service import journal_json, journal_usage, now
 from board_event_resolution import reconcile
 from board_event_triage import advance as advance_triage
 import worker_prompts
+import board_queue
 
 LIVE = {'intent', 'queued', 'running', 'reserved'}
 TRUST_FAILURE = 'Not inside a trusted directory and --skip-git-repo-check was not specified.'
@@ -89,11 +90,12 @@ def enable(queue, enabled):
 
 def capacity_full(queue, saved, dispatcher):
     ids = {r['id'] for name in ('agents.json', 'agent-queue.json')
-           for r in dispatcher.agents.running(journal_json(queue, queue / name, []))}
+           for r in dispatcher.agents.running(journal_json(queue, queue / name, []))
+           if name == 'agents.json' or board_queue.ready(r)}
     # An intent is not yet work: counting intents lets several of them block
     # each other forever. Queued, running and reserved jobs take the places.
     for record in saved.values():
-        if record['status'] in LIVE - {'intent'}:
+        if record['status'] in LIVE - {'intent'} and board_queue.ready(record):
             ids.add(record['job_id'])
         # Completed/superseded requests cannot reserve capacity through stale
         # diagnostic intents. Actual queued/running jobs are counted above.
@@ -146,6 +148,15 @@ def instruction_package(queue, event):
 def make_contract(queue, record, *, check_reservations=True):
     event = record['event']
     kind, package = event.get('kind'), event.get('package')
+    if kind == 'upstream-pr':
+        from board_upstream_request import contract
+        return contract(queue, record, sys.modules[__name__])
+    if kind == 'branch-bug-due':
+        from board_branch_reply import contract
+        return contract(queue, record, sys.modules[__name__])
+    if kind in ('security-branches', 'branch-bug-sends'):
+        from board_security_branches import contract
+        return contract(queue, record, sys.modules[__name__])
     if kind == 'decision':
         package = instruction_package(queue, event)
     elif kind not in {'bug-reply', 'ftbfs-fix', 'rework', 'build-order', 'check-order'}:
@@ -158,7 +169,16 @@ def make_contract(queue, record, *, check_reservations=True):
                      if str(r.get('task')) == str(event['task'])), {})
         scope = next((d for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
                       if d.get('id') == scope_decision_id(record)), {})
-        if scope.get('answer') in names:
+        override = record.get('source_override')
+        if override:
+            choices = journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
+            choice = next((d for d in choices if d.get('id') == override.get('decision_id')), {})
+            if (choice.get('source_event') != record['sha256'] or choice.get('task') != event['task']
+                    or any(choice.get(k) != override.get(k) for k in ('answer', 'answer_text', 'answered_at'))
+                    or override.get('package') not in names):
+                raise ValueError('Answered source-package choice changed; fresh review required')
+            package = override['package']
+        elif scope.get('answer') in names:
             package = scope['answer']
         if package:
             pass
@@ -248,6 +268,7 @@ def make_contract(queue, record, *, check_reservations=True):
         instruction = (
             'Execute ONLY the explicitly requested bug comment and optional resolution in this event. '
             'Read docs/scripts.md bug-reply semantics and bug_replies.py. Recheck evidence/bug-fix.json '
+            'These are ALT Linux bugs: use lavtomate instance=altlinux (bugzilla.altlinux.org), not etersoft. '
             'and actual current Bugzilla comments immediately before sending. If already sent, record '
             'that evidence without sending again. For after_commit verify the exact girar task is DONE. '
             'Use authorized lavtomate bug_add_comment and close only if event.close specifies it. '
@@ -285,17 +306,53 @@ def make_contract(queue, record, *, check_reservations=True):
 def tick(queue):
     if not (root(queue) / 'config.json').exists():
         return
+    from board_queue_health import status as health_status
+    health = health_status(queue)
+    if health.get('paused'):
+        return
+    resumed = health.get('resumed_jobs', {})
     dispatcher = module('execution_dispatcher', 'board-dispatcher.py')
     done = module('execution_events', 'board-events.py').DONE_BY_BOARD
     with locked(root(queue) / 'control.json', {}) as control:
         cfg = config(queue)
         saved = records(queue)
+        reconcile(queue, saved, journal_json, save, now, settings.orders_file())
+        board_queue.reconcile_decision_waits(queue, saved, sys.modules[__name__])
+        # Only previously unhandled, never-started notifications can acquire a handler.
+        for record in saved.values():
+            if (cfg['enabled'] and record['status'] == 'blocked'
+                    and record['event'].get('kind') in ('branch-bug-due', 'security-branches', 'branch-bug-sends', 'upstream-pr')
+                    and record.get('reason') == 'No authorized deterministic handler for this event kind'
+                    and not record.get('contract')
+                    and not dispatcher.job_dir(queue, record['job_id']).exists()):
+                try:
+                    spec = dispatcher.contract(make_contract(queue, record))
+                except (ValueError, OSError):
+                    continue
+                record.update(status='intent', contract=spec, reason='Registered event handler available')
+                save(queue, record)
         queued = journal_json(queue, queue / 'agent-queue.json', [])
         active = journal_json(queue, queue / 'agents.json', [])
         if (not isinstance(queued, list) or not isinstance(active, list)
                 or any(not isinstance(row, dict) for row in queued + active)):
             raise ValueError('Invalid dispatcher accounting')
         for record in saved.values():
+            # Follow operator-authorized environment continuations instead of diagnosing
+            # the old blocked attempt again and creating a second execution path.
+            while record['job_id'] in resumed:
+                old = record['job_id']
+                new = resumed[old]
+                job = next((row for row in queued + active if row.get('id') == new), {})
+                if not job.get('contract'):
+                    job = journal_json(queue, dispatcher.job_dir(queue, new) / 'job.json', {})
+                if not job.get('contract'):
+                    raise ValueError('Missing environment continuation contract: ' + new)
+                record.setdefault('prior_attempts', []).append({key: record[key] for key in
+                    ('job_id', 'status', 'reason', 'finished', 'triage') if key in record})
+                record.pop('triage', None)
+                record.pop('finished', None)
+                record.update(job_id=new, contract=job['contract'], status='queued',
+                              reason='Operator acknowledged environment repair; continuing preserved task')
             if record['status'] not in LIVE:
                 continue
             job = record['job_id']
@@ -353,12 +410,12 @@ def tick(queue):
                 continue
             record = {'sha256': fingerprint, 'line': number, 'captured': now(), 'event': event,
                       'job_id': 'event-exec-' + fingerprint[:40], 'status': 'blocked'}
-            if event.get('kind') == 'stuck':
+            if event.get('kind') == 'decision' and str(event.get('id', '')).startswith('queue-health-'):
+                record.update(status='linked', reason='Queue environment decision handled by deterministic health gate')
+            elif event.get('kind') == 'stuck':
                 record.update(status='linked', reason='Reminder only; original work retains its reservation',
                               links=[{k: item[k] for k in ('line', 'job', 'task', 'order') if k in item}
                                      for item in event.get('items', []) if isinstance(item, dict)])
-            elif capacity_full(queue, saved, dispatcher):
-                continue
             else:
                 try:
                     record['contract'] = make_contract(queue, record)
@@ -367,6 +424,8 @@ def tick(queue):
                     continue
                 except (ValueError, OSError) as error:
                     record['reason'] = str(error)
+            if record['status'] == 'intent' and capacity_full(queue, saved, dispatcher):
+                continue
             save(queue, record)
             saved[fingerprint] = record
             if record['status'] == 'intent':
@@ -374,6 +433,7 @@ def tick(queue):
                 dispatcher.enqueue(queue, record['contract'])
                 record['status'] = 'queued'
                 save(queue, record)
+        reconcile(queue, saved, journal_json, save, now, settings.orders_file())
         control['updated'] = now()
 
 
@@ -484,17 +544,48 @@ def recover_startup(queue, identifiers, apply=False):
 def projection(queue):
     try:
         cfg, saved = config(queue), records(queue)
+        queued = {row['id'] for row in journal_json(queue, queue / 'agent-queue.json', []) if row.get('id')}
         result = []
         for record in saved.values():
             directory = queue / 'evidence/cli-jobs' / record['job_id']
             state = journal_json(queue, directory / 'state.json', {})
             usage, source = journal_usage(queue, directory, state)
+            probe = (record.get('triage') or {}).get('runtime_preflight') or {}
+            pending_work = {}
+            if record.get('status') in ('blocked', 'failed') and probe.get('job_id') in queued:
+                pending_work = {'status': 'queued', 'job_id': probe['job_id'], 'kind': 'runtime-preflight'}
+            triage = record.get('triage') or {}
+            repair = triage.get('repair') or {}
+            repair_jobs = ((repair.get('job_id') if repair.get('status') in ('intent', 'queued') else None,
+                            'internal-repair'),
+                           (repair.get('waiting_job_id') if repair.get('status') == 'waiting-package' else None,
+                            'package-reservation'))
+            if (not pending_work and record.get('status') in ('blocked', 'failed')
+                    and triage.get('status') in ('intent', 'queued') and triage.get('job_id') in queued):
+                pending_work = {'status': 'queued', 'job_id': triage['job_id'], 'kind': 'diagnosis'}
+            if not pending_work and record.get('status') in ('blocked', 'failed'):
+                for job, kind in repair_jobs:
+                    if job in queued:
+                        pending_work = {'status': 'queued', 'job_id': job, 'kind': kind}
+                        break
+            if not pending_work and record.get('status') in ('blocked', 'failed'):
+                for job, kind in ((probe.get('job_id'), 'runtime-preflight'),
+                                  (triage.get('job_id') if triage.get('status') == 'queued' else None, 'diagnosis'),
+                                  *repair_jobs):
+                    if not job:
+                        continue
+                    work = journal_json(queue, queue / 'evidence/cli-jobs' / job / 'state.json', {})
+                    if work.get('status') == 'running' and not work.get('finished'):
+                        pending_work = {'status': 'running', 'job_id': job, 'kind': kind}
+                        break
             result.append({k: record.get(k) for k in ('sha256', 'line', 'job_id', 'status', 'reason', 'links', 'decision_id')}
-                          | {'usage': usage, 'usage_source': source,
+                          | {'usage': usage, 'usage_source': source, 'pending_work': pending_work,
+                             'prerequisite_task': (record.get('contract') or {}).get('prerequisite_task'),
+                             'packages': (record.get('contract') or {}).get('packages', []),
                              'triage': {k: v for k, v in (record.get('triage') or {}).items()
                                         if k in ('status', 'job_id', 'decision_id', 'diagnosis', 'round', 'repair_note', 'repair_requested')}
                              | {'repair': {k: v for k, v in ((record.get('triage') or {}).get('repair') or {}).items()
-                                           if k in ('owner', 'status', 'job_id', 'reason', 'next_check', 'last_check')},
+                                           if k in ('owner', 'status', 'job_id', 'reason', 'next_action', 'next_check', 'last_check')},
                                 'runtime_preflight': {k: v for k, v in ((record.get('triage') or {}).get('runtime_preflight') or {}).items()
                                                       if k in ('status', 'job_id', 'attempt', 'retry_after')}}})
         return {'enabled': cfg['enabled'], 'baseline': cfg['baseline'], 'records': result}
@@ -517,7 +608,11 @@ def main():
     parser.add_argument('--apply', action='store_true', help='apply the selected recovery operation (default: inspect)')
     parser.add_argument('--note', help='internal repair note for internalize-blocker')
     parser.add_argument('--repair-job', help='completed scoped runtime probe for recheck-blocker')
+    parser.add_argument('--continue-after-check', action='store_true',
+                        help='explicit operator authorization to continue a reviewed package attempt after fresh runtime checks')
     args = parser.parse_args()
+    if args.continue_after_check and args.command != 'recheck-blocker':
+        parser.error('--continue-after-check requires recheck-blocker')
     if args.repair_job and args.command != 'recheck-blocker':
         parser.error('--repair-job requires recheck-blocker')
     if args.note and args.command != 'internalize-blocker':
@@ -530,7 +625,7 @@ def main():
                 result = internalize(queue, args.job_ids, sys.modules[__name__], args.apply, args.note)
             elif args.command == 'recheck-blocker':
                 from board_event_triage import recheck
-                result = recheck(queue, args.job_ids, sys.modules[__name__], args.apply, args.repair_job)
+                result = recheck(queue, args.job_ids, sys.modules[__name__], args.apply, args.repair_job, args.continue_after_check)
             else:
                 result = recover_startup(queue, args.job_ids, args.apply)
         except (OSError, ValueError, TypeError, KeyError) as error:

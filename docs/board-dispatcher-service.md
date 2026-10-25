@@ -1,12 +1,67 @@
 # Local queue service
 
-The service runs outside any LLM. By default it polls only explicitly enqueued
-`executor: codex-cli` contracts and invokes the existing dispatcher `run --id`
-command. An explicitly enabled bounded event preview campaign can also create
-read-only routing contracts (see below). It never consumes legacy orders, publishes, or
+The service runs outside any LLM. By default it consumes all jobs in the single
+`agent-queue.json` queue and invokes the dispatcher `run --id` command. Ordinary
+`board-agents.py enqueue` jobs and explicit contracts use the same consumer. An explicitly enabled bounded event preview campaign can also create
+read-only routing contracts (see below). It never invents orders, publishes, or
 retries executed mutations. Capacity, host checks and inherited per-job worker locks
 remain enforced by the dispatcher. A failed or blocked completed job stays in
-its evidence and board outcome; independent contracts can continue.
+its evidence and board outcome; independent contracts can continue unless a shared
+environment failure pauses the queue (below).
+
+## Shared environment pause and continuation
+
+`board_queue_health.py` checks available space before claiming each build/update
+or contract authorizing `package-build`. It checks the configured temporary and
+hasher filesystems against `TMP_MIN_FREE_GB` (default 20 GiB). Insufficient space
+leaves the job queued without starting a model.
+The homepage shows live free space in `$TMPDIR` immediately after the girar quota block,
+including the path, filesystem size and the same `TMP_MIN_FREE_GB` threshold.
+It refreshes every 30 seconds; unavailable measurements are shown as unknown,
+and space below the threshold is highlighted. `/api/quota` returns this as `tmpdir`.
+Existing launch checks also test
+package-root access, hostname resolution and hasher privileges before model launch.
+The remote read probe accepts configured remote names, preferring `gear`, `origin`,
+then `git.alt`, then the first remaining name in sorted order. It still checks the
+transport, resolves SSH aliases, and reads HEAD without fetching or changing remotes.
+This is only a network access probe: `git.alt` is the personal submission destination,
+not the canonical source. For an existing Sisyphus package the worker must start
+with `gpull -r gear`; for a new unpublished package `gear` does not exist and is
+not required. Checkout existence or a TESTED task does not establish publication.
+Missing remotes or unsupported/unsafe remote configuration block only that checkout;
+they are not evidence of a shared runtime outage and do not pause the whole queue.
+
+A completed worker reporting `SYSTEM_BLOCKER[disk]: ...` in `next_action` (also
+`network`, `permissions`, `hasher`, `runtime`) pauses new launches across the queue.
+The report must give the observed failure and concrete corrective action. Package
+compiler/test failures do not trigger the shared pause. In-flight workers finish
+normally and their receipts are recovered even during the pause.
+Network and permission failures from a worker explicitly recorded as running in
+`read-only` or `workspace-write` remain local blockers for internal triage: sandbox
+denials do not establish a host-wide outage and cannot pause independent jobs.
+
+`queue-health.json` preserves the incident across service restarts and ownership
+handover. The main board displays the pause; one `queue-health-*` decision collects
+the cause and affected jobs. Free space recovering alone does not resume work.
+After the operator chooses “Причина устранена — проверить ресурсы и продолжить
+задания”, the service rechecks space and queues idempotent continuations retaining
+scope, decision links, original evidence and completed work. Workers must revalidate
+existing artifacts and submissions before further mutations. An operator resume
+requires repeating the specific environment check in the new attempt. Historical
+errors and an unfinished mandatory build are not evidence of a current system
+failure. A new SYSTEM_BLOCKER must include the command and fresh observed error;
+if the check passes, the worker continues the required build and remaining checks.
+Passed prelaunch checks, their timestamp and their limits are included in the
+effective worker prompt. A failed recheck asks
+again; choosing to stay paused does not consume jobs. Runtime access checks still
+run on the next launch. The operator must confirm repairs that space checks cannot
+prove. No script deletes artifacts to free space.
+
+`python3 scripts/board_queue_health.py status` shows the incident. For explicitly
+reviewed historical systemic failures only, `adopt JOB... --reason TEXT` records
+their completed receipts in the same workflow and asks the operator. It never
+answers the question or starts a build. Do not use it for arbitrary package failures.
+Tests: `test-board-queue-health.py` and `test-board-dispatcher-service.py`.
 
 ```bash
 python3 scripts/board-dispatcher-service.py start
@@ -20,6 +75,11 @@ In production the service runs as the systemd user unit
 session and survives their exit. With the unit enabled, `start`/`stop` for the
 default queue go through `systemctl --user`; `run` is what the unit executes.
 `KillMode=process` keeps running workers and their supervisors across a restart.
+After an explicit coordinator intervention, `board_queue_health.py resume
+--decision-id ID --reason TEXT` rechecks disk capacity and continues the held
+jobs. It requires the exact current pause ID, records the intervention and does
+not fabricate a user answer. Without such an explicit intervention or the
+operator's board answer, a shared pause remains in effect.
 The unit has the installing user's PATH; `scripts/host_env.py` picks a live
 ssh-agent with keys before each job and each board action, since a service
 inherits no login agent.
@@ -28,6 +88,22 @@ inherits no login agent.
 isolates a queue; `--codex /absolute/fake`
 and `--interval 5` support tests. Defaults use settings' queue and $TMPDIR/claude.
 There is no production activation merely by installing these files.
+
+## Explicit handover to the main agent
+
+Only upon an operator request:
+
+```bash
+python3 scripts/board-dispatcher-service.py stop
+python3 scripts/board-agents.py owner agent
+python3 scripts/board-agents.py next --max-start 1
+```
+
+Handover requires no unfinished workers; stopping the service keeps its running
+workers alive, so wait for completion or reconcile them first. Starting the service
+while the agent owns the queue is refused. Returning control uses `owner dispatcher`
+followed by service `start`. No job is copied, removed or moved to another queue.
+The compatibility dashboard field `queued_cli_count` counts every waiting job.
 
 ## Bounded event routing preview
 
@@ -218,7 +294,7 @@ Checks: `python3 scripts/test-board-agent-logs.py` and
 python3 scripts/test-board-dispatcher-service.py
 ```
 
-Tests run fake executables only: success after terminal failure, legacy exclusion,
+Tests run fake executables only: success after terminal failure, ordinary queued jobs, explicit ownership,
 capacity becoming free, singleton start, stop with running worker, interrupted
 receipt recovery, unrelated PID protection, bounded capture, live partial JSONL,
 final-usage precedence and unknown counters. Journal tests cover pagination
@@ -258,8 +334,10 @@ Unknown/general decisions remain visibly blocked; preview output is never used.
 Package workers run in the actual checkout (or configured PACKAGE_ROOT to clone
 only that package), with the existing workspace-write sandbox. Authorized
 `package-build` workers receive `--add-dir` for this board repository so they can
-record required queue/history updates. No external STATE_DIR, cache or parent
-directory is added. Network and approval policy stay unchanged: other unavailable
+record required queue/history updates. Additional directories are passed with
+`--add-dir` only when explicitly listed in `WORKER_WRITABLE_DIRS`. Entries must
+be existing absolute directories; duplicates are removed. This setting applies
+only to effective workspace-write workers, not read-only jobs. Network and approval policy stay unchanged: other unavailable
 paths or approvals must produce a precise blocker. No Codex configuration is modified.
 Package workers (`ftbfs-fix`, `build-order`, `rework`) use Luna medium with a
 Russian step recipe from `scripts/worker_prompts.py`: what the supervisor

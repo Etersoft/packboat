@@ -1,0 +1,51 @@
+"""Queue an existing security backport request behind its Sisyphus task."""
+import json
+import re
+
+
+def contract(queue, record, api):
+    event = record['event']
+    task = event.get('task')
+    missing = event.get('missing')
+    cards = api.journal_json(queue, queue / 'review-board.json', {}).get('tasks', [])
+    card = next((c for c in cards if c.get('task') == task), {})
+    packages = card.get('history') or [p.split()[0] for p in card.get('packages', [])]
+    if type(task) is not int or task <= 0 or not packages or not isinstance(missing, list) or not missing:
+        raise ValueError('Branch request lacks an exact task card and targets')
+    if any(not isinstance(m, dict) or m.get('package') not in packages
+           or m.get('branch') not in ('p11', 'c11f1', 'p10', 'c10f2', 'c9f2') for m in missing):
+        raise ValueError('Branch targets do not match the source task')
+    security = event.get('kind') == 'security-branches'
+    if security:
+        if not re.search(r'CVE-\d{4}-\d+|GHSA-[\w-]+', card.get('comment', '')):
+            raise ValueError('Security request lacks security evidence')
+    else:
+        decisions = api.journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
+        choice = next((d for d in decisions if d.get('id') == 'branch-plan-' + record['sha256'][:24]
+                       and d.get('source_event') == record['sha256']), {})
+        if (choice.get('answer') != 'Перенести в p11 и c11f1' or choice.get('answer_text')
+                or any(m.get('branch') != 'p11' for m in missing)):
+            raise ValueError('Ordinary branch transfer requires the exact operator scope choice')
+    targets = {(m['package'], m['branch']) for m in missing}
+    for package, branch in list(targets):
+        if branch in ('p11', 'p10'):
+            targets.add((package, {'p11': 'c11f1', 'p10': 'c10f2'}[branch]))
+    instruction = (
+        f'Продолжи только перенос исправления из задачи Sisyphus #{task} в указанные ветки. '
+        'Сначала заново проверь TESTED/DONE исходной задачи и её состав через altrepo-query.py. '
+        'Проверь версии и уже существующие задачи целевых веток; выполненное не отправляй повторно. '
+        'Для отсутствующих переносов используй только branch-watch.py check, send --dry-run, '
+        'затем send с короткой причиной security fixes или bug fix по содержанию исправления. Все задачи test-only, без --commit. '
+        'Не меняй пакеты, не собирай новый Sisyphus, не отправляй сообщения. '
+        'Сохрани карточки задач и ход в истории пакетов. При необходимости изменить набор пакетов '
+        'или выбрать иной бэкпорт задай конкретный вопрос через board-decision.py с source-event/source-job. '
+        'Не возвращайся с планом вместо разрешённой работы.\n'
+    )
+    return dict(id=record['job_id'], description=f'Перенос #{task} в ветки после TESTED Sisyphus',
+                cwd=str(api.REPO), role_file=str(api.REPO / '.claude/agents/security-branches.md'),
+                prompt=instruction + json.dumps({'targets': sorted(targets), 'source_event': record['sha256'],
+                    'source_job': record['job_id'], 'queue': str(queue)}, ensure_ascii=False),
+                model='gpt-6-luna', reasoning_effort='low', sandbox='workspace-write',
+                allowed_scope=[instruction], authorized_actions=['branch-send'], prerequisite_task=task,
+                input_artifacts=[], packages=sorted({p for p, b in targets}),
+                expected_outcome='Existing security backports verified or submitted test-only; local records updated.')

@@ -17,8 +17,13 @@ reported on the card, never recovered from agent journals. Build/test logs are a
 Use {search_tool} for bounded searches in package artifacts; never search
 the whole evidence tree with rg/grep or pipe JSON lines into head. Read mandatory
 instructions once; the role snapshot already supplied need not be reread.
+For resumed prepared commits, recover the original update BASE from card/history or verify the released tag/gear branch is an ancestor. BASE must precede all prepared changes, never reset it to current HEAD.
 Capture BASE/HEAD with git rev-parse; reuse those exact values, never retype hashes.
 Do not retry a green build/check without changes or new evidence.
+An operator resume requires a fresh check of the reported environment failure.
+Past failures in history are hypotheses: they do not establish a current blocker.
+Run the relevant check or required unfinished build; if it passes, continue.
+Report SYSTEM_BLOCKER only with the failing command and actual error from this attempt.
 '''.format(search_tool=Path(__file__).with_name('worker-evidence.py').resolve())
 
 
