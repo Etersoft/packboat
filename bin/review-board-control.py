@@ -24,12 +24,20 @@ pidfile = runtime / f'review-board-{uid}.pid'
 logfile = runtime / f'review-board-{uid}.log'
 
 
+class LocalStatusHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, newurl):
+        # Probe the local listener, without following its canonical-host redirect.
+        return None
+
+
 def http_status():
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalStatusHandler())
+        with opener.open(f'http://127.0.0.1:{port}/', timeout=2) as response:
             return response.status
     except urllib.error.HTTPError as error:
-        return error.code
+        with error:
+            return error.code
     except (OSError, TimeoutError):
         return None
 
