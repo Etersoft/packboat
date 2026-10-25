@@ -962,7 +962,6 @@ def free_subtask(task, name, log):
         return None
     if not numbers:
         return None
-    own = [int(m[1]) for m in re.finditer(rf'^\s*(\d+):.*[/ ]{re.escape(name)}(?:\.git)?\b', shown, re.M)]
     start = own[0] if own else numbers[-1]
     following = [n for n in numbers if n > start]
     end = following[0] if following else start + 20
