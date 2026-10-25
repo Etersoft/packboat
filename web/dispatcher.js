@@ -5,8 +5,8 @@ const root = document.getElementById('dispatcher');
 if (!root) return;
 const style = document.createElement('style');
 style.textContent = `
-#dispatcher{border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 14px;background:var(--panel,var(--bg));font-size:13px}
-#dispatcher h2{font-size:16px;margin:0}#dispatcher .dispatch-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#dispatcher{margin:0 0 14px;font-size:13px}
+#dispatcher .dispatch-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #dispatcher .dispatch-status{border:1px solid var(--line);border-radius:12px;padding:2px 9px}
 #dispatcher[data-status=running] .dispatch-status{color:var(--ok)}
 #dispatcher[data-status=stale] .dispatch-status,#dispatcher[data-status=error] .dispatch-status{color:var(--bad)}
@@ -27,15 +27,16 @@ function node(tag, parent, value, cls) {
   parent.append(item);
   return item;
 }
-const head = node('div', root, undefined, 'dispatch-head');
-node('h2', head, 'Диспетчер агентов');
+const head = node('header', root, undefined, 'dispatch-head');
+node('h1', head, 'Диспетчер агентов');
 const status = node('span', head, 'Загрузка…', 'dispatch-status');
 const queue = node('span', head, '', 'mute');
-const active = node('div', root, '', 'dispatch-note');
-const heartbeat = node('div', root, '', 'dispatch-note');
-const total = node('div', root, '', 'dispatch-note');
+const panel = node('div', root, undefined, 'card');
+const active = node('div', panel, '', 'dispatch-note');
+const heartbeat = node('div', panel, '', 'dispatch-note');
+const total = node('div', panel, '', 'dispatch-note');
 function table(title, first) {
-  const details = node('details', root);
+  const details = node('details', panel);
   node('summary', details, title);
   const scroll = node('div', details, undefined, 'dispatch-scroll');
   const grid = node('table', scroll);
@@ -45,8 +46,8 @@ function table(title, first) {
 }
 const jobs = table('Токены по последним 30 заданиям', 'Задание · пакеты');
 const packages = table('Итого по пакетам и общим группам', 'Пакеты');
-node('div', root, 'Кэш входит во входные токены. Общие группы учитываются один раз, без распределения по пакетам. Нет измерений — неизвестно.', 'dispatch-note');
-const log = node('details', root);
+node('div', panel, 'Кэш входит во входные токены. Общие группы учитываются один раз, без распределения по пакетам. Нет измерений — неизвестно.', 'dispatch-note');
+const log = node('details', panel);
 node('summary', log, 'Последняя активность');
 const events = node('ol', log, undefined, 'dispatch-events');
 const format = value => Number.isFinite(value) && value >= 0 ? value.toLocaleString('ru-RU') : 'неизвестно';

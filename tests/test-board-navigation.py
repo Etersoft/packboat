@@ -34,6 +34,8 @@ except ImportError:
 
 class FixtureHandler(board.Handler):
     visits = Counter()
+    agents_fixture = []
+    activity_fixture = {'jobs': [], 'live': {}}
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -47,10 +49,15 @@ class FixtureHandler(board.Handler):
                                           summary='Sample failure', status='NEW')],
                              'requested': {}, 'review': {}, 'maintainer': 'test'},
             '/api/work': {'work': []},
-            '/api/agents': [],
+            '/api/agents': self.agents_fixture,
+            '/api/work-activity': self.activity_fixture,
             '/api/events': {'events': []},
-            '/api/watch': {'watching': True, 'agent': 'test'},
-            '/api/quota': {'quotas': []},
+            '/api/watch': {'watching': True, 'agent': 'test', 'dispatcher': {
+                'running': True, 'status': 'running', 'heartbeat_fresh': True,
+                'queue_health': {'paused': True, 'reason': 'Hasher: group <100> mismatch',
+                                 'decision_id': 'queue-health-fixture'}}},
+            '/api/quota': {'quotas': [], 'tmpdir': {'path': '/tmp/fixture', 'level': 'low',
+                           'free_gib': 10.9, 'total_gib': 100, 'minimum_gib': 20}},
             # Navigation preferences also work when privileged actions are disabled.
             '/api/whoami': {'kerberos': True, 'authenticated': False, 'allowed': False},
         }
@@ -72,6 +79,25 @@ class NavigationParser(HTMLParser):
         attrs = dict(attrs)
         if tag == 'a' and 'tab' in attrs.get('class', '').split():
             self.links.append(attrs)
+
+
+class TaskReturnSnapshot(unittest.TestCase):
+    def test_snapshot_preserves_blockers_and_fresh_mutation_check(self):
+        with tempfile.TemporaryDirectory(dir=settings.tmp_dir()) as tmp:
+            root = Path(tmp)
+            (root / 'review-board.json').write_text('{"tasks": []}\n')
+            (root / 'review-events.jsonl').write_text('')
+            (root / 'agents.json').write_text('[]\n')
+            (root / 'agent-queue.json').write_text('[]\n')
+            instance = board.Board(root)
+            row = dict(task=42, state='FAILED', subtasks='sample=1')
+            snapshot = instance.task_return_context()
+            self.assertEqual(instance.task_return_options(row, snapshot)['reason'], '')
+            (root / 'agent-queue.json').write_text(json.dumps([{'id': 'new', 'packages': ['sample']}]) + '\n')
+            self.assertEqual(instance.task_return_options(row, snapshot)['reason'], '')
+            self.assertIn('уже находится', instance.task_return_options(row)['reason'])
+            (root / 'agent-queue.json').write_text('{bad\n')
+            self.assertEqual(instance.task_return_options(row)['reason'], 'Не удалось проверить текущую обработку')
 
 
 class BoardNavigation(unittest.TestCase):
@@ -144,12 +170,64 @@ class BrowserNavigation(BoardNavigation):
         self.browser.execute_script('localStorage.clear()')
         self.browser.refresh()
         self.wait.until(lambda b: b.execute_script('return !!document.documentElement.dataset.navMode'))
+        self.wait.until(lambda b: b.execute_script("return typeof LASTS!=='undefined'&&LASTS?.build==='fixture'&&typeof WORKBUSY!=='undefined'&&!WORKBUSY"))
         self.browser.get_log('browser')
 
     def tearDown(self):
         errors = [entry['message'] for entry in self.browser.get_log('browser')
                   if entry['level'] == 'SEVERE']
         self.assertEqual(errors, [], '\n'.join(errors))
+
+    def test_live_work_keeps_details_open_and_sums_all_attempts(self):
+        FixtureHandler.agents_fixture = [dict(id='active', packages=['sample-package'], description='Build',
+                                              started='2026-10-24T06:00:00Z', executor='codex-cli')]
+        job = lambda ident, i, o: dict(id=ident, packages=['sample-package'], cli_calls=1, started='2026-10-24T06:00:00Z',
+                usage=dict(input_tokens=i, cached_input_tokens=10, output_tokens=o))
+        FixtureHandler.activity_fixture = {
+            'jobs': [job('build', 100, 10), job('review', 200, 20)],
+            'live': {'active': dict(stage='Сборка в hasher', updated_at='2026-10-24T06:00:00Z',
+                last_action=None, actions=[dict(id='one', label='Сборка в hasher', status='running', exit_code=None)])}}
+        self.addCleanup(setattr, FixtureHandler, 'agents_fixture', [])
+        self.addCleanup(setattr, FixtureHandler, 'activity_fixture', {'jobs': [], 'live': {}})
+        self.browser.refresh()
+        self.wait.until(lambda b: 'Сборка в hasher' in b.find_element(By.CSS_SELECTOR, '.work-stage').text)
+        self.assertIn('вход 300 · без кэша 280 · выход 30', self.node('.work-tokens').text)
+        self.node('.work-activity summary').click()
+        self.wait.until(lambda b: b.find_element(By.CSS_SELECTOR, '.work-activity details').get_attribute('open'))
+        FixtureHandler.activity_fixture['live']['active'].update(stage='Проверка пакета', actions=[
+            dict(id='one', label='Сборка в hasher', status='completed', exit_code=0, detail='echo <script>bad()</script>'),
+            dict(id='two', label='Проверка пакета', status='running', exit_code=None)])
+        self.js('loadWork()')
+        self.wait.until(lambda b: 'Проверка пакета' in b.execute_script("return document.querySelector('.work-stage')?.textContent || ''"))
+        self.assertTrue(self.node('.work-activity details').get_attribute('open'))
+        self.assertEqual(len(self.browser.find_elements(By.CSS_SELECTOR, '.work-timeline li')), 3)
+        self.assertIn('Запусков CLI: 2', self.node('.work-cli-count').text)
+        self.assertIn('Запуск CLI', self.node('.work-timeline .work-cli').text)
+        self.assertIn('<script>', self.node('.work-action-detail').text)
+        self.assertFalse(self.browser.find_elements(By.CSS_SELECTOR, '.work-timeline script'))
+        self.assertIn('вход 300 · без кэша 280 · выход 30', self.node('.work-tokens').text)  # refresh never adds the same spend again
+        FixtureHandler.activity_fixture['jobs'].append(job('retry', 50, 5))
+        self.js('loadWork()')
+        self.wait.until(lambda b: 'вход 350 · без кэша 320 · выход 35' in b.execute_script("return document.querySelector('.work-tokens')?.textContent || ''"))
+        FixtureHandler.activity_fixture['jobs'].append(dict(id='not-reported', packages=['sample-package'], usage={}))
+        self.js('loadWork()')
+        self.wait.until(lambda b: 'без полного расхода: 1' in b.execute_script("return document.querySelector('.work-tokens')?.textContent || ''"))
+        self.assertIn('≥', self.node('.work-tokens').text)
+
+    def test_tmp_space_without_remote_quota_and_status_changes(self):
+        self.wait.until(lambda b: b.find_element(By.ID, 'tmp-space').is_displayed())
+        self.assertFalse(self.browser.find_elements(By.ID, 'tmpbar'))
+        self.assertTrue(self.js("return document.querySelector('#tmp-space').previousElementSibling.classList.contains('quotabox')"))
+        self.assertIn('10.9 ГиБ', self.node('#tmp-space').text)
+        self.assertIn('alarm', self.node('.tmp-space').get_attribute('class'))
+        self.assertIn('минимум 20.0 ГиБ', self.node('.tmp-space').text)
+        self.js("renderTmpSpace({path:'/tmp/<script>',level:'ok',free_gib:25,total_gib:100,minimum_gib:20})")
+        self.assertIn('25.0 ГиБ', self.node('#tmp-space').text)
+        self.assertNotIn('alarm', self.node('.tmp-space').get_attribute('class'))
+        self.js("renderTmpSpace({path:'/tmp/<script>',level:'unknown',error:'<script>bad</script>'})")
+        self.assertIn('Нет данных', self.node('#tmp-space').text)
+        self.assertIn('<script>', self.node('.tmp-space').text)
+        self.assertFalse(self.browser.find_elements(By.CSS_SELECTOR, '.tmp-space script'))
 
     def node(self, selector):
         return self.browser.find_element(By.CSS_SELECTOR, selector)
@@ -195,6 +273,21 @@ class BrowserNavigation(BoardNavigation):
         self.assertTrue(self.js('return document.documentElement.scrollWidth <= innerWidth'))
 
     def test_home_and_dedicated_pages(self):
+        self.wait.until(lambda b: 'Очередь на паузе — требуется решение' in self.node('#watch').text)
+        banner = self.node('#queue-pause')
+        self.assertTrue(banner.is_displayed())
+        self.assertIn('Hasher: group <100> mismatch', banner.text)
+        self.assertEqual(banner.value_of_css_property('background-color'), 'rgba(165, 29, 45, 1)')
+        self.assertEqual(self.node('#queue-pause-decision').get_attribute('href'),
+                         self.url + '/#decision-queue-health-fixture')
+        self.assertIn('alarm', self.node('#watch').get_attribute('class'))
+        self.assertLess(banner.rect['y'], self.node('#work').rect['y'])
+        self.js("""const originalFetch=window.fetch;
+            window.fetch=(url,...args)=>url==='/api/watch'
+                ?Promise.resolve({ok:true,json:async()=>({dispatcher:{queue_health:{paused:false}}})})
+                :originalFetch(url,...args);
+            loadWatch();""")
+        self.wait.until(lambda b: not self.node('#queue-pause').is_displayed())
         self.assertFalse(self.node('#queue').is_displayed())
         self.assertFalse(self.node('#mybugs').is_displayed())
         self.assertTrue(self.node('#center').is_displayed())
@@ -230,7 +323,7 @@ class BrowserNavigation(BoardNavigation):
         self.assertLess(self.node('#nav-menu').rect['width'], 100)
         self.node('.tab[href="/events"]').click()
         self.assertFalse(self.node('.tab .nav-label').is_displayed())
-        self.assertEqual(self.node('.tab[aria-current="page"]').get_attribute('aria-label'), 'События')
+        self.assertEqual(self.node('.tab[aria-current="page"]').get_attribute('aria-label'), 'Журнал событий доски')
         self.assertTrue(self.js('const a=document.querySelector(".tab[aria-current]").getBoundingClientRect(),n=document.querySelector("#nav-menu .tabs").getBoundingClientRect();return a.top >= n.top && a.bottom <= n.bottom'))
         self.node('#nav-collapse').click()
         self.assertTrue(self.node('.tab .nav-label').is_displayed())
@@ -244,13 +337,13 @@ class BrowserNavigation(BoardNavigation):
             self.assertFalse(self.node('#nav-toggle').is_displayed())
             menu, toolbar = self.node('#nav-menu').rect, self.node('.topbar').rect
             self.assertEqual(toolbar['x'], 0)
-            self.assertEqual(toolbar['width'], self.js('return innerWidth'))
+            self.assertEqual(toolbar['width'], self.js('return document.documentElement.clientWidth'))
             self.assertGreaterEqual(menu['y'], toolbar['height'])
             self.assertTrue(self.js('return [...document.querySelectorAll("#nav-menu .tab")].every(a => a.scrollWidth <= a.clientWidth)'))
             padding = self.js('return getComputedStyle(document.body).padding' + edge.title())
             self.assertEqual(padding, str(int(menu['width'])) + 'px')
             if edge == 'right':
-                self.assertEqual(menu['x'] + menu['width'], self.js('return innerWidth'))
+                self.assertEqual(menu['x'] + menu['width'], self.js('return document.documentElement.clientWidth'))
                 self.assertEqual(self.js('return getComputedStyle(document.body).paddingLeft'), '0px')
             else:
                 self.assertEqual(menu['x'], 0)
@@ -284,7 +377,7 @@ class BrowserNavigation(BoardNavigation):
             {id:'active',description:'Active task',started:new Date().toISOString()}
         ];renderWork()""")
         self.assertEqual([n.text for n in self.browser.find_elements(By.CSS_SELECTOR, '#work h1')],
-                         ['В очереди · 1', 'В работе, ещё не в girar · 1'])
+                         ['Очередь заданий · 1', 'В работе · 1'])
         tables = self.browser.find_elements(By.CSS_SELECTOR, '#work table')
         self.assertIn('Active task', tables[1].text)
         self.assertNotIn('Waiting task', tables[1].text)
@@ -292,6 +385,85 @@ class BrowserNavigation(BoardNavigation):
         self.assertIn('В очереди', tables[0].text)
         self.js('AGENTS=AGENTS.filter(a=>a.waiting);renderWork()')
         self.assertNotIn('В работе', self.node('#work').text)
+
+    def test_task_queue_shows_blockers_and_empty_state_on_home(self):
+        self.js("""WORK={work:[]};PENDING=[];AGENTS=[];TASK_EVENTS=[
+            {line:7,kind:'rework',summary:'sample: fix',status:'blocked',
+             execution:{job_id:'original',reason:'Hasher unavailable'}}
+        ];renderWork()""")
+        work = self.node('#work')
+        self.assertTrue(work.is_displayed())
+        self.assertIn('Очередь заданий · 0', work.text)
+        self.assertIn('Hasher unavailable', work.text)
+        self.assertIn('Требуют доработки · 1', work.text)
+        self.js("TASK_EVENTS[0].execution.triage={status:'question',decision_id:'operator'};renderWork()")
+        self.assertIn('Очередь заданий · 0', work.text)
+        self.assertIn('sample: fix', work.text)
+        self.assertIn('Ждут решения · 1', work.text)
+        self.assertNotIn('Hasher unavailable', work.text)
+        self.js("TASK_EVENTS[0].execution.triage={status:'internal-repair-pending'};DLIST=[{id:'operator',source_job:'original'}];renderWork()")
+        self.assertIn('Очередь заданий · 0', work.text)
+        self.assertIn('Ждут решения · 1', work.text)
+        self.js("DLIST[0].answer='Continue';renderWork()")
+        self.assertIn('Требуют доработки · 1', work.text)
+        self.js('DLIST=[]')
+        self.assertFalse(work.find_elements(By.TAG_NAME, 'details'))
+        self.assertFalse(self.node('#queue').is_displayed())
+        self.js('TASK_EVENTS=[];renderWork()')
+        self.assertIn('Очередь заданий · 0', work.text)
+        self.assertIn('Нет ожидающих заданий', work.text)
+
+    def test_internal_repair_owner_is_visible_without_inventing_assignment(self):
+        self.js("""WORK={work:[]};PENDING=[];AGENTS=[];DLIST=[];TASK_EVENTS=[
+          {line:1,status:'blocked',summary:'Coordinator',execution:{job_id:'a',triage:{repair:{owner:'coordinator',status:'awaiting-coordinator'}}}},
+          {line:2,status:'failed',summary:'Internal',execution:{job_id:'b',triage:{repair:{owner:'gpt-6-astra',status:'scheduled'}}}},
+          {line:3,status:'blocked',summary:'Unassigned',execution:{job_id:'c'}},
+          {line:4,status:'blocked',summary:'Queued check',execution:{job_id:'d',pending_work:{status:'queued',job_id:'check'}}}
+        ];renderWork()""")
+        work = self.node('#work')
+        self.assertIn('Ждут разбора основной сессией · 1', work.text)
+        self.assertIn('Ждёт разбора основной сессией', work.text)
+        self.assertIn('Ждут внутреннего агента · 1', work.text)
+        self.assertIn('Требуют доработки · 1', work.text)
+        self.assertIn('Внутренняя проверка в очереди', work.text)
+        self.js("TASK_EVENTS[3].execution.pending_work.status='running';renderWork()")
+        self.assertIn('Внутренняя проверка выполняется', work.text)
+
+    def test_dependency_wait_is_visible_separately_from_ready_queue(self):
+        self.js("""WORK={work:[]};PENDING=[];DLIST=[];TASK_EVENTS=[];
+          AGENTS=[{id:'backport',waiting:true,packages:['node'],prerequisite_task:438178}];renderWork()""")
+        work = self.node('#work')
+        self.assertIn('Очередь заданий · 0', work.text)
+        self.assertIn('Ждут другую задачу · 1', work.text)
+        self.assertIn('Ждёт задачу #438178', work.text)
+        self.assertIn('node', work.text)
+        self.assertTrue(work.find_elements(By.CSS_SELECTOR, 'a[href="/review#card-438178"]'))
+
+    def test_task_questions_appear_only_on_the_task_card(self):
+        self.js("""DF='';LASTS={review:[{task:437742}],committed:[],decisions:[
+          {id:'task-question',task:437742,title:'Choose source package',text:'Task question',options:['First','Second'],card:{task:437742}},
+          {id:'standalone',title:'Separate question',text:'No task yet',options:['Proceed'],packages:[]}
+        ]};renderDecisions(LASTS.decisions,true)""")
+        self.assertIn('Separate question', self.node('#decisions').text)
+        self.assertNotIn('Choose source package', self.node('#decisions').text)
+        self.assertIn('Choose source package', self.js('return cardQuestions({task:437742})'))
+        self.js('LASTS.decisions=LASTS.decisions.slice(0,1);renderDecisions(LASTS.decisions,true)')
+        self.assertFalse(self.node('#decsec').is_displayed())
+        self.assertEqual(self.js('return DLIST.length'), 1)
+        self.assertIn('Choose source package', self.js('return cardQuestions({task:437742})'))
+
+    def test_each_patch_has_a_separate_pr_action(self):
+        self.js("""document.querySelector('#work').innerHTML=upstreamHtml({task:438432,upstream:[
+          {title:'fix-one.patch',patch:'fix-one.patch',project:'example/repo',status:'proposed'},
+          {title:'fix-two.patch',patch:'fix-two.patch',project:'example/repo',status:'proposed'}
+        ]})""")
+        work = self.node('#work')
+        self.assertIn('fix-one.patch', work.text)
+        self.assertIn('fix-two.patch', work.text)
+        buttons = work.find_elements(By.CSS_SELECTOR, 'button[onclick^="upstreamAct"]')
+        self.assertEqual(len(buttons), 2)
+        self.assertIn('438432,0', buttons[0].get_attribute('onclick'))
+        self.assertIn('438432,1', buttons[1].get_attribute('onclick'))
 
     def test_burger_keyboard_and_saved_mode(self):
         self.configure('overlay')

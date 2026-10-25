@@ -898,7 +898,30 @@ class Board:
         except (OSError, ValueError):
             return []
 
-    def task_return_options(self, row):
+    def task_return_context(self):
+        """One request-local snapshot for all task-return buttons; mutations recheck it."""
+        requests, failed, busy = {}, set(), set()
+        cards = self.review()
+        try:
+            path = self.directory / 'review-events.jsonl'
+            for line in path.read_text().splitlines() if path.exists() else []:
+                event = json.loads(line)
+                if event.get('kind') == 'rework':
+                    requests.setdefault(str(event.get('task')), []).append(event)
+            for path in (self.directory / 'evidence/event-execution/receipts').glob('*.json'):
+                receipt = json.loads(path.read_text())
+                if receipt.get('status') in {'failed', 'blocked'}:
+                    failed.add(json.dumps(receipt.get('event'), sort_keys=True))
+            for filename in ('agents.json', 'agent-queue.json'):
+                path = self.directory / filename
+                for agent in json.loads(path.read_text()) if path.exists() else []:
+                    if not agent.get('done'):
+                        busy.update(agent.get('packages') or [])
+        except (OSError, ValueError, TypeError):
+            return {'error': True, 'cards': cards}
+        return {'cards': cards, 'requests': requests, 'failed': failed, 'busy': busy}
+
+    def task_return_options(self, row, context=None):
         """Offer only a bounded, idle package scope from a current girar task."""
         task = int(row['task'])
         names = sorted(set(re.findall(r'([A-Za-z0-9][A-Za-z0-9+_.-]*?)(?:\.git)?=\S+', row.get('subtasks', ''))))
@@ -907,32 +930,20 @@ class Board:
             reason = 'Задача выполняется или уже завершена'
         elif not names:
             reason = 'В задаче нет пакета с исходниками gear'
-        cards = self.review()
-        item = next((c for c in cards if int(c['task']) == task), {})
-        requests = []
-        try:
-            event_file = self.directory / 'review-events.jsonl'
-            for line in event_file.read_text().splitlines() if event_file.exists() else []:
-                event = json.loads(line)
-                if event.get('kind') == 'rework' and str(event.get('task')) == str(task):
-                    requests.append(event)
+        context = self.task_return_context() if context is None else context
+        item = next((c for c in context['cards'] if int(c['task']) == task), {})
+        if context.get('error'):
+            reason = 'Не удалось проверить текущую обработку'
+        else:
+            requests = context['requests'].get(str(task), [])
             if requests:
                 request = requests[-1]
                 answer = rework_answers(item, requests).get(request['at']) or item.get('rework', {})
-                failed = False
-                for path in (self.directory / 'evidence/event-execution/receipts').glob('*.json'):
-                    receipt = json.loads(path.read_text())
-                    if receipt.get('event') == request and receipt.get('status') in {'failed', 'blocked'}:
-                        failed = True
+                failed = json.dumps(request, sort_keys=True) in context['failed']
                 if not failed and (answer.get('status') != 'done' or answer.get('at', '') < request['at']):
                     reason = 'Возврат в работу уже запрошен'
-            for filename in ('agents.json', 'agent-queue.json'):
-                path = self.directory / filename
-                agents = json.loads(path.read_text()) if path.exists() else []
-                if any(not a.get('done') and set(names).intersection(a.get('packages') or []) for a in agents):
-                    reason = 'Пакет уже находится в обработке или очереди'
-        except (OSError, ValueError, TypeError):
-            reason = 'Не удалось проверить текущую обработку'
+            if set(names).intersection(context['busy']):
+                reason = 'Пакет уже находится в обработке или очереди'
         return {'packages': names, 'reason': reason}
 
     def task_return(self, task, package, text, user):
@@ -1231,9 +1242,10 @@ class Board:
             for item in review:
                 if int(item['task']) in running['tasks']:
                     item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
+        return_context = self.task_return_context()
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'stands': STANDS.load(), 'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
-                'task_returns': {str(row['task']): self.task_return_options(row) for row in rows},
+                'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
@@ -1280,6 +1292,9 @@ class Board:
 
     def event(self, kind, task, **data):
         record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'kind': kind, 'task': task, **data}
+        if kind == 'branch-bug-due':
+            from board_event_identity import append_once
+            return append_once(self.directory / 'review-events.jsonl', record)
         with open(self.directory / 'review-events.jsonl', 'a') as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + '\n')
         if kind in self.OPERATOR_ACTIONS:
@@ -2860,9 +2875,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.redirect_to_fqdn():
             return
         route = urllib.parse.urlsplit(self.path)
-        if route.path in ('/api/agent-log', '/agent-logs'):
+        if route.path in ('/api/agent-log', '/agent-logs', '/api/agent-activity'):
             if not self.authenticate():
                 return
+            if route.path == '/api/agent-activity':
+                from board_activity import activity
+                query = urllib.parse.parse_qs(route.query)
+                return self.send(200, activity(self.board.directory, query.get('job', [''])[0], detailed=True))
             if route.path == '/api/agent-log':
                 from board_agent_logs import serve
                 return serve(self, urllib.parse.parse_qs(route.query))
@@ -3073,6 +3092,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 summary['dispatcher'] = {'status': 'unknown', 'heartbeat_fresh': False}
             self.send(200, summary)
+        elif route.path == '/api/work-activity':
+            from board_activity import snapshot
+            self.send(200, snapshot(self.board.directory))
         elif self.path.startswith('/api/agents'):
             try:
                 agents = json.loads((self.board.directory / 'agents.json').read_text())
@@ -3091,6 +3113,7 @@ class Handler(BaseHTTPRequestHandler):
             for row in rows:  # the checkout's release is already in Sisyphus (or older than there): late or needless
                 queued_contract = next((q.get('contract', {}) for q in queued if q.get('id') == row.get('id')), {})
                 if queued_contract:
+                    row['prerequisite_task'] = queued_contract.get('prerequisite_task')
                     project_internal_task(row, queued_contract)
                 preview = cli_task_preview(self.board.directory, row)
                 row['agent_identity'] = agent_identity(row)
@@ -3598,9 +3621,14 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.bg{border-bottom:1px solid var(--line);padding:4px 0}#mybugs details.bg summary{cursor:pointer;font-size:13px}#mybugs details.bg .bi{margin-left:14px}#mybugs details.bg.hot summary .c{color:var(--accent)}
 #mybugs details.draft,.bugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary,.bugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt,.bugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
+.queue-pause{background:#a51d2d;color:#fff;border:2px solid #e85563;border-radius:8px;padding:16px;margin:0 0 18px;overflow-wrap:anywhere}
+.queue-pause strong{font-size:20px}.queue-pause p{margin:8px 0}.queue-pause a{color:#fff;font-weight:700;text-decoration:underline}
+body:not([data-view="main"]) :is(.queue-pause,#tmp-space){display:none}
+.work-activity{min-width:260px;margin-top:5px}.work-stage{display:flex;align-items:center;gap:4px;color:var(--ink);font-size:13px}.work-pulse{width:7px;height:7px;background:var(--ok);border-radius:50%;display:inline-block;flex-shrink:0;animation:workPulse 2s ease-in-out infinite}.work-timeline{max-height:220px;overflow:auto;padding-left:22px;margin:7px 0}.work-timeline li{padding:3px 0;font-size:12px}.work-activity summary{cursor:pointer;margin-top:5px}.work-action-detail{white-space:pre-wrap;overflow-wrap:anywhere;max-height:110px;overflow:auto;font-size:11px;margin:4px 0}.work-cli-count,.work-cli{color:#9370db}.work-cli-count{font-size:12px;font-weight:600;margin-top:7px}.work-cli{border-left:3px solid #9370db;padding:4px 8px!important;background:color-mix(in srgb,#9370db 10%,transparent)}.work-cli-list ol{max-height:180px;overflow:auto;padding-left:20px}.work-cli-list summary{font-size:12px;cursor:pointer}.work-tokens{margin-top:7px;font-variant-numeric:tabular-nums}.work-tokens .mute{display:block}@keyframes workPulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){.work-pulse{animation:none}}
 .tmp-space.alarm{color:#b00}.tmp-space.warn{color:#a60}
 </style></head><body><main>
-@@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
+@@NAV / Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
+<section id="queue-pause" class="queue-pause" role="alert" hidden><strong>Очередь на паузе — требуется вмешательство оператора</strong><p>Новые задания не запускаются. Уже работающие исполнители могут завершить работу.</p><p id="queue-pause-reason"></p><a id="queue-pause-decision" href="/#decsec">Открыть вопрос оператору</a></section>
 <div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
 <div class="quotabox" data-compact="1"></div><section id="tmp-space" hidden></section><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
@@ -3948,14 +3976,16 @@ function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="r
 function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).state||'';
  return `<div class="card" id="dq-${esc(d.id)}"><div class="top"><a class="task" href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку»">#${t}</a>${branchBadge(d.branch,true)}<span class="pkgs">${pkgsHead(c)}</span><span class="spacer"></span>${st?`<span class="st ${esc(st)}">${esc(st)}</span>`:''}</div>
   ${questionHtml(d)}<div class="actions"><a href="/review#card-${t}" onclick="return goCard(${t})">карточка задачи #${t} →</a>${(c.history||[]).map(h=>` · <a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join('')}<span class="spacer"></span></div></div>`}
-// open questions of a task are shown (and answerable) on its card too
+// Questions belonging to existing tasks are answered only on their cards.
 function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt((d.card||{}).task||d.task,10)===parseInt(t.task,10)).map(d=>questionHtml(d,true)).join('')}
 // «Требуется решение»: the filter field sits in the static header, the questions below are patched
 let DF='',DLIST=[];try{DF=localStorage.getItem('rbDecisionFilter')||''}catch(e){}
 function dmatch(d,f){return !f||[d.id,d.title,d.text,d.task,...(d.packages||[]),...(d.options||[])].some(x=>String(x||'').toLowerCase().includes(f))}
-function renderDecisions(all,plain){DLIST=all||[];const put=h=>plain?$('#decisions').innerHTML=h:patch($('#decisions'),h);$('#decsec').hidden=!DLIST.length;if(!DLIST.length){$('#decisions').innerHTML='';return}
- const f=DF.trim().toLowerCase(),list=DLIST.filter(d=>dmatch(d,f));
- $('#ndec').textContent=' · '+(f?list.length+' из '+DLIST.length:DLIST.length);
+function renderDecisions(all,plain){DLIST=all||[];const cards=[...((LASTS||{}).review||[]),...((LASTS||{}).committed||[])];
+ const standalone=DLIST.filter(d=>!d.card?.task&&!cards.some(t=>d.task&&Number(t.task)===Number(d.task)));
+ const put=h=>plain?$('#decisions').innerHTML=h:patch($('#decisions'),h);$('#decsec').hidden=!standalone.length;if(!standalone.length){$('#decisions').innerHTML='';$('#ndec').textContent='';return}
+ const f=DF.trim().toLowerCase(),list=standalone.filter(d=>dmatch(d,f));
+ $('#ndec').textContent=' · '+(f?list.length+' из '+standalone.length:standalone.length);
  if(!list.length){put(`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
  put(`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top">${branchBadge(d.branch,true)}<span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
@@ -4003,11 +4033,11 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
  return ((LASTS||{}).stands||[]).filter(x=>(x.task&&parseInt(x.task,10)===parseInt(t.task,10))||(x.packages||[]).some(p=>pk.has(p)))}
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
- el.innerHTML=st.length?`<div class="card quotacard"><b>Стенды в работе · ${st.length}</b> <span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
+ el.innerHTML=st.length?`<header><h1>Стенды в работе · ${st.length}</h1></header><div class="card quotacard"><span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span><button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
-  <div class="cbody"${cardFolded(t)?' hidden':''}>${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
@@ -4193,7 +4223,7 @@ function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);
- patch($('#qlist'),(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` ${taskA(i.task,"r")}`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача ${taskA(t.task)} ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}${i.order&&i.order.status==='needs-user'?` <a class="badge" href="/orders" title="${esc(i.order.note||'')}">заказ #${i.order.id}: нужен ответ</a>`:''}${(i.mismatches||[]).map(m=>` <span class="badge" title="${esc((m.reason||'')+(m.candidate_url?'\n'+m.candidate_url:'')+(m.reported?'\nсообщено: '+m.reported:''))}">ложная ${esc(m.version)}</span>`).join('')}${i.watch_url&&i.target&&QORD.has(i.status)?` <button class="sm" onclick="falseVersion('${esc(i.name)}','${esc(i.target)}','${esc(i.watch_url)}')" title="Версия от watch не этого пакета (другой проект, нумерация дистрибутива): записать в watch-mismatches, очередь её больше не предложит">Ложная версия</button>`:''}${QORD.has(i.status)&&!i.order?` <button class="sm fix" onclick="orderPkg('${esc(i.name)}',this)" title="Заказ на сборку: агент обновит пакет обычным путём (сборка, тесты, ревью, отправка); статус — на вкладке «Заказы»">В сборку</button>`:''}</div>`).join('')}</div></div>`).join(''))}
+ patch($('#qlist'),(q.error?`<div class="mute">${esc(q.error)}</div>`:'')+(f&&!shown?'<div class="mute">ничего не найдено</div>':'')+groups.map(g=>`<div class="${QOPEN.has(g.status)||f?'qopen':''}"><h3 onclick="toggleQ('${esc(g.status)}')">${esc(QST[g.status]||g.status)} · ${g.items.length}${g.hidden?` <span class="mute" title="показаны задачи последних ${g.days} дн., не больше ${g.max}; более старые готовые не выводятся">(+${g.hidden} раньше)</span>`:''}</h3><div class="qc">${g.items.map(i=>`<div class="qi"><span class="n"><a href="${PKGURL}${encodeURIComponent(i.name)}/" target="_blank" title="packages.altlinux.org">${hl(i.name,f)}</a></span>${i.history?` <button class="sm" onclick="showHist('${esc(i.name)}')" title="История сборки пакета: решения, сборки, ревью, задачи">история</button>`:''} <span class="v">${esc(i.current||'')}${i.target?' → '+esc(i.target):''}${i.newer?' <span class="badge" title="в upstream уже новее; возьмём после DONE задачи">потом '+esc(i.newer)+'</span>':''}${i.for?` <span class="badge" title="обновляю за сопровождающего ${esc(i.for)} (UPDATE_ALSO_FOR)">за ${esc(i.for)}</span>`:''}${i.ftbfs?` <span class="badge ftbfs" title="FTBFS в Sisyphus: ${esc(i.ftbfs.evr)}, ${esc(i.ftbfs.weeks)} нед.">FTBFS${i.ftbfs.weeks?' '+esc(i.ftbfs.weeks)+' нед.':''}</span>`:''}</span>${i.stage?` <span class="st BUILDING">${esc(i.stage)}</span>`:''}${i.level?` <span class="badge lv-${esc(i.level)}">${esc(LV[i.level]||i.level)}</span>`:''}${i.task?` ${taskA(i.task,"r")}`:''}${i.taskinfo&&i.taskinfo.owner?` <span class="r">${esc(i.taskinfo.state||'')} · ${esc(i.taskinfo.owner)} · создана ${esc(i.taskinfo.created||'')}</span>`:''}<div class="r">${esc(i.category||'')}${i.reason?' — '+esc(i.reason):''}</div>${(i.tasks||[]).map(t=>`<div class="r${t.stale?' stale':''}">задача ${taskA(t.task)} ${esc(t.state)} · ${esc(t.owner)} · ${esc(t.evr)}${t.stale?' — '+esc(t.stale):''}</div>`).join('')}${QRW.has(i.status)?`<button class="sm" onclick="reworkPkg('${esc(i.name)}')" title="Переделать пакет в очереди: комментарий уйдёт агенту (например, «обновляй до X» или «перейти на новый апстрим»)">Переделать</button>`:''}${QHOLD.has(i.status)?` <button class="sm" onclick="holdPkg('${esc(i.name)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button>`:''}${QIGN.has(i.status)?` <button class="sm" onclick="ignorePkg('${esc(i.name)}')" title="Больше не проверять пакет на обновления (с причиной в истории)">Не проверять</button>`:''}${i.order&&i.order.status==='needs-user'?` <a class="badge" href="/orders#order-${i.order.id}" title="${esc(i.order.note||'')}">заказ #${i.order.id}: нужен ответ</a>`:''}${(i.mismatches||[]).map(m=>` <span class="badge" title="${esc((m.reason||'')+(m.candidate_url?'\n'+m.candidate_url:'')+(m.reported?'\nсообщено: '+m.reported:''))}">ложная ${esc(m.version)}</span>`).join('')}${i.watch_url&&i.target&&QORD.has(i.status)?` <button class="sm" onclick="falseVersion('${esc(i.name)}','${esc(i.target)}','${esc(i.watch_url)}')" title="Версия от watch не этого пакета (другой проект, нумерация дистрибутива): записать в watch-mismatches, очередь её больше не предложит">Ложная версия</button>`:''}${QORD.has(i.status)&&!i.order?` <button class="sm fix" onclick="orderPkg('${esc(i.name)}',this)" title="Заказ на сборку: агент обновит пакет обычным путём (сборка, тесты, ревью, отправка); статус — на вкладке «Заказы»">В сборку</button>`:''}</div>`).join('')}</div></div>`).join(''))}
 const QRW=new Set(['pending','held','blocked','needs-disambiguation','current-version-unavailable']);
 const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
@@ -4221,24 +4251,104 @@ let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
 async function agentBump(id,btn){btn.disabled=true;const r=await fetch('/api/agent-bump',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});const j=await r.json().catch(()=>({}));
  toast(r.ok?'Задание '+id+' первое в очереди':'Ошибка: '+(j.error||r.status));loadWork()}
-let AGENTS=[];async function loadWork(){try{const r=await fetch('/api/work');WORK=await r.json();const a=await fetch('/api/agents');AGENTS=a.ok?await a.json():[];renderWork()}catch(e){}}
+let WORKACT={jobs:[],live:{}},WORKOPEN=new Set(),WORKBUSY=false;
+function workToggle(el){if(el.open)WORKOPEN.add(el.dataset.job);else WORKOPEN.delete(el.dataset.job)}
+function workUsageHtml(names){
+ const jobs=(WORKACT.jobs||[]).filter(j=>(j.packages||[]).some(p=>names.includes(p)));
+ if(!jobs.length)return '';
+ const sum=key=>{const values=jobs.map(j=>j.usage?.[key]).filter(Number.isFinite);return values.length?values.reduce((a,b)=>a+b,0):null};
+ const input=sum('input_tokens'),output=sum('output_tokens');
+ const calls=jobs.filter(j=>j.cli_calls>0).sort((a,b)=>(a.started||'').localeCompare(b.started||''));
+ const missing=jobs.filter(j=>!Number.isFinite(j.usage?.input_tokens)||!Number.isFinite(j.usage?.output_tokens)).length;
+ const uncached=jobs.map(j=>j.usage).filter(u=>Number.isFinite(u?.input_tokens)&&Number.isFinite(u?.cached_input_tokens)).map(u=>u.input_tokens-u.cached_input_tokens);
+ const fresh=uncached.length?uncached.reduce((a,b)=>a+b,0):null;
+ const fmt=n=>n===null?'—':n.toLocaleString('ru-RU');
+ const shared=jobs.some(j=>(j.packages||[]).length>1);
+ return `<div class="work-cli-count">Запусков CLI: <b>${calls.length}</b></div><details class="work-cli-list" data-dk="cli:${esc(names.join(','))}"><summary>Запуски CLI</summary><ol>${calls.map((j,i)=>`<li class="work-cli"><b>Запуск CLI #${i+1}</b> · ${esc(j.started?new Date(j.started).toLocaleString('ru-RU'):'время неизвестно')} · ${esc(j.status||'')} <a href="/agent-logs?job=${encodeURIComponent(j.id)}">журнал</a></li>`).join('')}</ol></details><div class="work-tokens sub" title="Без кэша — входные токены минус кэшированные. Сумма по всем работам с пакетами карточки; каждая попытка учтена один раз.">Токены: вход ${missing?'≥ ':''}${fmt(input)} · без кэша ${uncached.length<jobs.length?'≥ ':''}${fmt(fresh)} · выход ${missing?'≥ ':''}${fmt(output)}<span class="mute"> · работ: ${jobs.length}${missing?' · без полного расхода: '+missing:''}${shared?' · есть общие работы с другими пакетами':''}</span></div>`
+}
+function cardUsageHtml(t){
+ const names=[...new Set([...(t.history||[]),...(t.packages||[]).map(p=>String(p).split(' ')[0])])];
+ return `<div data-usage-packages="${esc(JSON.stringify(names))}">${workUsageHtml(names)}</div>`
+}
+function refreshCardUsage(){document.querySelectorAll('[data-usage-packages]').forEach(el=>{
+ try{patch(el,workUsageHtml(JSON.parse(el.dataset.usagePackages)))}catch(e){}
+})}
+function workActivityHtml(a){
+ if(a.waiting)return workUsageHtml(a.packages||[]);
+ const live=WORKACT.live?.[a.id];
+ if(!live)return workUsageHtml(a.packages||[]);
+ const age=live.updated_at?Math.max(0,Math.floor((Date.now()-Date.parse(live.updated_at))/1000)):null;
+ const states={running:'выполняется',completed:'готово',failed:'ошибка'};
+ return `<div class="work-activity" data-activity="${esc(a.id)}"><div class="work-stage" role="status"><span class="work-pulse" aria-hidden="true"></span><b>${esc(live.stage)}</b>${age===null?'':`<span class="mute">(${age} с назад)</span>`}</div>
+ ${live.last_action?`<div class="sub mute">Последнее: ${esc(live.last_action.label)} · ${states[live.last_action.status]||''}</div>`:''}
+ <details data-dk="activity:${esc(a.id)}" data-job="${esc(a.id)}" ontoggle="workToggle(this)"${WORKOPEN.has(a.id)?' open':''}><summary>Действия · ${(live.actions||[]).length}</summary><ol class="work-timeline"><li class="work-cli"><b>Запуск CLI</b> · ${esc(a.started?new Date(a.started).toLocaleString('ru-RU'):'время неизвестно')}</li>${(live.actions||[]).map(e=>`<li class="${e.status==='failed'?'bad':''}"><span>${esc(e.label)}</span> <span class="mute">${states[e.status]||''}${e.exit_code===null?'':' · код '+e.exit_code}</span>${e.detail?'<pre class="work-action-detail">'+esc(e.detail)+'</pre>':''}</li>`).join('')}</ol>${live.truncated?'<div class="mute sub">Последние действия; полный журнал — по ссылке «Полные логи».</div>':''}</details></div>`+workUsageHtml(a.packages||[])
+}
+let AGENTS=[],TASK_EVENTS=[];async function loadWork(){
+ if(WORKBUSY||document.hidden)return;WORKBUSY=true;
+ try{const [r,a,e,p]=await Promise.all([fetch('/api/work'),fetch('/api/agents'),fetch('/api/events?status=pending&limit=500'),fetch('/api/work-activity')]);
+ WORK=await r.json();AGENTS=a.ok?await a.json():[];if(e.ok)TASK_EVENTS=(await e.json()).events||[];
+ if(p.ok)WORKACT=await p.json();
+ if(!document.body.classList.contains('noauth'))await Promise.all([...WORKOPEN].filter(id=>WORKACT.live?.[id]).slice(0,8).map(async id=>{
+  try{const r=await fetch('/api/agent-activity?job='+encodeURIComponent(id),{credentials:'include',signal:AbortSignal.timeout(5000)});
+  if(r.ok)WORKACT.live[id]=await r.json()}catch(e){}
+ }));
+ renderWork();refreshCardUsage()}catch(e){}finally{WORKBUSY=false}}
+
+function repairOwner(e){const r=e.execution?.triage?.repair||{};
+ if(r.owner==='coordinator'||r.status==='awaiting-coordinator')return 'coordinator';
+ if((r.owner&&r.owner!=='user')||['intent','queued'].includes(e.execution?.triage?.status)||e.execution?.pending_work?.status)return 'internal';
+ return ''}
+function repairLabel(e){const x=e.execution||{},r=x.triage?.repair||{},p=x.pending_work||{};
+ if(p.status==='running')return 'Внутренняя проверка выполняется';
+ if(p.status==='queued')return 'Внутренняя проверка в очереди';
+ if(repairOwner(e)==='coordinator')return 'Ждёт разбора основной сессией';
+ if(repairOwner(e)==='internal')return r.status==='waiting-package'?'Ждёт завершения работы по пакету':'Ждёт внутреннего агента';
+ return ''}
 function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.package));
  const note=n=>PENDING.find(t=>pkgOf(t)===n);
  const waiting=PENDING.filter(t=>!names.has(pkgOf(t)));
- const active=AGENTS.filter(a=>!a.waiting),queued=AGENTS.filter(a=>a.waiting);
+ const active=AGENTS.filter(a=>!a.waiting),allQueued=AGENTS.filter(a=>a.waiting);
+ const queued=allQueued.filter(a=>!a.prerequisite_task),dependent=allQueued.filter(a=>a.prerequisite_task);
+ const registered=new Set(AGENTS.map(a=>a.id));
+ const waitingForOperator=e=>e.execution?.triage?.status==='question'||DLIST.some(d=>!d.answer&&(
+  d.source_event&&d.source_event===e.execution?.sha256||d.source_job&&d.source_job===e.execution?.job_id||d.id===e.execution?.triage?.decision_id));
+ const allRequests=TASK_EVENTS.filter(e=>!registered.has(e.execution?.job_id)&&!registered.has(e.execution?.pending_work?.job_id));
+ const decisions=allRequests.filter(waitingForOperator);
+ const dependencies=allRequests.filter(e=>!waitingForOperator(e)&&e.execution?.prerequisite_task);
+ const repairs=allRequests.filter(e=>!waitingForOperator(e)&&!e.execution?.prerequisite_task&&['blocked','failed','reserved','running'].includes(e.status)&&!e.execution?.pending_work?.status);
+ const requests=allRequests.filter(e=>!decisions.includes(e)&&!dependencies.includes(e)&&!repairs.includes(e));
+ const coordinatorRepairs=repairs.filter(e=>repairOwner(e)==='coordinator');
+ const internalRepairs=repairs.filter(e=>repairOwner(e)==='internal');
+ const unassignedRepairs=repairs.filter(e=>!repairOwner(e));
  const n=live.length+waiting.length+active.length;
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
- const agentRows=agents=>agents.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b>${(a.packages||[]).length&&a.description&&(a.packages||[]).join(', ')!==a.description?`<div class="mute sub">${esc(a.description)}</div>`:''}${a.agent_identity?`<div class="mute sub agent-identity">${esc(a.agent_identity)}</div>`:''}${a.task_preview&&a.task_preview!==a.description&&a.task_preview!==(a.packages||[]).join(', ')?`<div class="sub agent-task-preview">${esc(a.task_preview)}</div>`:''}${['codex-cli','runtime-preflight-script'].includes(a.executor)?`<div class="sub"><a href="/agent-logs?job=${encodeURIComponent(a.id)}">Полные логи</a></div>`:''}${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ожидает исполнителя; предел одновременной работы — ${a.limit} агентов (AGENT_CONCURRENCY)">В очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
- if(!n&&!queued.length){$('#work').innerHTML='';return}
- const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
+ const agentRows=agents=>agents.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b>${(a.packages||[]).length&&a.description&&(a.packages||[]).join(', ')!==a.description?`<div class="mute sub">${esc(a.description)}</div>`:''}${a.agent_identity?`<div class="mute sub agent-identity">${esc(a.agent_identity)}</div>`:''}${a.task_preview&&a.task_preview!==a.description&&a.task_preview!==(a.packages||[]).join(', ')?`<div class="sub agent-task-preview">${esc(a.task_preview)}</div>`:''}${['codex-cli','runtime-preflight-script'].includes(a.executor)?`<div class="sub"><a href="/agent-logs?job=${encodeURIComponent(a.id)}">Полные логи</a></div>`:''}${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ожидает исполнителя; предел одновременной работы — ${a.limit} агентов (AGENT_CONCURRENCY)">В очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}${workActivityHtml(a)}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
+ const taskLabels={unprocessed:'Ожидает разбора',queued:'В очереди',blocked:'Требует доработки',failed:'Требует доработки',reserved:'Проверка исполнителя',running:'Выполняется'};
+ const requestRows=(events,mode='')=>events.map(e=>{
+  const x=e.execution||{},t=x.triage||{},d=DLIST.find(d=>d.id===t.decision_id||(d.source_event&&d.source_event===x.sha256)||(d.source_job&&d.source_job===x.job_id)),task=d?.task||e.task||x.prerequisite_task;
+  const label=mode==='decision'?'Ждёт решения':mode==='dependency'?'Ждёт задачу #'+x.prerequisite_task:repairLabel(e)||taskLabels[e.status]||e.status;
+  const reason=mode==='decision'?'':t.diagnosis?.reason||x.reason||'';
+  const title=(x.packages||[]).join(', ')||e.summary||e.kind;
+  const href=mode==='dependency'?'/review#card-'+Number(x.prerequisite_task):mode==='decision'?(task?'/review#card-'+Number(task):'/#dq-'+encodeURIComponent(t.decision_id||d?.id||'')):'/events#'+encodeURIComponent(e.status);
+  return `<tr><td><b>${esc(title)}</b><div class="mute sub">${esc(e.kind)}${e.task?' · #'+esc(e.task):''}</div></td><td><span class="st PENDING">${esc(label)}</span></td><td class="sub">${esc(reason)}</td><td><a href="${esc(href)}">${mode==='dependency'?'Исходная задача #'+x.prerequisite_task:mode==='decision'?(task?'Вопрос в карточке #'+task:'Открыть вопрос'):'Событие '+Number(e.line)}</a></td></tr>`
+ }).join('');
+ const group=(key,title,count,body,empty='')=>count||empty?`<section data-task-group="${key}"><header><h1>${title} · ${count}</h1></header><div class="card work">${count?'<table>'+body+'</table>':'<p class="mute">'+empty+'</p>'}</div></section>`:'';
+
+ const rows=live.map(i=>{const t=note(i.package);return `<tr><td><b>${esc(i.package)}</b>${t?`<div class="mute sub">${esc(t.waiting||'')}</div>`:''}${(i.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB">в ${esc(x.branch==='sisyphus'?'Sisyphus':x.branch)} уже ${esc(x.have)} (собираем ${esc(x.version)})</div>`).join('')}</td><td><span class="st BUILDING">${esc(i.stage)}</span>${i.rpm_stage?' <span class="mute">'+esc(i.rpm_stage)+'</span>':''}</td><td class="mute">${esc((i.slot||'').replace('hasher-',''))}</td><td class="mute">${i.minutes} мин</td><td class="mute sub">${esc(i.last||'')}${workUsageHtml([i.package])}</td><td><button class="sm" onclick="holdPkg('${esc(i.package)}')" title="Отложить пакет: в очереди станет held с вашей причиной">Отложить</button></td></tr>`}).join('');
  const cards=waiting.map(t=>`<div class="card">
   <div class="top"><span class="pkgs">${esc((t.packages||[]).join(', '))}</span>${t.level?`<span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}<span class="spacer"></span><span class="st">${esc(t.waiting||'ждёт')}</span></div>
+  ${workUsageHtml((t.history||[]).length?t.history:[pkgOf(t)])}
   ${commentHtml(t.comment,'w:'+pkgOf(t))}
   ${aheadHtml(t)}${pkgTableHtml(t,'w:'+pkgOf(t))}
   ${bugsHtml(t)}
   <div class="actions">${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span><button onclick="holdPkg('${esc(pkgOf(t))}')" title="Отложить пакет: в очереди станет held с вашей причиной, агенты его не берут">Отложить</button>${(t.history||[]).length?`<button onclick="reworkPkg('${esc(t.history[0])}')" title="Отправить пакет на переделку: комментарий уйдёт агенту, он доработает и пересоберёт">Переделать</button>`:''}</div></div>`).join('');
- patch($('#work'),(queued.length?`<header><h1>В очереди · ${queued.length}</h1><span class="mute">Ожидают исполнителя</span></header><div class="card work"><table>${agentRows(queued)}</table></div>`:'')+(n?`<header><h1>В работе, ещё не в girar · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
-$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,10000);setInterval(loadQueue,30000);setInterval(load,30000);
+ patch($('#work'),group('queue','Очередь заданий',queued.length+requests.length,agentRows(queued)+requestRows(requests),'Нет ожидающих заданий')
+ +group('coordinator-repair','Ждут разбора основной сессией',coordinatorRepairs.length,requestRows(coordinatorRepairs))
+ +group('internal-repair','Ждут внутреннего агента',internalRepairs.length,requestRows(internalRepairs))
+ +group('repair','Требуют доработки',unassignedRepairs.length,requestRows(unassignedRepairs))
+ +group('dependency','Ждут другую задачу',dependent.length+dependencies.length,requestRows(dependencies,'dependency')+requestRows(dependent.map(a=>({kind:a.description,status:'queued',execution:{prerequisite_task:a.prerequisite_task,packages:a.packages}})),'dependency'))
+ +group('decision','Ждут решения',decisions.length,requestRows(decisions,'decision'))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
+$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,3000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 
@@ -4682,11 +4792,13 @@ dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-even
 """ + js_blocks(PAGE, ('// a build order', 'async function submitOrder')) + r"""
 const OST={requested:'принят',attached:'добавлен к текущей работе',working:'в работе',sent:'отправлен в girar',done:'готово','needs-user':'нужен ответ',rejected:'отклонён',planned:'перенесён в план'};const OPLAN=new Set(['requested','attached','working','needs-user']);let DATA={orders:[]};
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
- $('#rows').innerHTML=o.length?o.map(x=>`<tr><td>${x.id}</td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
+ $('#rows').innerHTML=o.length?o.map(x=>`<tr id="order-${x.id}"><td><a href="#order-${x.id}">${x.id}</a></td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt"><div class="m">${x.kind==='check-order'?'Проверка':'Сборка'}</div>${esc(x.text||'')||'<span class="mute">—</span>'}${commentsHtml(x)}<div><button class="sm" data-id="${x.id}" onclick="orderComment(+this.dataset.id,this)" title="Добавить комментарий к заказу: пишется в историю пакета; заказ в работе — текст уходит агенту (задача на проверке — переделка в тот же релиз)">Прокомментировать</button></div></td>
   <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${x.kind!=='check-order'&&OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
-  :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>'}
+  :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>';focusOrder()}
+function focusOrder(){if(!/^#order-[1-9]\d*$/.test(location.hash))return;const row=document.getElementById(location.hash.slice(1));if(row){document.querySelectorAll('.ord tr.hl').forEach(x=>x.classList.remove('hl'));row.classList.add('hl');row.style.scrollMarginTop='calc(var(--tb,64px) + 12px)';row.scrollIntoView({block:'center'})}}
+addEventListener('hashchange',focusOrder);
 // an open board question of the order: answer it right here (the same /api/decision as «Требуется решение»)
 function ordQuestion(d){return `<div class="oq" data-id="${esc(d.id)}"><b>Вопрос: ${esc(d.title)}</b><div class="txt">${esc(d.text||'')}</div>
  <div class="oqo">${(d.options||[]).map((o,i)=>`<button class="sm${i===0?' primary':''}" data-o="${esc(o)}" onclick="ordDecide(this.dataset.o,this)" ${i===0?'title="рекомендация"':''}>${esc(o)}</button>`).join('')}</div>
@@ -4905,11 +5017,11 @@ EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 @@NAV /events Перечитать журнал событий доски@@
 <header><h1>Журнал событий доски<span id="n"></span></h1><span class="spacer"></span><input id="f" type="search" placeholder="отбор: пакет, задача, вид, пользователь, текст…" autocomplete="off" style="min-width:280px"></header>
 <p class="mute" style="margin-top:0">Нажатия кнопок, решения и запросы доски. Жёлтым — незавершённые события. Связанное напоминание не означает завершения исходной задачи. Просмотр не отмечает события разобранными. Новые сверху; до 500 записей выбранного статуса.</p>
-<label>Статус: <select id="event-status"><option value="all">Все</option><option value="pending">Все незавершённые</option><option value="unprocessed">Не разобраны</option><option value="queued">В очереди</option><option value="reserved">Слот зарезервирован</option><option value="running">Выполняются</option><option value="failed">Ошибки</option><option value="blocked">Заблокированы</option><option value="linked">Связанные напоминания</option><option value="processed">Обработанные / не требуют разбора</option></select></label><p id="event-summary" role="status"></p>
+<label>Статус: <select id="event-status"><option value="all">Все</option><option value="pending">Все незавершённые</option><option value="unprocessed">Не разобраны</option><option value="queued">В очереди</option><option value="reserved">Слот зарезервирован</option><option value="running">Выполняются</option><option value="failed">Ошибки</option><option value="blocked">Заблокированы</option><option value="linked">Связанные записи</option><option value="processed">Обработанные / не требуют разбора</option></select></label><p id="event-summary" role="status"></p>
 <table class="ev"><thead><tr><th>№</th><th>Когда (UTC)</th><th>Вид</th><th>Задача</th><th>Кто</th><th>Что</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> журнал…</td></tr></tbody></table>
 <script>
 const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
-const eventLabels={unprocessed:'Не разобраны',queued:'В очереди',reserved:'Слот зарезервирован',running:'Выполняются',failed:'Ошибки',blocked:'Заблокированы',linked:'Связанные напоминания',processed:'Обработаны'};
+const eventLabels={unprocessed:'Не разобраны',queued:'В очереди',reserved:'Слот зарезервирован',running:'Выполняются',failed:'Ошибки',blocked:'Заблокированы',linked:'Связанные записи',processed:'Обработаны'};
 let E=[],SEEN=0;
 const statusFilter=()=>['pending','processed','unprocessed','queued','reserved','running','failed','blocked','linked'].includes(location.hash.slice(1))?location.hash.slice(1):'all';
 function preview(p){if(!p)return '';const u=p.usage||{};
@@ -4923,10 +5035,10 @@ function executionLinks(links){return (links||[]).flatMap(link=>Object.entries(l
  return url?'<a href="'+url+'">'+esc(key)+' '+esc(value)+'</a>':esc(key)+' '+esc(value);
 })).join(' · ')}
 function blockerLinks(e){const t=e.triage||{};const id=t.decision_id||e.decision_id;const internal=t.status==='internal-repair-pending';
- const repair=t.repair||{};const repairStatus={queued:'в очереди',running:'в работе',waiting:'ожидает проверки',done:'завершено',failed:'ошибка',blocked:'ожидает устранения причины',scheduled:'запланировано'};
- const detail=Object.entries({'Исполнитель':repair.owner,'Состояние':repairStatus[repair.status]||repair.status,'Причина':repair.reason,'Следующая проверка':typeof repair.next_check==='number'?new Date(repair.next_check*1000).toLocaleString():repair.next_check}).filter(([,v])=>v!==undefined&&v!==null&&v!=='').map(([k,v])=>esc(k)+': '+esc(v)).join(' · ');
+ const repair=t.repair||{};const repairStatus={queued:'в очереди',running:'в работе',waiting:'ожидает проверки',done:'завершено',failed:'ошибка',blocked:'ожидает устранения причины',scheduled:'запланировано','awaiting-coordinator':'ожидает разбора основным агентом'};
+ const detail=Object.entries({'Исполнитель':repair.owner==='coordinator'?'основной агент':repair.owner,'Состояние':repairStatus[repair.status]||repair.status,'Причина':repair.reason,'Следующая проверка':repair.next_check?new Date(repair.next_check*1000).toLocaleString():undefined}).filter(([,v])=>v!==undefined&&v!==null&&v!=='').map(([k,v])=>esc(k)+': '+esc(v)).join(' · ');
  const repairInfo=(detail?' · Исправление: '+detail:'')+(repair.job_id?' · <a href="/agent-logs?job='+encodeURIComponent(repair.job_id)+'">лог '+esc(repair.job_id)+'</a>':'');
- const label=internal?'Ожидает внутреннего исправления':t.status;const action=internal?(t.repair_note||t.diagnosis?.intervention||''):'';
+ const label=internal?(repair.owner==='coordinator'||repair.status==='awaiting-coordinator'?'Ждёт разбора основной сессией':repair.owner&&repair.owner!=='user'?'Ждёт внутреннего агента':'Ожидает назначения внутреннего разбора'):t.status;const action=internal?(repair.next_action||t.repair_note||t.diagnosis?.intervention||''):'';
  return repairInfo+(label?' · Диагностика: '+esc(label):'')+(action?' · '+esc(action):'')+(t.job_id?' · <a href="/agent-logs?job='+encodeURIComponent(t.job_id)+'">лог проверки</a>':'')+(id&&t.status==='question'?' · <a href="/#decision-'+encodeURIComponent(id)+'">Требуется решение</a>':'')}
 function render(){const f=$('#f').value.trim().toLowerCase();const rows=E.filter(e=>!f||JSON.stringify(e).toLowerCase().includes(f));
  $('#n').textContent=' · '+rows.length+(f?' из '+E.length:'');
@@ -5069,21 +5181,25 @@ NAV_JS = r'''<script>
 WATCH_JS = r'''<script>
 async function loadWatch(){const el=document.getElementById('watch');if(!el)return;let w;
  try{const r=await fetch('/api/watch');if(!r.ok)return;w=await r.json()}catch(e){return}
+ const health=w.dispatcher?.queue_health,paused=health?.paused===true,banner=document.getElementById('queue-pause');
+ if(banner){banner.hidden=!paused;
+  document.getElementById('queue-pause-reason').textContent=paused?(health.reason||'Причина паузы не указана. Проверьте состояние очереди.') : '';
+  document.getElementById('queue-pause-decision').href=health?.decision_id?'/#decision-'+encodeURIComponent(health.decision_id):'/#decsec'}
  const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-Date.parse(t))/60000);return m<60?m+' мин':Math.floor(m/60)+' ч '+(m%60)+' мин'};
  const old=w.oldest?(Date.now()-Date.parse(w.oldest))/60000:0;
  const parts=[];
  const who=(w.agent||'').replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;'),short=who.split('·')[0].trim();  // agent name; model in the hint
  // short in the bar, the rest in the hint
  const automatic=w.dispatcher?.status==='running'&&w.dispatcher?.heartbeat_fresh===true;
- parts.push(automatic?'<span class="dot ok"></span>Автодиспетчер работает':w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
- const labels={unprocessed:'не разобрано',queued:'в очереди',reserved:'слот зарезервирован',running:'выполняется',failed:'ошибки',blocked:'заблокировано',linked:'напоминания'};
+ parts.push(w.dispatcher?.queue_health?.paused?'<span class="dot bad"></span>Очередь на паузе — требуется решение':automatic?'<span class="dot ok"></span>Автодиспетчер включён':w.watching?'<span class="dot ok"></span>'+(short||'агент')+' следит':'<span class="dot bad"></span>'+(short||'агент')+' не следит');
+ const labels={unprocessed:'не разобрано',queued:'в очереди',reserved:'слот зарезервирован',running:'выполняется',failed:'ошибки',blocked:'заблокировано',linked:'связанных записей'};
  if(w.counts){for(const [key,label] of Object.entries(labels))if(w.counts[key])parts.push('<a href="/events#'+key+'"><b>'+Number(w.counts[key])+'</b> '+label+'</a>')}
  else if(w.pending)parts.push('<a href="/events#pending"><b>'+Number(w.pending)+'</b> незавершённых событий</a>');
  if(w.execution_error)parts.push('<a href="/events">Ошибка чтения журнала выполнения</a>');
  if(w.status)parts.push('<span class="wst">'+(w.status.length>40?w.status.slice(0,38)+'…':w.status).replace(/[<&]/g,c=>c=='<'?'&lt;':'&amp;')+'</span>');
  el.innerHTML=parts.join(' · ');el.hidden=false;
- el.className='watch'+(!automatic&&!w.watching?' alarm':w.pending?' warn':'');
- el.title=(automatic?'Автодиспетчер запускает задания CLI из очереди (сигнал '+ago(w.dispatcher.heartbeat)+' назад). События доски требуют отдельного разбора.\n':'')+(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':''))
+ el.className='watch'+(paused||!automatic&&!w.watching?' alarm':w.pending?' warn':'');
+ el.title=(automatic?'Автодиспетчер запускает задания CLI из очереди (сигнал '+ago(w.dispatcher.heartbeat)+' назад). Сигнал подтверждает работу сервиса, выполнение заданий показано отдельно. Связанные записи — ответы и напоминания к исходным работам, а не дополнительные задания.\n':'')+(w.agent?'Агент: '+w.agent+'\n':'')+(w.watching?'Ждёт события Packboat (сигнал '+ago(w.heartbeat)+' назад)':'Сейчас не ждёт события Packboat'+(w.heartbeat?' (последний сигнал '+ago(w.heartbeat)+' назад)':''))
   +(w.pending?'\nНезавершённых событий: '+w.pending+' ('+w.kinds.join(', ')+'), старейшее '+ago(w.oldest):'')+(w.status?'\nЗанят: '+w.status:'')}
 loadWatch();setInterval(loadWatch,30000);
 // gitery/gyle quota: red when over the soft quota (grace runs) or at the hard limit (pushes and builds fail)
