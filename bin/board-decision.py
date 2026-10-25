@@ -46,13 +46,13 @@ def load(path):
     import fcntl
     _LOCK = open(path.with_name(path.name + '.lock'), 'w')
     fcntl.flock(_LOCK, fcntl.LOCK_EX)
-    return json.loads(path.read_text())
+    from board_store import read
+    return read(path)
 
 
 def save(path, board):
-    tmp = path.with_suffix('.decision.tmp')
-    tmp.write_text(json.dumps(board, indent=2, ensure_ascii=False) + '\n')
-    tmp.replace(path)
+    from board_store import write
+    write(path, board)
 
 
 def main():

@@ -97,7 +97,8 @@ def cards(board):
 def sync(directory, dry_run=False):
     # a new queue has neither cards nor overrides yet
     board_path, overrides_path = directory / 'review-board.json', directory / 'manual-overrides.json'
-    board = json.loads(board_path.read_text()) if board_path.exists() else {'tasks': []}
+    from board_store import read as read_board
+    board = read_board(board_path) if board_path.exists() else {'tasks': []}
     overrides = json.loads(overrides_path.read_text()) if overrides_path.exists() else {}
     inventory = {p['name']: p for p in json.loads((directory / 'inventory.json').read_text())['packages']}
     changed = []

@@ -62,6 +62,7 @@ from altrepo_sync import branch_versions, rdb, versions, taskoteka  # noqa: E402
 from girar_tasks import build_subtasks, listing, task_full, task_info  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+import board_store  # noqa: E402
 import cache  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
@@ -166,7 +167,7 @@ def evr_of(card_line):
 
 
 def tracked(directory):
-    board = json.loads((directory / 'review-board.json').read_text())
+    board = board_store.read(directory / 'review-board.json')
     try:
         watch = json.loads((directory / 'branch-watch.json').read_text())
     except (OSError, ValueError):

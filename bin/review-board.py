@@ -881,7 +881,8 @@ class Board:
 
     def review(self, key='tasks'):
         try:
-            return json.loads((self.directory / 'review-board.json').read_text()).get(key, [])
+            from board_store import read
+            return read(self.directory / 'review-board.json').get(key, [])
         except (OSError, ValueError):
             return []
 
@@ -1920,6 +1921,8 @@ class Board:
 
     def sync_queue(self):
         try:
+            from board_store import archive_completed
+            archive_completed(self.directory)
             changed = SYNC.sync(self.directory)
             if changed:  # SYNC.sync has re-rendered the inventory
                 print('queue sync: ' + '; '.join(changed), flush=True)

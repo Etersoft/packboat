@@ -102,7 +102,7 @@ def pr_list(directory, force=False):
     """Our PRs for the /prs page: each with the ALT packages and tasks it belongs to (cards, history)."""
     prs = [dict(pr) for pr in our_prs(force)]
     try:
-        board = json.loads((directory / 'review-board.json').read_text())
+        board = __import__('board_store').read(directory / 'review-board.json')
     except (OSError, ValueError):
         board = {}
     by_url = {}

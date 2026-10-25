@@ -32,7 +32,8 @@ def read_json(path, default):
 
 
 def snapshot(queue, packages):
-    board = read_json(queue / 'review-board.json', {})
+    from board_store import read
+    board = read(queue / 'review-board.json')
     result = {'cards': [], 'decisions': [], 'bugs': {}, 'requests': {}}
     for card in board.get('tasks', []):
         names = set(card.get('history') or [])

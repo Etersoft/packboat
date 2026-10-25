@@ -16,10 +16,20 @@ def locked(path, default):
     with open(path.with_name(path.name + '.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            data = json.loads(path.read_text())
+            if path.name == 'review-board.json':
+                from board_store import read
+                data = read(path)
+            else:
+                data = json.loads(path.read_text())
         except (OSError, ValueError):
+            if path.name == 'review-board.json' and path.exists():
+                raise
             data = default
         yield data
+        if path.name == 'review-board.json':
+            from board_store import write
+            write(path, data)
+            return
         tmp = path.with_name(path.name + '.tmp')
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         tmp.replace(path)

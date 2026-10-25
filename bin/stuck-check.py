@@ -74,7 +74,7 @@ def collect(directory):
             events.append(json.loads(line))
         except ValueError:
             pass
-    board = load(directory / 'review-board.json', {})
+    board = __import__('board_store').read(directory / 'review-board.json')
     try:  # a rework counts only for a task still in girar (cards of DONE/removed tasks stay in the file)
         from girar_tasks import task_rows
         live = {int(r['task']) for r in task_rows()}

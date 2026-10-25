@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import hostload  # noqa: E402
 import settings  # noqa: E402
+import board_store  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
 FREE_KINDS = ('review', 'research')  # no hasher builds: not counted against AGENT_CONCURRENCY
@@ -154,7 +155,7 @@ def decision_ref(directory, ident):
     if not ident:
         return None
     try:
-        decisions = json.loads((directory / 'review-board.json').read_text()).get('decisions', [])
+        decisions = board_store.read(directory / 'review-board.json').get('decisions', [])
     except (OSError, ValueError):
         decisions = []
     d = next((x for x in decisions if x.get('id') == ident), None)
