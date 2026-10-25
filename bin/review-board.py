@@ -71,6 +71,7 @@ import bug_replies  # noqa: E402
 import bugrefs  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
+from disk_space import tmp_status  # noqa: E402
 _spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
 STANDS = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(STANDS)  # test stands (VMs, containers) in use: shown so they get removed afterwards
@@ -3018,7 +3019,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 self.send(200, {'tasks': [], 'error': f'{type(error).__name__}: {error}'})
         elif self.path.startswith('/api/quota'):  # gitery/gyle disk quota, polled every 30 min (girar_quota.py)
-            self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status()})
+            self.send(200, {'quotas': girar_quota.quotas(cached_only=True), 'gitery': self.board.gitery_status(),
+                            'tmpdir': tmp_status()})
         elif self.path.startswith('/api/watch'):  # events not taken by the main session, is it watching
             summary = EVENTS.summary(self.board.directory)
             try:
@@ -3552,10 +3554,11 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs details.bg{border-bottom:1px solid var(--line);padding:4px 0}#mybugs details.bg summary{cursor:pointer;font-size:13px}#mybugs details.bg .bi{margin-left:14px}#mybugs details.bg.hot summary .c{color:var(--accent)}
 #mybugs details.draft,.bugs details.draft{margin:3px 0;font-size:12px}#mybugs details.draft summary,.bugs details.draft summary{cursor:pointer;color:var(--accent)}#mybugs details.draft .dt,.bugs details.draft .dt{white-space:pre-wrap;background:var(--bg);border-radius:6px;padding:6px;margin:4px 0}
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
+.tmp-space.alarm{color:#b00}.tmp-space.warn{color:#a60}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
 <div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
-<div class="quotabox" data-compact="1"></div><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
+<div class="quotabox" data-compact="1"></div><section id="tmp-space" hidden></section><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span></header><div class="filterbar"><span class="legend" id="blegend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></div>
@@ -5041,7 +5044,7 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
 loadWatch();setInterval(loadWatch,30000);
 // gitery/gyle quota: red when over the soft quota (grace runs) or at the hard limit (pushes and builds fail)
 async function loadQuota(){const el=document.getElementById('quotabar');if(!el)return;let q;
- let G={};try{const r=await fetch('/api/quota');if(!r.ok)return;const j=await r.json();q=j.quotas||[];G=j.gitery||{}}catch(e){return}
+ let G={},tmp;try{const r=await fetch('/api/quota');if(!r.ok)return;const j=await r.json();q=j.quotas||[];G=j.gitery||{};tmp=j.tmpdir}catch(e){return}
  const gb=x=>(x/1024).toFixed(1),bad=q.filter(x=>x.level=='over'||x.level=='full'||x.level=='near');
  // «Задачи girar»: the table always; the main page (above «В работе»): only when a quota is near/over/full
  for(const box of document.querySelectorAll('.quotabox'))if(q.length){if(box.dataset.compact&&!bad.length){box.innerHTML='';continue}const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
@@ -5050,6 +5053,7 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
     `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join('')+
    '</tbody></table>'+(box.dataset.compact?'':'<p><button class="sm" onclick="bigTasks(this)" title="Наши открытые задачи girar (любая ветка, кроме DONE), упорядоченные по размеру собранных RPM и src.rpm (оценка по листингам git.altlinux.org/tasks/N/build/repo/)">10 самых больших задач</button></p><div id="bigtasks"></div>')+giteryHtml(G,box.dataset.compact)+'<p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
+ renderTmpSpace(tmp);
  // the top bar: a coloured dot and what is left up to the soft quota per host (minus: over the quota)
  const ok=q.filter(x=>!x.error);el.hidden=!ok.length;if(!ok.length)return;
  const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
@@ -5059,7 +5063,17 @@ async function loadQuota(){const el=document.getElementById('quotabar');if(!el)r
  el.title=q.map(x=>x.error?x.host+': '+x.error:x.host+' ('+x.what+'): занято '+gb(x.space_mb)+' ГБ, квота '+gb(x.quota_mb)+' ГБ, жёсткий предел '+gb(x.limit_mb)+' ГБ'
   +(x.grace?', льготный срок '+x.grace:'')+(x.level=='full'?' — новые push и сборки будут падать':x.level=='over'?' — сверх квоты':'')).join('\n')
   +'\nОчистка: gyle — старые FAILED/тестовые задачи (scripts/task-remove.py), gitery — личные репозитории без задач (ssh gitery rm-db)'+(G.mb?'\ngitery: можно освободить ~'+(G.mb/1024).toFixed(1)+' ГБ («Убрать опубликованные» на «Задачи girar»)':'')}
-loadQuota();setInterval(loadQuota,300000);
+function renderTmpSpace(tmp){
+ const el=document.getElementById('tmp-space');if(!el)return;
+ el.hidden=!tmp;if(!tmp)return;
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const valid=Number.isFinite(tmp.free_gib)&&Number.isFinite(tmp.total_gib)&&Number.isFinite(tmp.minimum_gib);
+ const low=tmp.level==='low',unknown=!valid||tmp.level==='unknown',level=unknown?'warn':low?'alarm':'';
+ const details=unknown?'Нет данных: '+(tmp.error||'не удалось проверить место'):
+  `Свободно ${tmp.free_gib.toFixed(1)} ГиБ из ${tmp.total_gib.toFixed(1)} ГиБ · минимум ${tmp.minimum_gib.toFixed(1)} ГиБ`+(low?' · недостаточно для запуска сборки':'');
+ el.innerHTML=`<h2>Место в $TMPDIR</h2><div class="tmp-space card quotacard ${level}"><code>${esc(tmp.path)}</code><div>${esc(details)}</div></div>`;
+}
+loadQuota();setInterval(loadQuota,30000);
 // gitery: what gitery-cleanup.py can remove (scanned daily) and «Убрать опубликованные» (asks first, shows the list)
 let GITERY={};
 function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
