@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netlog  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 from girar_tasks import task_rows  # noqa: E402
-from altrepo_sync import branch_versions, rdb, versions  # noqa: E402
+from altrepo_sync import branch_versions, rdb, versions, taskoteka  # noqa: E402
 from girar_tasks import build_subtasks, listing, task_full, task_info  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -963,8 +963,15 @@ def links(gita_rows, fresh=False):
 
 def free_subtask(task, name, log):
     """A free subtask number right after NAME's current subtask (or after the last one)."""
-    shown = run(['gita', 'show', str(task)], log).stdout
-    numbers = sorted(int(m[1]) for m in re.finditer(r'^\s*(\d+):', shown, re.M))
+    try:
+        data = taskoteka('tasks', task_id=int(task))  # fresh: called immediately after an attempted add
+        subtasks = (data or {}).get('subtasks') or {}
+        numbers = sorted(int(number) for number in subtasks)
+        own = sorted(int(number) for number, sub in subtasks.items()
+                     if (sub.get('pkgname') or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')) == name)
+    except Exception as error:
+        log.append(f'taskoteka #{task}: {error}')
+        return None
     if not numbers:
         return None
     own = [int(m[1]) for m in re.finditer(rf'^\s*(\d+):.*[/ ]{re.escape(name)}(?:\.git)?\b', shown, re.M)]

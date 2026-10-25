@@ -2,7 +2,7 @@
 """Open ALT Bugzilla bugs of source packages with full comment text.
 
   package-bugs.py PACKAGE...                 print bugs as markdown
-  package-bugs.py --task TASK                packages of a girar task (gita show)
+  package-bugs.py --task TASK                packages of a girar task (altrepo/taskoteka)
   package-bugs.py --queue UPDATE_QUEUE [--status ready,in-progress,built,tested]
                                              all manifest packages in these statuses
 
@@ -15,15 +15,13 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import re
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cache  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
-from altrepo_sync import rdb  # noqa: E402
+from altrepo_sync import rdb, taskoteka  # noqa: E402
 from lavtomate_api import bug_comments  # noqa: E402
 
 netlog.enable()  # log external requests (altrepo, eget, ssh) with the caller
@@ -69,10 +67,12 @@ def markdown(name, bugs):
 
 
 def task_packages(task):
-    out = subprocess.run(['gita', 'show', str(task)], capture_output=True, text=True, timeout=120).stdout
-    names = re.findall(r'/([^/\s]+?)\.git = ', out)
-    names += re.findall(r'^\s*\d+: (?:rebuild|copy|delete) (\S+)', out, re.M)
-    return list(dict.fromkeys(names))
+    data = cache.cached('taskoteka-task', task, lambda: taskoteka('tasks', task_id=int(task)), stale=False)
+    if not data:
+        raise RuntimeError(f'Task {task} not found in taskoteka')
+    names = [sub.get('pkgname') or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+             for sub in (data.get('subtasks') or {}).values()]
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def queue_packages(queue, statuses):

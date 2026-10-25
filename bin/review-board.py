@@ -30,7 +30,7 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
-Second list: own girar tasks (taskoteka via girar_tasks.py, as `gita ls`) not on the review list,
+Second list: own girar tasks (taskoteka via girar_tasks.py, as `taskoteka`) not on the review list,
 with run / commit / remove buttons.
 Sign-in: REVIEW_BOARD_AUTH none (default: no sign-in, so it listens on localhost only and refuses other
 addresses) or kerberos (the older REVIEW_BOARD_KERBEROS: yes means the same).
@@ -480,7 +480,7 @@ class Board:
         return record
 
     def review_tasks_by_package(self):
-        """{package: task} for cards still on review (own Sisyphus test-only task in gita ls)."""
+        """{package: task} for cards still on review (own Sisyphus test-only task in taskoteka)."""
         rows, _ = self.gita_ls()
         live = {row['task'] for row in rows if row['branch'] == 'sisyphus' and '[test-only]' in row['subtasks']}
         result = {}
@@ -958,7 +958,7 @@ class Board:
             return 200, {'ok': True, 'message': 'Задача возвращена в очередь обработки', 'event': event}
 
     def gita_ls(self, force=False):
-        """Own tasks as `gita ls` lists them, from taskoteka (girar_tasks.task_rows), cached."""
+        """Own tasks as `taskoteka` lists them, from taskoteka (girar_tasks.task_rows), cached."""
         with self.lock:
             if force or time.time() - self.ls_at > CACHE_SECONDS:
                 try:
@@ -1163,11 +1163,11 @@ class Board:
             covered = {r['package'] for r in shot_records if r['task'] == int(item['task'])}
             item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
                                            if w.split(':', 1)[0] not in covered]
-            review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в gita ls (закоммичена или удалена)'}})
+            review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в taskoteka (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
         carded = ({int(item['task']) for item in self.review()} | set(groups) | set(member_of)
-                  | {int(t) for t in self.review('hidden')})  # hidden: held by the user, stay in gita ls only
+                  | {int(t) for t in self.review('hidden')})  # hidden: held by the user, stay in taskoteka only
         first = min(carded) if carded else 0
         for row in rows:
             test_only = '[test-only]' in row['subtasks']
@@ -1559,7 +1559,7 @@ class Board:
         if rework.get('status') in ('requested', 'working') and not rebuilt_after(rework, live):
             reasons.append(f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован')
         if not live or live['state'] != 'TESTED':
-            reasons.append(f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в gita ls"})')
+            reasons.append(f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в taskoteka"})')
         return reasons
 
     def commit(self, task, user=None, message=''):
@@ -1676,7 +1676,7 @@ class Board:
                                text=text, packages=item.get('packages', []), user=user)
 
     def branches(self, force=False):
-        """Rows of the branches page (RDB, specs, gita ls), refreshed in the background every 10 min."""
+        """Rows of the branches page (RDB, specs, taskoteka), refreshed in the background every 10 min."""
         cached = getattr(self, 'branch_cache', None)
         if force or not cached or time.time() - cached[0] > 600:
             if not getattr(self, 'branch_busy', False):
@@ -1745,7 +1745,7 @@ class Board:
                 'batches': getattr(self, 'branch_batches', [])}
 
     def committed_tasks(self, rows):
-        """Card tasks that went to Sisyphus: commit started (no [test-only]) or gone from gita ls."""
+        """Card tasks that went to Sisyphus: commit started (no [test-only]) or gone from taskoteka."""
         live = {row['task']: row for row in rows}
         return {int(card['task']) for card in self.review()
                 if int(card['task']) not in live or '[test-only]' not in live[int(card['task'])]['subtasks']}
@@ -1798,7 +1798,7 @@ class Board:
         return 200, {'ok': True}
 
     def cleanup_group(self, new, tasks, by_task):
-        """The group task reached DONE: remove its member test-only tasks still in gita ls (once)."""
+        """The group task reached DONE: remove its member test-only tasks still in taskoteka (once)."""
         if new in self.cleaning:
             return
         self.cleaning.add(new)
@@ -1818,13 +1818,13 @@ class Board:
         self.gita_ls(force=True)
 
     def action(self, task, action, message, user=None):
-        """run / commit / rm / cancel for any own task from gita ls (the second list)."""
+        """run / commit / rm / cancel for any own task from taskoteka (the second list)."""
         if action == 'commit' and task in self.test_rebuilds():
             return 400, {'error': f'#{task} — тестовая пересборка зависимых для #{self.test_rebuilds()[task]}: не для коммита'}
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
         if not live:
-            return 400, {'error': f'задачи {task} нет в gita ls'}
+            return 400, {'error': f'задачи {task} нет в taskoteka'}
         if live['state'] not in ALLOWED[action]:
             return 409, {'error': f'{action} недоступен в состоянии {live["state"]}'}
         command = ['gita', action, str(task)] + (['-m', message] if message and action in ('run', 'commit') else [])
@@ -2573,7 +2573,7 @@ class Board:
             card = self.mentee_card(task)
             if card:
                 return self.mentee_diff(card)
-        if not item:  # a task without a card (branch task, gita ls only): its subtasks' packages
+        if not item:  # a task without a card (branch task, taskoteka only): its subtasks' packages
             row = next((row for row in self.gita_ls()[0] if row['task'] == task), None)
             names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks']) if row else []
             item = {'task': task, 'packages': names} if names else None
@@ -3561,7 +3561,7 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 </section>
 <section id="taskssec"><div class="quotabox"></div><div class="filterbar"><span class="legend" id="tlegend"></span><input id="tf" type="search" placeholder="отбор: номер задачи, пакет, состояние…" autocomplete="off" title="Показать только задачи, где номер, пакеты или состояние содержат этот текст (сохраняется в браузере)"></div><h2 id="committedh">Отправлены на коммит<span id="ncommitted"></span></h2>
 <table id="committedt" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
-<h2>Остальные задачи (gita ls)<span id="nother"></span></h2>
+<h2>Остальные задачи<span id="nother"></span></h2>
 <table id="othert" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="other"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
 </div><aside id="mybugs"><h1 id="btitle">Мои баги</h1><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" aria-label="Поиск в моих багах" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
@@ -3581,7 +3581,7 @@ function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter'
 // the stop button: cancel for a running or queued task, remove otherwise
 const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
 const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: проверочная сборка (test-only) — в репозиторий НЕ попадёт; отправить — commit',crun:'gita commit: повторить отправку в репозиторий (не test-only) — после approve или сбоя',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
-const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in gita ls
+const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in taskoteka
 const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
@@ -3684,7 +3684,7 @@ function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUI
  if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
 async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
- $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка gita ls: '+s.error:'');
+ $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка получения задач: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
  const border=['sisyphus','p11','c11f1','p10','c10f2','c9f2'],bkeys=Object.keys(bcounts).sort((a,b)=>(border.indexOf(a)+1||99)-(border.indexOf(b)+1||99));
@@ -3704,7 +3704,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  $('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
  patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
-// gita ls row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
+// taskoteka row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
 function subtasksHtml(x){x=String(x||'');const test=x.includes('[test-only]');
  const items=x.replace(/\[[^\]]*\]/g,' ').trim().split(/\s+(?=[^\s()]+=|\(delete |copy )/).filter(Boolean);
@@ -4200,13 +4200,13 @@ dialog#ask{width:min(760px,96vw)}.chk-ok{color:var(--ok)}.chk-bad{color:var(--ba
 .chk ul{margin:4px 0 8px;padding-left:20px}.chk li{margin:2px 0}.chk .mute{font-size:13px}
 body[data-bview=tasks] .pk-only,body:not([data-bview=tasks]) .bt-only{display:none}
 </style></head><body><main>
-@@NAV /branches Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
+@@NAV /branches Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
 <header class="pk-only"><h1>Бранчи: отслеживаемые пакеты<span id="n"></span></h1><span class="spacer"></span><label><input type="checkbox" id="fb" checked> только отстающие</label>
 <label><input type="checkbox" id="fs"> только security</label></header>
 <p class="mute pk-only">Ушедшие в Сизиф пакеты (карточки «Отправлены на коммит») и добавленные вручную. Отправка: gita new ВЕТКА; gita add build ИМЯ.git=ТЕГ (вся группа по порядку); gita deps на задачу Sisyphus, если она ещё не в репозитории; gita commit -m причина.</p>
 <div id="batches" class="pk-only"></div><div id="sent" class="bt-only"></div>
 <div class="pk-only" style="margin:0 0 12px"><input id="addname" placeholder="пакет"> <button onclick="watch($('#addname').value,'add')" title="Добавить пакет в список отслеживаемых для стабильных веток">Отслеживать</button></div>
-<table class="bw pk-only"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (RDB, спеки, gita ls)…</td></tr></tbody></table>
+<table class="bw pk-only"><thead><tr id="bwhead"><th>Пакет</th><th>Наша</th><th>Sisyphus</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> сбор данных (пакеты, спеки, задачи)…</td></tr></tbody></table>
 </main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
 <div id="toast"></div>
 <script>
@@ -4334,7 +4334,7 @@ MENTEE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 #mentees span.m:hover{background:var(--btnh)}#mentees span.m.on{border-color:var(--accent);color:var(--accent);font-weight:600}#mentees span.m a{color:var(--mute);text-decoration:none;margin-left:2px}
 dialog#ask{width:min(760px,96vw)}body.noauth .mt button.fix,body.noauth #mentees a.fix,body.noauth #addname+button{opacity:.45;pointer-events:none}
 </style></head><body><main>
-@@NAV /mentees Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
+@@NAV /mentees Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
 <header><h1>Задачи подопечных<span id="n"></span></h1></header>
 <div id="mentees" style="margin:0 0 12px"></div>
 <div style="margin:0 0 16px"><input id="addname" placeholder="ник подопечного"> <button onclick="mentee($('#addname').value,'add')" title="Добавить ник в подопечные: его задачи (кроме DONE) появятся на этой странице">Добавить</button></div>
@@ -4412,7 +4412,7 @@ dialog#ask{width:min(760px,96vw)}body.noauth .fb button.fix,body.noauth #fbrefre
 .askbox{margin:0 0 14px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.askbox textarea{width:100%;min-height:60px;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .askbox .actions{display:flex;gap:10px;align-items:center;margin-top:6px}.aq{border-top:1px solid var(--line);padding:8px 0;font-size:14px}.aq .q{font-weight:600}.aq .a{white-space:pre-wrap;margin-top:4px}.aq .m{color:var(--mute);font-size:12px}
 </style></head><body><main>
-@@NAV /ftbfs Перечитать данные страницы (gita ls, очередь, баги) без перезагрузки@@
+@@NAV /ftbfs Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
 <header><h1>FTBFS Sisyphus<span id="n"></span></h1><span class="spacer"></span><button id="fbrefresh" onclick="refreshData(this)" title="Перечитать ftbfs-joined, ftbfs-since и списки логов с beehive сейчас (иначе раз в час); логи своих пакетов скачиваются заранее">Обновить с beehive</button></header>
 <p class="mute">Данные beehive (git.altlinux.org/beehive: stats/Sisyphus-x86_64 ftbfs-joined, ftbfs-since; логи logs/Sisyphus/{x86_64,i586}/latest/error) с локальным кешем ~/.cache/alt-packaging-agents/beehive: статистика обновляется раз в час, логи скачиваются по запросу (свои пакеты — заранее). «Исправить» отправляет пакет на обновление/исправление обычным путём: сначала новая версия, затем патч.</p>
 <div class="askbox"><textarea id="askq" placeholder="Вопрос агенту про FTBFS: например «сгруппируй мои падения по причинам», «какие падают из-за gcc 15 / C23 и чем лечить разом», «что общего у perl-пакетов»… (Ctrl+Enter — отправить)"></textarea>
@@ -4769,7 +4769,7 @@ function render(){if(!DATA)return;const f=AF.trim().toLowerCase(),all=DATA.cards
 // a card of this page: show it even if the filter or the limit hides it, mark it
 function jumpTo(t){const el0=document.getElementById('card-'+t);if(!el0&&AF){AF='';$('#af').value=''}history.replaceState(null,'','#card-'+t);JUMPED=false;render();
  const el=document.getElementById('card-'+t);if(el){el.classList.add('hl');el.scrollIntoView({behavior:'smooth',block:'center'})}return false}
-async function load(){const r=await fetch('/api/archive');DATA=await r.json();$('#upd').textContent='обновлено '+(DATA.updated||'')+(DATA.error?' · ошибка gita ls: '+DATA.error:'');render();
+async function load(){const r=await fetch('/api/archive');DATA=await r.json();$('#upd').textContent='обновлено '+(DATA.updated||'')+(DATA.error?' · ошибка получения задач: '+DATA.error:'');render();
  clearTimeout(TIMER);if(DATA.known&&(DATA.cards||[]).some(c=>!c.final))TIMER=setTimeout(load,5000)}  // results of girar arrive in the background
 $('#af').value=AF;$('#af').oninput=e=>{AF=e.target.value;try{localStorage.setItem('rbArchFilter',AF)}catch(x){}render()};
 addEventListener('hashchange',()=>{JUMPED=false;render()});
@@ -4893,7 +4893,7 @@ NAV_TABS = [('/', 'Главная', 'Агенты в работе, решени�
             ('/updates', 'Очередь обновлений', 'Пакеты для обновления: статусы, причины и действия'),
             ('/bugs', 'Мои баги', 'Открытые баги пакетов: фильтры, группировка и решения'),
             ('/review', 'Задачи на проверку', 'Карточки задач на согласование: коммит, переделка, групповой коммит'),
-            ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи gita ls'),
+            ('/tasks', 'Задачи girar', 'Отправленные в Sisyphus (commit) и остальные задачи taskoteka'),
             ('/archive', 'Архив', 'Решённые задачи (DONE, удалённые) и неотправленные исправления для апстрима'),
             ('/queue', 'Очередь girar', 'Что собирается и ждёт сборки во всех ветках girar, оценка времени'),
             ('/branches', 'Бранчи', 'Отслеживаемые пакеты для стабильных веток: версии, отправка в ветки, пачки'),
