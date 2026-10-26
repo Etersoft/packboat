@@ -39,6 +39,7 @@ from board_dispatcher_service import journal_json, journal_usage, now
 from board_worker_evidence import summary as worker_summary
 
 UNHANDLED = 'No authorized deterministic handler for this event kind'
+SESSION_ACTION = 'SESSION_ACTION:'
 CHECKOUT_FAILED = 'Package checkout preparation failed'  # board-dispatcher.py: before the worker starts
 # make_contract reasons meaning the request is gone or owned elsewhere: nothing left to do
 SETTLED = ('superseded', 'no longer actionable', 'attached to existing work', 'already has a PR', 'no longer matches')
@@ -484,6 +485,9 @@ def follow(ctx, row):
         diagnosed(ctx, row, job, result)
     elif job['state'] == 'done':
         board_ledger.move(row, 'done', reason=summary or 'done')
+    elif job['state'] == 'needs-input' and str(result.get('next_action') or '').startswith(SESSION_ACTION):
+        # an approved step outside the worker's contract (upstream message, PR, bug comment): the session does it
+        board_ledger.move(row, 'session', reason=str(result['next_action'])[:TEXT])
     elif job['state'] == 'needs-input':
         asked = worker_question(ctx, row, ident)
         if asked:

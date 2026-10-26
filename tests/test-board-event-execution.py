@@ -234,6 +234,16 @@ class EventTest(unittest.TestCase):
         self.assertEqual((row['state'], row['budget']['diagnostics']), ('repair', 0))
         self.assertEqual(self.decisions(), [])
 
+    def test_approved_action_outside_the_contract_goes_to_the_session(self):
+        """An approved upstream message the worker may not send is the session's work, not a new question."""
+        row = self.started()
+        self.finish(row['jobs'][0], 'needs-input', 'patch ready, sending is not in the contract',
+                    execution.SESSION_ACTION + ' send the OpenMP patch to the SourceForge tracker')
+        row = self.tick()[0]
+        self.assertEqual(row['state'], 'session')
+        self.assertIn('SourceForge', row['reason'])
+        self.assertEqual(self.decisions(), [])
+
     def test_failure_gets_one_diagnostic_one_resume_then_a_question(self):
         row = self.started()
         self.finish(row['jobs'][0], 'blocked', 'lavtomate refused')
