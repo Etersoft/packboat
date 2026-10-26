@@ -42,11 +42,12 @@ directory). The report must give the observed failure and concrete corrective ac
 compiler/test failures do not trigger the shared pause. In-flight workers finish
 normally and their receipts are recovered even during the pause.
 Network and permission failures from a worker explicitly recorded as running in
-`read-only` or `workspace-write` remain local blockers for internal triage: sandbox
-denials do not establish a host-wide outage and cannot pause independent jobs.
+`read-only` or `workspace-write` remain the job's own failure (its event gets one
+diagnostic): sandbox denials do not establish a host-wide outage and cannot pause
+independent jobs.
 
-`queue-health.json` preserves the incident across service restarts and ownership
-handover. The main board displays the pause; one `queue-health-*` decision collects
+The gate of the job ledger (`board_ledger` meta `gate`) preserves the incident across
+service restarts and ownership handover; a claim reads it in the same transaction. The main board displays the pause; one `queue-health-*` decision collects
 the cause, the probe result and affected jobs. While paused the service repeats the
 checks every 2 minutes; when they all pass it queues the continuations below by
 itself and closes the question. An incident without a category (adopted historical
@@ -66,7 +67,7 @@ run on the next launch. No script deletes artifacts to free space.
 
 `python3 scripts/board_queue_health.py status` shows the incident. For explicitly
 reviewed historical systemic failures only, `adopt JOB... --reason TEXT` records
-their completed receipts in the same workflow and asks the operator. It never
+their completed jobs in the same workflow and asks the operator. It never
 answers the question or starts a build. Do not use it for arbitrary package failures.
 Tests: `test-board-queue-health.py` and `test-board-dispatcher-service.py`.
 
@@ -312,21 +313,21 @@ malformed metadata, path escape attempts and nonregular files.
 
 `python3 scripts/board-event-execution.py --queue /absolute/queue enable` enables
 continuous deterministic event handoff. This setting survives service restarts.
-`status` shows receipts and exact job usage; `disable` stops new handoffs, without
+`status` shows the events and exact job usage; `disable` stops new handoffs, without
 cancelling queued/running work or releasing reservations. Restart an already
 running dispatcher service after installing the code; otherwise start it normally.
 Workers never start another daemon or waiter.
 
-Receipts live in `evidence/event-execution/receipts/<content-sha256>.json`.
+Events live in the job ledger (`events`, keyed by the SHA-256 of the line); the old
+receipts in `evidence/event-execution/receipts/` are an archive moved there by
+`board-ledger-migrate.py --events`, and the executor refuses to run until they are.
 The first enable captures the existing watch cursor as a baseline; it never changes
-`events-watch.json`, and later enable calls retain that baseline. Each new event
-has a durable intent before enqueue and a stable job ID. An interrupted enqueue
-recovers the same ID, reconciling queue and job evidence. Only an absent,
-never-started intent can be enqueued again. Failed/blocked/uncertain execution is
-visible and is never automatically retried. Independent event executors and triage jobs can fill configured shared capacity.
-Same-package events defer until their reservation clears; they are not consumed as failures.
-An existing job directory/reservation is shown as `reserved`, not proof of a live
-worker; an orphan retains its slot until inspected or confirmed completion arrives.
+`events-watch.json`. One tick is one ledger transaction: a new event, its job and its
+budget are written together, so a crash leaves nothing half-done; questions are put
+on the board after the commit and asked again after a crash. Identical lines are one
+event. Same-package events wait (state `open`) until the reservation clears, spending
+nothing. The path of an event, its budgets and the operator commands are described in
+docs/board-dispatcher.md («Board events»).
 
 Handlers cover explicit user `bug-reply`, `ftbfs-fix`, `rework` and `build-order`
 requests. Matching current reply/FTBFS/order records and package reservations are
@@ -336,7 +337,8 @@ Replies allow only the exact requested comment/resolution, with current-comment,
 already-posted and task-DONE guards. Package builds allow only the requested work,
 required tests and prerequisite gear `gpush`/submission for review, never girar
 commit. Ordinary contracts retain default denial of messages and publication.
-Unknown/general decisions remain visibly blocked; preview output is never used.
+Lines without a handler belong to the main session (its `board-events.py` cursor);
+preview output is never used.
 
 Package workers run in the actual checkout (or configured PACKAGE_ROOT to clone
 only that package), with the existing workspace-write sandbox. Authorized
@@ -356,41 +358,16 @@ replies and check orders stay on Luna low; code/patch writing follows the
 required Astra delegation.
 Node-specific subordinate-library ownership restrictions apply only to Node work.
 
-The events page/API, waiter and stuck check share receipt-aware pending semantics:
-confirmed done and linked reminders are handled; blocked/failed receipts stay pending even after a
-manual cursor advance. Stuck reminders show original line/job/task/order links and
-never enqueue recursive work or release slots. Unresolved older originals remain
-visible through those links. The stuck checker does not generate reminders about
-reminder events. No automatic retry is offered for ambiguous mutations: inspect
-the recorded job and actual outcome before issuing a fresh explicit request.
+The events page/API, waiter and stuck check share the same pending semantics: an event
+the executor owns is not the session's, except `repair`; a line without an event is
+pending past the cursor. Stuck reminders link original line/job/task/order and are
+closed when all that work is done; they never enqueue work or release slots.
 
-For the specific historical package-root trusted-directory CLI startup failure,
-`python3 scripts/board-event-execution.py recover-startup ORIGINAL_JOB_ID ...`
-validates an explicit list without retrying it. Add `--apply` to recover that list
-once. Stop an old dispatcher service before applying an updated implementation,
-then restart normally. The command requires the dispatcher lock to be idle,
-matching completed exit-1 worker receipts, the exact known startup stderr, empty
-CLI event output and no result/model-start evidence. It rejects bug replies,
-ambiguous evidence, changed event data, superseded requests and reserved packages.
-The corrected package-root launcher must already be installed.
-
-Old CLI job directories remain unchanged; each receipt retains its original record
-in `prior_attempts`, with the recovery reason and a distinct `-startup-retry` job ID.
-Only the first recovered job is enqueued immediately. Remaining durable intents
-wait for the previous event executor to finish, then revalidate current authority
-and reservations before normal dispatcher enqueue. Ordinary concurrency, sandbox
-and approval policies still apply; a new failed or blocked retry is never retried
-automatically. Recovery does not advance the watch cursor.
-
-Offline validation: `python3 scripts/test-board-event-execution.py`.
-It invokes the real dispatcher/supervisor with a fake CLI, exercising crash windows,
-restart, content deduplication, bounded enqueue, authority, usage and fail-closed
-accounting without external mutations.
+Offline validation: `python3 scripts/test-board-event-execution.py` (ledger in a
+temporary directory, jobs finished through the ledger, the real service with a fake CLI
+for one end-to-end run; no external mutations).
 
 The singleton service dispatches independent jobs concurrently up to `AGENT_CONCURRENCY`.
 Package reservations exclude same-package repair, reconciliation and execution.
-A receipt allows recovery independently of other running jobs; missing receipts retain slots.
-After deploying routing changes, restart the service normally: each execution scan
-revalidates runtime routing, and a changed repair fingerprint bypasses old repair backoff.
-Unchanged exhausted evidence remains backed off without another paid diagnosis.
+A completion receipt allows recovery independently of other running jobs; missing receipts retain slots.
 No ledger edits or blanket retries are required.

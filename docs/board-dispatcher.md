@@ -25,218 +25,47 @@ New-package enqueue (`--type build`) uses `package_setup: discover`: the build
 worker starts at PACKAGE_ROOT and determines ALT package identity and source
 before creating a checkout. Updates retain the validated checkout bootstrap.
 
-## Automatic blocked-event diagnosis
+## Board events: one bounded path (`board_event_execution.py`)
 
-Budget (`board_event_triage.py`): one model diagnostic per event without a human
-answer (`MAX_DIAGNOSTICS`), counted by the `event-diagnose-<event>-*` job
-directories, and at most one continuation started without a human answer
-(`MAX_AUTOMATIC_RESUMES`; a known prelaunch repair is bounded by
-`bootstrap_repairs` instead). When the budget is spent the event gets one
-«Проверка исчерпана» question instead of another run. Each human answer, and each
-explicit `recheck`, buys exactly one more diagnostic. Before the budget an FTBFS
-event once went through 126 diagnostics.
+Events, their budgets and the queue gate live in the job ledger
+(docs/design/2026-10-26-job-ledger.md). A line of `review-events.jsonl` with a
+handler becomes one ledger event with one job at a time:
 
-Explicit `upstream-pr` requests have a dedicated handler. It binds authority to
-the exact task/index, package, title, project and bug list on a `pr-requested`
-card entry without an existing PR. The contract permits only the requested
-upstream publication, not package releases or unrelated messages. Previously
-unhandled requests can acquire this handler only if no worker ever started.
-Publication still requires current upstream duplicate checks and normal approvals.
+- new line → exec job; job `done` → event done;
+- `needs-input` → waiting-human on the worker's own question (`--source-event`);
+- `blocked`/`failed` → one read-only diagnostic job (`.claude/agents/board-blocker.md`);
+  safe to resume → one resume job; a user decision → a board question;
+  a fault of the automation → `repair` for the main session;
+- an answer on the board: «продолжить» or an answer to the worker → resume;
+  a free answer to our question → one more diagnostic with it (and its resume);
+  «отложить» → deferred. Every answer is accepted once and buys one step.
 
-Live blocker diagnostics carry a validated `diagnostic_source` and use the
-configured package runtime (`PACKAGE_WORKER_SANDBOX`), with inherited approvals.
-They may write the shared cache required by read-only queries; they receive no
-package-build or external-mutation authorization. General research and immutable
-read-only snapshot jobs retain their original sandbox. Unresolved internal stops
-follow the configured repair executor; the current coordinator mode leaves them
-for the main session. Only a concrete
-user decision becomes an operator question.
-Dependent branch jobs leave the queue while their source task has an unanswered
-question and return only after it is answered.
+Without answers an event gets at most one diagnostic and one resume. Environment
+failures are not diagnosed by models: a confirmed `SYSTEM_BLOCKER` pauses the queue
+(`board_queue_health.py`, host probes) and the continuation job joins the same event.
+A line without a handler belongs to the main session (state `session`: the
+`board-events.py` cursor); `repair` also wakes the session. After fixing the cause:
 
-Branch transfers use `branch-send` contracts with a positive `prerequisite_task`.
-They stay in the single queue until that Sisyphus task is TESTED/DONE, without
-reserving an executor or preventing independent jobs from running. Security
-events require an exact source card with CVE/GHSA evidence. Ordinary branch bug
-transfers require the exact causally linked operator scope choice. Matching bug
-and security notifications share one transfer; local task cards/history are part
-of completion, while external messaging and girar commit remain forbidden.
-The homepage excludes requests awaiting an operator decision from its task queue.
+    python3 scripts/board-event-execution.py retry EVENT [--package NAME] [--note TEXT]
+    python3 scripts/board-event-execution.py close EVENT --reason TEXT
 
-Recognized current UID/NSS, read-only filesystem, SSH resolution and hasher
-configuration ownership failures
-first enter deterministic package-runtime preflight, before model diagnosis or
-repair. `board_runtime_preflight.py` revalidates the original completed attempt
-and current request. Only the explicitly configured `danger-full-access` package
-executor with inherited approval policy is supported; restrictive policies fail
-closed without probing from a more privileged host context. The exact existing
-checkout is validated before disposable Git metadata writes. Checks cover NSS,
-mount flags, write/cleanup, configured SSH hostname resolution and read-only
-remote HEAD access and hasher-priv identities. The configured base chroot is not
-the selected build slot: its ownership cannot block unrelated jobs at prelaunch.
-`rpmbsh` selects and locks a directory; `hsh` then validates that directory's
-ownership and locks its user pair, waiting by default when the pair is busy.
-No fetch, checkout bootstrap, chroot initialization or package build is performed.
+`EVENT` is a line number or SHA prefix. External evidence closes events by itself
+(`board_event_resolution.py`: a posted bug reply, a finished order, an answered
+rework, reminders whose work is done). A dependent branch job leaves the queue
+while its source task has an open question and returns after the answer.
 
-Mixed shell output with standalone runtime errors and simple `gita acl show` or
-`gita find` queries can also select preflight, even when the shell exits zero.
-These are ambiguous candidates, not confirmed environment failures. Quoted
-commands, here-document bodies, explicit historical trace reads and literal
-error text do not supply this signal. The same authority and completion gates
-apply; passing preflight still requires separate original-side-effect proof.
+`link-branch JOB TARGET_TASK... [--apply]` links a never-started ordinary branch
+notification to existing submissions: it verifies TESTED/DONE Sisyphus, exact
+matching tag IDs (or EVRs), target branches, owner and task cards. No submission,
+retry or girar commit.
 
-A blocked worker result naming `Read-only file system` and the exact
-`effective_cwd/.git/FETCH_HEAD` recorded by its supervisor can also select the
-same preflight when command evidence is missing. These bounded result/worker
-reads identify an unverified claim only. Original completion, current request
-and runtime authority gates still apply; even a passing probe must go through
-separate side-effect reconciliation for this claim before any continuation.
+Jobs go to whoever owns the queue. With `board-agents.py owner agent` the service
+does not run: `board-events.py wait` runs the queue gate and the event executor,
+the session takes the jobs with `board-agents.py next` and reports each with
+`board-agents.py done ID --outcome done|needs-input|blocked|failed --summary ...
+--next-action ...` (a diagnostic puts its JSON in `--next-action`).
 
-The original receipt stores `triage.runtime_preflight` intent, job ID, attempt,
-result and retry time. The existing queue supervises a script (no model), with
-a 90-second process-group deadline and bounded individual commands. Missing
-completion receipts never permit retries; finished failures back off to six
-hours. A changed preflight script permits one fresh supervised attempt without
-waiting for the old failure's backoff; its SHA-256 is saved with that attempt.
-Unchanged scripts retain backoff, and missing completion receipts still prevent retry.
-The internal contract marker `runtime_preflight` contains `source_job`,
-`source_event` and `contract_sha256`; it grants no new authority. A passing probe
-permits the existing guarded continuation only when the complete original trace
-proves a small allowlist of read-only commands and current request validation
-passes. Ambiguous attempts receive a scoped reconciliation owner through the
-existing internal repair queue. That worker consumes passed probe evidence and
-the exact original job, checks prior side effects and returns strict safety
-evidence without repeating environment diagnostics or the original action.
-Unavailable authority also receives an internal repair owner, with an explicit
-prohibition on widening sandbox or approval configuration. Finished repair alone
-is insufficient: strict evidence, current request validation and the existing
-continuation guards remain mandatory. Existing user decisions remain intact.
-Offline regression: `python3 scripts/test-board-runtime-preflight.py`.
-
-The main session can reconcile an ambiguous completed attempt without another
-diagnostic agent using `board-runtime-reconcile.py JOB --audit FILE` (preview),
-then `--apply`. The audit supplies `source_job`, `source_event`, `probe_job`,
-`safe_to_resume: true`, a concrete `reason`, a nonempty string list `evidence`,
-and SHA-256 `trace_sha256`/`receipt_sha256` for the original attempt. Review the
-actual commands and current package state before attesting. Validation binds
-the audit to a successful scoped supervised probe and the current request.
-Applying records evidence only; the dispatcher retains all continuation guards.
-
-For a mistaken policy blocker after a concrete operator answer, the same command
-accepts `kind: policy-correction`, the exact stored `answer`, and
-`preflight_sha256` instead of `probe_job`. The main session reviews all original
-commands and attests that continuation will not duplicate side effects. Validation
-requires the completed attempt's successful launch preflight, unchanged trace
-and receipt, an unchanged answer linked to this event and attempt, and a current
-authorized request. Observed runtime failures reject this path. The dispatcher
-consumes this reviewed correction once; an arbitrary answer alone cannot resume work.
-
-Enabled event execution also inspects terminal blocked/failed package and bug
-reply requests. `board_event_triage.py` stores its durable intent in the original
-receipt and uses the existing dispatcher queue for one read-only diagnostic job
-at a time. It creates no second queue or daemon. Exact completed rework answers
-and superseded requests are reconciled first. Existing questions are reused only
-with a causal event fingerprint or job reference, never just a package match.
-
-The diagnostic role returns current checks, a concrete intervention and an
-explicit safe-to-resume result. Missing evidence never permits retry. A verified
-removed blocker permits at most one automatic continuation per original receipt;
-subsequent attempts require a user answer. The known legacy spec-filename
-bootstrap error permits one additional repair attempt only with a finished
-supervisor receipt (exit 127, exact error, no child PID); its repair marker is
-persisted, and EBU get_gear_spec now replaces the failing filename check.
-Every continuation revalidates the
-original request and retains immutable worker logs and `prior_attempts`.
-
-Workers resolve routine obstacles within the authorized scope. A missing user
-decision must become a board question before the worker returns `needs-input`,
-with its question ID in `next_action` and exact `--source-event`/`--source-job`
-links. A prose blocker alone is not a user handoff. The dispatcher adopts these
-questions even during internal repair, preserving the previous diagnostic history.
-Answers remain context for revalidation, never automatic retry permission.
-
-Only concrete user decisions use «Требуется решение», with event and job
-references. Diagnostics must name `intervention_owner: user` and `user_decision`
-(`authorization`, `scope-choice`, or `private-input`). Unknown or malformed
-results, missing evidence, current-request checks and worker environment failures
-remain `internal-repair-pending` in the original receipt, with a durable repair
-owner and next action. `board_internal_repair.py` assigns an Astra automation
-repair through the existing CLI queue. Runtime failures share a repair ID by
-category and relevant code/policy fingerprint. Failed repairs get one targeted
-follow-up carrying the precise failed result; unchanged evidence thereafter is
-checked without model calls, with backoff from five minutes to six hours.
-Changed code, runtime policy or request/history evidence permits a new repair.
-One-line history entries beginning `- Internal repair`, optionally followed by
-`follow-up` or `expert`, and naming this event's recorded repair job are excluded
-from that fingerprint: a repair's own progress report must not schedule itself
-again. Other history changes still invalidate backoff; successful repairs still
-enter fresh diagnosis through their result.
-Finished repair means a fresh diagnostic, never proof permitting replay.
-Receipt projection exposes owner, job, reason and next check for `/events`.
-Recognized system branch events lacking handlers receive a shared handler repair;
-this authorizes no branch sends. Repair stays within existing permissions.
-«Указанное действие выполнено / сведения добавлены — продолжить
-после проверки» authorizes a fresh diagnostic and, only after its successful
-current-state checks, execution in the original scope. «Отложить это событие»
-stops automatic processing of this receipt. Generic answers are diagnostic
-context, never inferred retry authorization. Each attempt/answer has one durable
-diagnostic ID; a finished diagnostic is never polled into another automatic run.
-`board-decision.py add --if-absent --source-event SHA` makes crash recovery
-idempotent without replacing an answered question. `/events` links the diagnosis
-and the existing decision. This does not authorize girar commit, signing commands,
-scope expansion, ACL bypass, or ambiguous external mutation retries.
-
-Offline validation: `python3 scripts/test-board-event-triage.py` and
-`python3 scripts/test-board-event-execution.py`.
-
-Operator correction of stale blocker diagnostics uses the same receipt ledger:
-`python3 scripts/board-event-execution.py recheck-blocker JOB_ID` inspects eligibility;
-`--apply` removes only an unanswered managed question and schedules one fresh
-read-only diagnostic. The previous diagnostic is retained in `diagnostic_history`.
-This command never supplies a user answer or bypasses continuation checks. An
-answered question is preserved, including an answer arriving during removal.
-The same command can recheck an internal repair after a concrete fix; it still
-performs fresh diagnosis and does not grant retry authority.
-
-When the operator explicitly requests continuation after inspecting a completed
-package attempt, add `--continue-after-check`. This validates current scope and
-the completion receipt, then queues fresh runtime checks. It also accepts a
-completed failure that has not yet received diagnostic triage. Checks enter the
-same queue even if an executor is busy; dispatcher slot limits remain in force.
-The event is shown as queued only while its concrete check job exists in that
-queue. The original failed attempt remains unchanged in the audit trail.
-
-`python3 scripts/board-event-execution.py internalize-blocker DECISION_ID...`
-previews reclassification of explicitly selected unanswered causally linked questions;
-`--note TEXT` attaches the concrete next internal repair step;
-`--apply` closes only those questions and records `internal-repair-pending` on
-their original receipts. It validates event/job links and preserves the complete
-question in `triage.closed_decision` before removal under the board lock. Answered
-questions are refused; unrelated questions are untouched. The operation is
-idempotent after interruption and never schedules the original execution.
-The enabled dispatcher subsequently assigns internal repair. Original evidence,
-source event and diagnostics remain available in the execution ledger.
-
-With `INTERNAL_REPAIR_EXECUTOR: agent`, internal stops automatically acquire a
-repair worker with bounded retry/backoff. Diagnostics and repairs enter the queue
-even when execution slots are busy; dispatcher capacity limits their launch. An
-existing package reservation delays competing repair until that work finishes.
-The event view tracks actual queued/running repair work without declaring the
-original request complete. No new user acknowledgement is needed for this handoff.
-
-With the selected `INTERNAL_REPAIR_EXECUTOR: coordinator`, the main agent first checks facts,
-fixes the code or workflow, and resumes the authorized work. If a stopped request
-requires a concrete user decision, it becomes a visible board question. Internal
-checks and repairs remain assigned to the coordinator, without asking the user
-to perform or confirm them. A question suspends related queued work until
-answered. This grants no new permissions or authority to replay ambiguous actions.
-
-A coordinator can reconcile a never-started ordinary branch notification with
-existing submissions using `board-event-execution.py link-branch JOB TARGET_TASK...`
-(preview), then `--apply`. It verifies TESTED/DONE Sisyphus, exact matching Git tag
-IDs (or complete EVRs), target branches, owner and existing task cards for every
-requested target. The notification becomes linked; failed target tasks remain
-failed on their cards. This performs no submission, retry or girar commit.
+Offline tests: `python3 scripts/test-board-event-execution.py`.
 
 ## Job contract
 
@@ -621,14 +450,3 @@ it never embeds the repository router. `--check` is read-only and returns 1 for
 a missing or incorrect link, 2 for an invalid source. Existing conversations
 retain already loaded instructions; use a fresh session to discard old global
 packaging rules. No model configuration, CODEX_HOME or sandbox policy changes.
-
-Runtime recovery: `recheck-blocker ORIGINAL_JOB... --repair-job PROBE_JOB --apply`
-accepts only a completed successful scoped `runtime-permissions-probe-*` contract
-and process receipt. It schedules fresh diagnosis, never original execution.
-After initial repair, targeted follow-up and a high-effort Astra attempt fail,
-unchanged evidence backs off without additional paid diagnosis. Cheap changed-evidence
-checks continue and changed code/request evidence invalidates the old backoff;
-original actions are never blind-retried. Runtime request validation ignores scheduling
-reservations, while actual enqueue/claim retains them. A root-to-checkout cwd change
-requires matching recorded worker and completion-receipt cwd and argv. Passing
-access checks alone never proves an ambiguous original mutation safe to repeat.

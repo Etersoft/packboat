@@ -171,10 +171,17 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
    `agent-queue.json` как производные файлы (только для чтения), поэтому 15 читающих
    скриптов и страница доски работают без изменений. Тест: на перенесённых реальных
    данных производные файлы совпадают со старыми.
-3. **События в журнал.** `board_event_execution` и `board_event_triage` работают с
-   `events`, квитанции и `queue-health.json` перестают писаться (остаются архивом).
-   Здесь основное упрощение кода: уходят `reconcile`, `prior_attempts`,
-   `diagnostic_history`, `consumed_answers`.
+3. **События в журнал.** `board_event_execution` работает с `events`, квитанции и
+   `queue-health.json` перестают писаться (остаются архивом; перенос —
+   `board-ledger-migrate.py --events --apply`). По замерам (775 заданий: 61 исполнение и
+   662 служебных, из них 42 починки моделью с 2 успехами) старая машина восстановления
+   заменена простым путём: исполнение → одна диагностика → одно продолжение → вопрос
+   на доске; неполадки окружения — пауза очереди с пробами; неисправность автоматики —
+   состояние `repair` для основной сессии. Ушли `board_event_triage`,
+   `board_runtime_preflight` (детерминированные проверки остались в `board_runtime_checks`),
+   `board_internal_repair`, `prior_attempts`, `diagnostic_history`, `consumed_answers`.
+   Задания идут владельцу очереди: диспетчеру или основной сессии (`owner agent`;
+   итог — `board-agents.py done --outcome`), чтобы можно было сравнить стоимость.
 4. **Читающие на API.** `review-board.py`, `stuck-check.py`, `package_busy.py`,
    `board-events.py` и др. читают через `board_ledger` (`queued()`, `running()`,
    `busy_packages()`); производные файлы удаляются.
