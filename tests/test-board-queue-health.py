@@ -35,6 +35,10 @@ class HealthTest(unittest.TestCase):
             mock = patch.object(dispatcher.agents, target, replacement)
             mock.start()
             self.addCleanup(mock.stop)
+        self.probe = ['probe: still failing']  # host checks confirm the worker's report unless a test clears it
+        mock = patch.object(health.board_env_probe, 'problems', side_effect=lambda category, packages=(): list(self.probe))
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def enqueue(self, ident='work', build=False):
         job = dict(self.job, id=ident)
@@ -66,20 +70,44 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(resumed['resumed_from'], original['id'])
         self.assertIn('Installation check passed for the existing RPM', resumed['contract']['prompt'])
 
-    def test_low_disk_keeps_queue_and_requires_operator_even_after_recovery(self):
+    def test_low_disk_keeps_queue_until_the_disk_check_passes(self):
         self.enqueue(build=True)
         with patch.object(health, 'disk_problem', return_value='only 9 GiB, need 20'):
             self.assertIsNone(dispatcher.claim(self.queue))
         self.assertEqual(len(health.read(self.queue / 'agent-queue.json', [])), 1)
         self.assertFalse((self.queue / 'evidence/cli-jobs/work').exists())
-        with patch.object(health, 'disk_problem', return_value=''):
-            self.assertTrue(health.tick(self.queue))
-            self.assertTrue(health.tick(self.queue))
-            self.assertIsNone(dispatcher.claim(self.queue))
-            self.assertEqual(len(health.read(self.queue / 'review-board.json', {})['decisions']), 1)
-            self.answer()
+        self.assertTrue(health.tick(self.queue))
+        self.assertTrue(health.tick(self.queue))  # not due: no new probe, no repeated question
+        self.assertIsNone(dispatcher.claim(self.queue))
+        self.assertEqual(len(health.read(self.queue / 'review-board.json', {})['decisions']), 1)
+        self.probe = []
+        with patch.object(health.time, 'time', return_value=10**12), patch.object(health, 'disk_problem', return_value=''):
             self.assertFalse(health.tick(self.queue))
             self.assertIsNotNone(dispatcher.claim(self.queue))
+        self.assertEqual(health.read(self.queue / 'review-board.json', {})['decisions'], [])
+        self.assertIn('disk', health.status(self.queue)['automatic_resume'])
+
+    def test_unconfirmed_system_blocker_fails_only_its_job(self):
+        self.probe = []
+        path = self.completed('SYSTEM_BLOCKER[permissions]: отсутствует? Нет — системной ошибки нет')
+        self.assertFalse(health.status(self.queue).get('paused', False))
+        self.assertEqual(health.read(path / 'env-probe.json', {})['problems'], [])
+        self.enqueue('second')
+        self.assertIsNotNone(dispatcher.claim(self.queue))
+
+    def test_confirmed_failure_resumes_by_itself_after_repair(self):
+        self.completed('SYSTEM_BLOCKER[network]: DNS failed')
+        self.assertTrue(health.status(self.queue)['paused'])
+        self.assertTrue(health.tick(self.queue))
+        self.assertIn('probe: still failing', health.read(self.queue / 'review-board.json', {})['decisions'][0]['text'])
+        self.probe = []
+        self.assertTrue(health.tick(self.queue))  # the next probe is not due yet
+        with patch.object(health.time, 'time', return_value=10**12), patch.object(health, 'disk_problem', return_value=''):
+            self.assertFalse(health.tick(self.queue))
+        rows = health.read(self.queue / 'agent-queue.json', [])
+        self.assertEqual([r['resumed_from'] for r in rows], ['first'])
+        self.assertIn('Проверки окружения пройдены: network', rows[0]['contract']['prompt'])
+        self.assertEqual(health.read(self.queue / 'review-board.json', {})['decisions'], [])
 
     def completed(self, action):
         self.enqueue('first')

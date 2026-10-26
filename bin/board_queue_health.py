@@ -7,16 +7,19 @@ import json
 import re
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import board_env_probe
 import settings
 from disk_space import minimum_free_gib, space_status
 from jsonstore import locked
 
 RESUME = 'Причина устранена — проверить ресурсы и продолжить задания'
 PREFIX = 'queue-health-'
+PROBE_INTERVAL = 120  # seconds between host rechecks of a paused queue
 
 
 def now():
@@ -68,12 +71,17 @@ def disk_problem():
     return ''
 
 
-def pause(state, reason, job=None):
+def pause(state, reason, job=None, category=None):
+    """category: the probe whose pass resumes the queue by itself; None waits for the operator."""
     if not state.get('paused'):
         resumed_jobs = state.get('resumed_jobs', {})
         state.clear()
         state.update(paused=True, created=now(), decision_id=PREFIX + uuid.uuid4().hex,
-                     reason=reason, jobs={}, resumed_jobs=resumed_jobs)
+                     reason=reason, jobs={}, resumed_jobs=resumed_jobs, categories=[])
+    if category and category not in state.setdefault('categories', []):
+        state['categories'].append(category)
+    elif not category:
+        state['manual'] = True
     if job:
         state['jobs'].setdefault(job['id'], job)
         state.setdefault('reports', {})[job['id']] = reason
@@ -84,7 +92,7 @@ def admit(state, job):
         return False
     build = 'package-build' in job.get('contract', {}).get('authorized_actions', []) or job.get('kind') in ('build', 'update')
     if build and (reason := disk_problem()):
-        pause(state, reason)
+        pause(state, reason, category='disk')
         return False
     return True
 
@@ -110,10 +118,19 @@ def report(directory, path, result, legacy=False):
         # Restricted worker access does not establish a host-wide outage.
         # Keep its terminal result for triage without stopping independent jobs.
         return False
+    category = None if legacy else match.group(1)
+    if category:
+        # The prefix is the worker's claim; only the host checks of its category stop the queue.
+        found = board_env_probe.problems(category, job.get('packages', []))
+        (path / 'env-probe.json').write_text(json.dumps(
+            {'category': category, 'at': now(), 'problems': found}, ensure_ascii=False, indent=2) + '\n')
+        if not found:
+            return False
+        reason += '\n\nПроверка окружения подтвердила: ' + '; '.join(found)
     with guard(directory) as state:
         if job['id'] in state.get('resumed_jobs', {}):
             return True  # Recovery of an already acknowledged receipt is idempotent.
-        pause(state, reason, job)
+        pause(state, reason, job, category)
     return True
 
 
@@ -126,10 +143,19 @@ def question(directory, state):
               'при успехе продолжит сохранённые задания с проверкой уже сделанной работы. '
               'Без ответа очередь остаётся на паузе, даже если место освободилось. '
               'Сеть, права и hasher, о которых сообщил исполнитель, необходимо проверить оператору.')
+    if state.get('categories') and not state.get('manual'):
+        text += ('\n\nПроверки окружения (' + ', '.join(state['categories']) + ') повторяются каждые '
+                 f'{PROBE_INTERVAL // 60} мин.; когда они пройдут, очередь продолжится сама.')
+    if state.get('probe_problems'):
+        text += '\n\nПоследняя проверка: ' + '; '.join(state['probe_problems'])
+    asked = hashlib.sha256((state['decision_id'] + text).encode()).hexdigest()
+    if state.get('asked') == asked:
+        return
     subprocess.run([sys.executable, str(Path(__file__).with_name('board-decision.py')), 'add',
                     '--id', state['decision_id'], '--if-absent', '--refresh-unanswered', '--title', 'Очередь приостановлена: проблема окружения',
                     '--text', text, '--option', RESUME, '--option', 'Оставить на паузе', str(directory)],
                    check=True, capture_output=True, timeout=20)
+    state['asked'] = asked
 
 
 def continuations(directory, state, operator_note=''):
@@ -180,23 +206,55 @@ def continuations(directory, state, operator_note=''):
             queued.append(job)
 
 
+def automatic(state):
+    return bool(state.get('paused') and state.get('categories') and not state.get('manual'))
+
+
+def recheck(state):
+    """Problems the host checks of an automatic pause still find, or None when not due."""
+    if not automatic(state) or time.time() < state.get('next_probe', 0):
+        return None
+    packages = sorted({p for job in state.get('jobs', {}).values() for p in job.get('packages', [])})
+    found = []
+    for category in state['categories']:
+        found += [p for p in board_env_probe.problems(category, packages) if p not in found]
+    return found
+
+
+def close(directory, decision_id):
+    subprocess.run([sys.executable, str(Path(__file__).with_name('board-decision.py')), 'close',
+                    '--if-unanswered', decision_id, str(directory)], check=True, capture_output=True, timeout=20)
+
+
 def tick(directory):
+    seen = status(directory)
+    found = recheck(seen)  # outside the lock: probes take seconds
     with guard(directory) as state:
         if not state.get('paused'):
             return False
-        question(directory, state)
-        board = read(directory / 'review-board.json', {})
-        decision = next((d for d in board.get('decisions', []) if d['id'] == state['decision_id']), {})
-        if decision.get('answer') != RESUME:
-            return True
-        reason = disk_problem()
-        if reason:
-            state.update(reason=reason, decision_id=PREFIX + uuid.uuid4().hex)
+        if found is not None and automatic(state) and state['decision_id'] == seen.get('decision_id'):
+            if not found:
+                note = 'Проверки окружения пройдены: ' + ', '.join(state['categories'])
+                continuations(directory, state, note)
+                state.update(paused=False, resumed=now(), automatic_resume=note)
+            else:
+                state.update(next_probe=time.time() + PROBE_INTERVAL, probe_problems=found)
+        if state.get('paused'):
             question(directory, state)
-            return True
-        continuations(directory, state, decision.get('answer_text') or '')
-        state.update(paused=False, resumed=now())
-        return False
+            board = read(directory / 'review-board.json', {})
+            decision = next((d for d in board.get('decisions', []) if d['id'] == state['decision_id']), {})
+            if decision.get('answer') != RESUME:
+                return True
+            reason = disk_problem()
+            if reason:
+                state.update(reason=reason, decision_id=PREFIX + uuid.uuid4().hex)
+                question(directory, state)
+                return True
+            continuations(directory, state, decision.get('answer_text') or '')
+            state.update(paused=False, resumed=now())
+            return False
+    close(directory, seen['decision_id'])
+    return False
 
 
 def resume(directory, decision_id, reason):
@@ -210,8 +268,7 @@ def resume(directory, decision_id, reason):
             raise ValueError(problem)
         continuations(directory, state, reason)
         state.update(paused=False, resumed=now(), coordinator_intervention=reason)
-    subprocess.run([sys.executable, str(Path(__file__).with_name('board-decision.py')), 'close',
-                    '--if-unanswered', decision_id, str(directory)], check=True, capture_output=True, timeout=20)
+    close(directory, decision_id)
 
 
 def main():

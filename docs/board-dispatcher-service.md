@@ -32,8 +32,13 @@ Missing remotes or unsupported/unsafe remote configuration block only that check
 they are not evidence of a shared runtime outage and do not pause the whole queue.
 
 A completed worker reporting `SYSTEM_BLOCKER[disk]: ...` in `next_action` (also
-`network`, `permissions`, `hasher`, `runtime`) pauses new launches across the queue.
-The report must give the observed failure and concrete corrective action. Package
+`network`, `permissions`, `hasher`, `runtime`) is only a claim: `board_env_probe.py`
+runs the host checks of that category first (free space; hasher-priv identities;
+TCP to gitery/gyle by their `ssh -G` endpoints, git.altlinux.org and GitHub; `ssh
+gitery/gyle help` and writes to the checkout, temporary and cache directories; the
+board answering). Only a failure the checks confirm pauses new launches across the
+queue; otherwise the report is the job's own failure (`env-probe.json` in its job
+directory). The report must give the observed failure and concrete corrective action. Package
 compiler/test failures do not trigger the shared pause. In-flight workers finish
 normally and their receipts are recovered even during the pause.
 Network and permission failures from a worker explicitly recorded as running in
@@ -42,8 +47,11 @@ denials do not establish a host-wide outage and cannot pause independent jobs.
 
 `queue-health.json` preserves the incident across service restarts and ownership
 handover. The main board displays the pause; one `queue-health-*` decision collects
-the cause and affected jobs. Free space recovering alone does not resume work.
-After the operator chooses “Причина устранена — проверить ресурсы и продолжить
+the cause, the probe result and affected jobs. While paused the service repeats the
+checks every 2 minutes; when they all pass it queues the continuations below by
+itself and closes the question. An incident without a category (adopted historical
+failures) still waits for the operator. The question is re-sent only when its text
+changes. After the operator chooses “Причина устранена — проверить ресурсы и продолжить
 задания”, the service rechecks space and queues idempotent continuations retaining
 scope, decision links, original evidence and completed work. Workers must revalidate
 existing artifacts and submissions before further mutations. An operator resume
@@ -54,8 +62,7 @@ if the check passes, the worker continues the required build and remaining check
 Passed prelaunch checks, their timestamp and their limits are included in the
 effective worker prompt. A failed recheck asks
 again; choosing to stay paused does not consume jobs. Runtime access checks still
-run on the next launch. The operator must confirm repairs that space checks cannot
-prove. No script deletes artifacts to free space.
+run on the next launch. No script deletes artifacts to free space.
 
 `python3 scripts/board_queue_health.py status` shows the incident. For explicitly
 reviewed historical systemic failures only, `adopt JOB... --reason TEXT` records
