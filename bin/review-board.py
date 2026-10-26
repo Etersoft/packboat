@@ -29,7 +29,8 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
   Rework   -> logs the user's text for the agent.
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
-"Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks).
+"Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks); a new file is
+shown whole, highlighted by its type (highlight.js; own grammars for RPM spec and .gear/rules).
 Second list: own girar tasks (taskoteka via girar_tasks.py, as `taskoteka`) not on the review list,
 with run / commit / remove buttons.
 Sign-in: REVIEW_BOARD_AUTH none (default: no sign-in, so it listens on localhost only and refuses other
@@ -3605,6 +3606,8 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 @media (max-width:768px){.topbar{gap:6px 12px;padding:6px 12px}.topbar .brand,.topbar #upd{display:none}.topbar .watch{max-width:100%;white-space:normal}.topbar .watch .wst{max-width:22ch}}
 
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
+#hdiff .nf{border:1px solid var(--line);border-left:3px solid #3fb950;border-radius:6px;margin:8px 0;overflow:hidden}#hdiff .nfh{padding:6px 10px;background:var(--bg);font:13px ui-monospace,monospace;border-bottom:1px solid var(--line)}#hdiff .nfh .badge{margin-left:8px}
+#hdiff .nfb{display:flex;overflow-x:auto}#hdiff .nfb pre{max-height:none;overflow:visible;margin:0;padding:6px 10px;font:12px/1.45 ui-monospace,monospace;background:transparent;border-radius:0}#hdiff .nfn{text-align:right;color:var(--mute);user-select:none;border-right:1px solid var(--line);flex:none}#hdiff .nfc{flex:1;white-space:pre}#hdiff .nfc code.hljs{padding:0;background:transparent;overflow:visible}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
@@ -3965,14 +3968,57 @@ async function act(kind,task,branch,btn){if(TASK_ACTIONS.has(task))return;TASK_A
 const D2H='https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/';let d2hReady=null;
 function loadD2H(){return d2hReady=d2hReady||new Promise((ok,bad)=>{const l=document.createElement('link');l.rel='stylesheet';l.href=D2H+'css/diff2html.min.css';document.head.appendChild(l);
  const s=document.createElement('script');s.src=D2H+'js/diff2html-ui.min.js';s.onload=ok;s.onerror=bad;document.head.appendChild(s)})}
+// a new file of the commit is shown whole, highlighted by its type (highlight.js, cdnjs, pinned)
+const HLJS='https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/';let hljsReady=null;
+function loadHljs(){return hljsReady=hljsReady||new Promise((ok,bad)=>{for(const [css,media] of [['github','(prefers-color-scheme: light)'],['github-dark','(prefers-color-scheme: dark)']]){const l=document.createElement('link');l.rel='stylesheet';l.media=media;l.href=HLJS+'styles/'+css+'.min.css';document.head.appendChild(l)}
+ const s=document.createElement('script');s.src=HLJS+'highlight.min.js';s.onload=()=>{registerPackaging(window.hljs);ok()};s.onerror=bad;document.head.appendChild(s)})}
+function registerPackaging(hljs){
+ // RPM spec: sections, conditionals, tags, macros, ALT's "# Source-url:", changelog headers and entries
+ hljs.registerLanguage('rpmspec',()=>({name:'RPM spec',contains:[
+  {className:'meta',begin:/^#\s*Source-url:/,end:/$/},
+  {className:'comment',begin:/^[ \t]*#/,end:/$/},
+  {className:'section',begin:/^%(?:prep|build|install|check|files|changelog|description|package|pre|post|preun|postun|pretrans|posttrans|trigger\w*|verifyscript|clean|generate_buildrequires)\b/},
+  {className:'keyword',begin:/^%(?:if|ifarch|ifnarch|ifos|ifnos|elif|else|endif|define|global|undefine|include|setup|autosetup|patch|autopatch)\b/},
+  {className:'attr',begin:/^[A-Za-z][\w().-]*:/},
+  {className:'title',begin:/^\* .*$/},
+  {className:'bullet',begin:/^- /},
+  {className:'variable',begin:/%\{[^}\n]*\}|%[A-Za-z_]\w*|%\d|\$\{\w+\}|\$\w+/},
+  hljs.QUOTE_STRING_MODE]}));
+ hljs.registerLanguage('gearrules',()=>({name:'gear rules',contains:[
+  {className:'comment',begin:/^[ \t]*#/,end:/$/},
+  {className:'keyword',begin:/^[\w?-]+:/},
+  {className:'variable',begin:/@\w+@/}]}))}
+const LANGS={patch:'diff',diff:'diff',py:'python',sh:'bash',bash:'bash',c:'c',h:'c',cc:'cpp',cpp:'cpp',cxx:'cpp',hh:'cpp',hpp:'cpp',
+ js:'javascript',mjs:'javascript',ts:'typescript',json:'json',xml:'xml',svg:'xml',ui:'xml',policy:'xml',html:'xml',css:'css',
+ desktop:'ini',service:'ini',socket:'ini',timer:'ini',path:'ini',conf:'ini',ini:'ini',cfg:'ini',toml:'ini',yml:'yaml',yaml:'yaml',
+ md:'markdown',pl:'perl',pm:'perl',rs:'rust',go:'go',mk:'makefile',sql:'sql',rb:'ruby',lua:'lua',php:'php',java:'java'};
+function langOf(path){const base=path.split('/').pop();
+ if(base.endsWith('.spec'))return'rpmspec';if(/(^|\/)\.gear\/rules$/.test(path))return'gearrules';if(/^(GNU)?[Mm]akefile/.test(base))return'makefile';
+ const lang=LANGS[(base.match(/\.([^.]+)$/)||[])[1]];return lang&&window.hljs&&hljs.getLanguage(lang)?lang:'plaintext'}
+// git's chunk of one new text file -> its path and content, else null
+function newFile(chunk){if(!/^new file mode/m.test(chunk)||!/^@@/m.test(chunk))return null;
+ const path=(chunk.match(/^\+\+\+ b\/(.*)$/m)||chunk.match(/^diff --git a\/.* b\/(.*)$/m))[1];
+ const lines=chunk.slice(chunk.search(/^@@/m)).split('\n').slice(1).filter(l=>l.startsWith('+')).map(l=>l.slice(1));
+ return {path,text:lines.join('\n')}}
+function newFileBlock(file){const n=file.text.split('\n').length;const box=document.createElement('div');box.className='nf';
+ box.innerHTML=`<div class="nfh"><b>${esc(file.path)}</b><span class="badge">новый файл · ${n} стр.</span></div><div class="nfb"><pre class="nfn"></pre><pre class="nfc"><code class="hljs"></code></pre></div>`;
+ box.querySelector('.nfn').textContent=Array.from({length:n},(_,i)=>i+1).join('\n');const code=box.querySelector('code');
+ if(window.hljs)code.innerHTML=hljs.highlight(file.text,{language:langOf(file.path),ignoreIllegals:true}).value;else code.textContent=file.text;
+ return box}
+function drawDiff(div,diff){if(window.Diff2HtmlUI){const ui=new Diff2HtmlUI(div,diff,{drawFileList:false,matching:'lines',outputFormat:'line-by-line',highlight:true,colorScheme:'auto',fileContentToggle:false});ui.draw();ui.highlightCode()}
+ else{const p2=document.createElement('pre');p2.textContent=diff;div.appendChild(p2)}}
 async function showDiff(task){$('#htitle').textContent='Diff коммита #'+task;$('#htext').style.display='none';const box=$('#hdiff');box.innerHTML='<span class="spin"></span> загрузка…';$('#hist').classList.add('wide');$('#hist').showModal();
  const [r]=await Promise.all([fetch('/api/diff?task='+task),loadD2H().catch(()=>null)]);const t=await r.text();box.innerHTML='';
  // one part per package: "### NAME TAG", commit header and message (plain text), then the diff
  for(const part of t.split(/^(?=### )/m).filter(x=>x.trim())){const k=part.search(/^diff --git /m);const head=k<0?part:part.slice(0,k),diff=k<0?'':part.slice(k);
   const pre=document.createElement('pre');pre.className='dhead';pre.textContent=head.trimEnd();box.appendChild(pre);
-  if(!diff)continue;const div=document.createElement('div');box.appendChild(div);
-  if(window.Diff2HtmlUI){const ui=new Diff2HtmlUI(div,diff,{drawFileList:false,matching:'lines',outputFormat:'line-by-line',highlight:true,colorScheme:'auto',fileContentToggle:false});ui.draw();ui.highlightCode()}
-  else{const p2=document.createElement('pre');p2.textContent=diff;div.appendChild(p2)}}}
+  if(!diff)continue;
+  // files in commit order: new ones whole, runs of changed ones through diff2html
+  const chunks=diff.split(/^(?=diff --git )/m);let run='';
+  if(chunks.some(newFile))await loadHljs().catch(()=>null);
+  const flush=()=>{if(run){const div=document.createElement('div');box.appendChild(div);drawDiff(div,run);run=''}};
+  for(const chunk of chunks){const file=newFile(chunk);if(file){flush();box.appendChild(newFileBlock(file))}else run+=chunk}
+  flush()}}
 const SEL=new Set();
 function updSel(){$('#gsel').textContent='Отмечено: '+SEL.size+(SEL.size?' ('+[...SEL].sort().map(x=>'#'+x).join(', ')+')':'');$('#gcommit').disabled=SEL.size<2}
 function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
