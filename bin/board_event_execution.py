@@ -444,10 +444,8 @@ def cannot_start(ctx, row, reason):
         text = (f'Задача #{event.get("task")} собрана в Sisyphus; в ветках не хватает: {targets}.\n\n'
                 f'«{BRANCH_PLAN}» — перенести исправление (test-only задачи, без коммита).')
         question(ctx, row, 'branch-plan', f'Перенос #{event.get("task")} в ветки', text, (BRANCH_PLAN, DEFER))
-    else:
-        text = (f'Не удалось начать работу по событию: {reason}\n\n{links(row)}\n'
-                f'«{CONTINUE}» — попробовать снова, когда причина устранена.')
-        question(ctx, row, 'start', f'Не начато: {label(row)}', text)
+    else:  # an automation gap, not a user decision: the main session sorts it out (and asks plainly if needed)
+        board_ledger.move(row, 'session', reason=f'Не удалось начать: {reason}')
 
 
 def job_result(queue, job):
