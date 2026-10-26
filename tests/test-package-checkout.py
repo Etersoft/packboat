@@ -67,6 +67,8 @@ class CheckoutTests(unittest.TestCase):
         return path
 
     def clone(self, args, stage, env, log, timeout=600):
+        if args[:2] == ['git', 'fetch']:
+            return 1  # offline: synchronize() falls back to gpull
         if args == ['gpull', '-r', 'gear']:
             self.assertTrue((Path(stage) / '.git').is_dir())
             return 0
@@ -176,7 +178,7 @@ class CheckoutTests(unittest.TestCase):
             return 0
         with patch.object(checkout, 'run_clone', side_effect=run_clone) as run:
             checkout.synchronize(path, 'sample', self.log)
-        self.assertEqual([c.args[0] for c in run.call_args_list], [['gremote', '-o'], ['gpull', '-r', 'gear']])
+        self.assertEqual([c.args[0] for c in run.call_args_list], [['gremote', '-o'], ['git', 'fetch', '--quiet', 'gear', 'sisyphus'], ['gpull', '-r', 'gear']])
 
     def test_existing_package_accepts_gremote_ssh_url(self):
         path = self.repo(self.root / 'other/sample')
@@ -187,7 +189,7 @@ class CheckoutTests(unittest.TestCase):
                 checkout.git(path, 'remote', 'set-url', 'gear', remote)
                 with patch.object(checkout, 'run_clone', return_value=0) as run:
                     checkout.synchronize(path, 'sample', self.log)
-                run.assert_called_once()
+                self.assertEqual([c.args[0] for c in run.call_args_list], [['git', 'fetch', '--quiet', 'gear', 'sisyphus'], ['gpull', '-r', 'gear']])
 
     def test_failed_pull_blocks_without_retry(self):
         path = self.repo(self.root / 'other/sample')
@@ -195,7 +197,45 @@ class CheckoutTests(unittest.TestCase):
         with patch.object(checkout, 'run_clone', return_value=1) as run:
             with self.assertRaisesRegex(checkout.CheckoutError, 'gpull -r gear failed'):
                 checkout.synchronize(path, 'sample', self.log)
-        run.assert_called_once()
+        self.assertEqual([c.args[0] for c in run.call_args_list], [['git', 'fetch', '--quiet', 'gear', 'sisyphus'], ['gpull', '-r', 'gear']])
+
+    def test_head_containing_gear_needs_no_rebase(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        head = checkout.git(path, 'rev-parse', 'HEAD')
+        (path / 'sample.spec').write_text('Name: sample\nVersion: 2\n')
+        checkout.git(path, '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-qam', 'Update')
+
+        def run_clone(argv, cwd, env, log, timeout):
+            if argv[:2] == ['git', 'fetch']:
+                Path(checkout.git(cwd, 'rev-parse', '--absolute-git-dir'), 'FETCH_HEAD').write_text(head + '\t\tbranch sisyphus\n')
+            return 0
+        with patch.object(checkout, 'run_clone', side_effect=run_clone) as run:
+            checkout.synchronize(path, 'sample', self.log)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [['git', 'fetch', '--quiet', 'gear', 'sisyphus']])
+
+    def test_conflicting_rebase_is_aborted(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        identity = ('-c', 'user.name=F', '-c', 'user.email=f@example.invalid')
+        checkout.git(path, 'branch', 'gear-side')
+        (path / 'sample.spec').write_text('Name: sample\nVersion: ours\n')
+        checkout.git(path, *identity, 'commit', '-qam', 'Ours')
+        ours = checkout.git(path, 'rev-parse', 'HEAD')
+        checkout.git(path, 'checkout', '-q', 'gear-side')
+        (path / 'sample.spec').write_text('Name: sample\nVersion: theirs\n')
+        checkout.git(path, *identity, 'commit', '-qam', 'Theirs')
+        checkout.git(path, 'checkout', '-q', '-')
+
+        def run_clone(argv, cwd, env, log, timeout):
+            if argv[0] == 'gpull':
+                return subprocess.run(['git', *identity, '-C', str(cwd), 'rebase', 'gear-side'], capture_output=True).returncode
+            return 1
+        with patch.object(checkout, 'run_clone', side_effect=run_clone):
+            with self.assertRaisesRegex(checkout.CheckoutError, 'rebase conflict, aborted'):
+                checkout.synchronize(path, 'sample', self.log)
+        self.assertEqual(checkout.git(path, 'rev-parse', 'HEAD'), ours)
+        self.assertEqual(checkout.git(path, 'status', '--porcelain', '--untracked-files=no'), '')
 
     def test_dirty_existing_checkout_is_preserved(self):
         path = self.repo(self.root / 'other/sample')

@@ -70,10 +70,23 @@ def synchronize(path, name, log):
     if git(path, 'status', '--porcelain', '--untracked-files=no'):
         raise CheckoutError('Uncommitted tracked changes: preserve and resolve them before gpull -r gear')
     before = git(path, 'rev-parse', 'HEAD')
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true')
+    # A prepared update already built on gear/sisyphus needs no rebase: rebasing a merge of an
+    # upstream release tag (file 5.48: 119 upstream commits) linearizes it and conflicts.
+    if (not run_clone(['git', 'fetch', '--quiet', 'gear', 'sisyphus'], path, env, log, timeout=180)
+            and subprocess.run(['git', '-C', str(path), 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'],
+                               capture_output=True).returncode == 0):
+        print(f'[checkout] {name}: HEAD {before} already contains gear/sisyphus; no gpull needed', file=log, flush=True)
+        return
     print(f'[checkout] {name} exists in Sisyphus; running gpull -r gear (HEAD {before})', file=log, flush=True)
-    code = run_clone(['gpull', '-r', 'gear'], path,
-                     dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true'), log, timeout=180)
+    code = run_clone(['gpull', '-r', 'gear'], path, env, log, timeout=180)
     if code:
+        state = Path(git(path, 'rev-parse', '--absolute-git-dir'))
+        if (state / 'rebase-merge').exists() or (state / 'rebase-apply').exists():
+            # Return the branch to its state before the pull, never leave it mid-rebase.
+            subprocess.run(['git', '-C', str(path), 'rebase', '--abort'], capture_output=True)
+            raise CheckoutError(f'gpull -r gear failed (exit {code}): rebase conflict, aborted; '
+                                f'HEAD is back at {git(path, "rev-parse", "HEAD")}; resolve manually')
         raise CheckoutError(f'gpull -r gear failed (exit {code}); inspect checkout, no automatic reset or retry')
     print(f'[checkout] gpull -r gear passed; HEAD {git(path, "rev-parse", "HEAD")}', file=log, flush=True)
 
