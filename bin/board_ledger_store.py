@@ -182,7 +182,8 @@ class JsonStore(Store):
     @contextmanager
     def locked(self, mode):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path.with_name(self.path.name + '.lock'), 'a') as lock:
+        # a+: on NFS flock becomes a POSIX lock, and a shared one needs the file open for reading
+        with open(self.path.with_name(self.path.name + '.lock'), 'a+') as lock:
             fcntl.flock(lock, mode)
             yield
 

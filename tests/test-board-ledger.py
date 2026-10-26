@@ -27,7 +27,7 @@ class LedgerTest:
         with self.tx() as tx:
             ledger.enqueue(tx, self.job('a', ['file'], contract={'id': 'a'}, role_text='role'))
             self.assertEqual(ledger.claim(tx, limit=2)['contract'], {'id': 'a'})
-            ledger.transition(tx, 'a', 'claimed', 'running')
+            ledger.transition(tx, 'a', 'claimed', 'running', cli_directory='/queue/evidence/cli-jobs/a')
             result = {'status': 'done', 'summary': 'sent #1 ' + 'x' * 5000}
             ledger.transition(tx, 'a', 'running', 'done', result=result)
             row = ledger.transition(tx, 'a', 'running', 'done', result=result)  # replayed after a crash
@@ -123,6 +123,69 @@ class LedgerTest:
                 ledger.enqueue(tx, {'id': 'bad', 'packages': 'file'})
             with self.assertRaises(ValueError):
                 ledger.enqueue(tx, self.job('who', executor='human'))
+
+
+class QueueDirectoryTest(unittest.TestCase):
+    """ledger(QUEUE): the old files for their readers and the monthly archive."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='ledger-queue-', dir=settings.tmp_dir())
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name)
+
+    def read(self, name):
+        import json
+        return json.loads((self.queue / name).read_text())
+
+    def test_every_transaction_publishes_the_old_files(self):
+        with ledger.ledger(self.queue) as tx:
+            ledger.enqueue(tx, {'id': 'one', 'description': 'file', 'packages': ['file'], 'queued': 'ignored'})
+            ledger.enqueue(tx, {'id': 'two', 'description': 'libts', 'packages': ['libts']}, first=True)
+        self.assertEqual([r['id'] for r in self.read('agent-queue.json')], ['two', 'one'])
+        self.assertEqual(self.read('agents.json'), [])
+        with ledger.ledger(self.queue) as tx:
+            ledger.claim(tx, limit=1)
+            ledger.transition(tx, 'two', 'claimed', 'running')
+            ledger.update_job(tx, 'two', note='building', noted='2026-10-26T01:00:00+00:00')
+            with self.assertRaises(ValueError):
+                ledger.update_job(tx, 'two', state='done')
+        agents = self.read('agents.json')
+        self.assertEqual([(a['id'], a['note'], a['executor']) for a in agents], [('two', 'building', 'codex-cli')])
+        self.assertNotIn('done', agents[0])
+        self.assertEqual([r['id'] for r in self.read('agent-queue.json')], ['one'])
+
+    def test_failed_transaction_publishes_nothing_new(self):
+        with ledger.ledger(self.queue) as tx:
+            ledger.enqueue(tx, {'id': 'one', 'packages': []})
+        with self.assertRaises(RuntimeError):
+            with ledger.ledger(self.queue) as tx:
+                ledger.enqueue(tx, {'id': 'two', 'packages': []})
+                raise RuntimeError('crash')
+        self.assertEqual([r['id'] for r in self.read('agent-queue.json')], ['one'])
+
+    def test_finished_jobs_move_to_the_archive_after_a_day(self):
+        with ledger.ledger(self.queue) as tx:
+            for ident in ('old', 'fresh', 'busy'):
+                ledger.register(tx, {'id': ident, 'packages': []})
+            ledger.transition(tx, 'old', 'running', 'done', finished_at='2026-09-30T10:00:00+00:00')
+            ledger.transition(tx, 'fresh', 'running', 'done')
+            self.assertEqual(ledger.archive(tx, self.queue), 1)
+        self.assertEqual([a['id'] for a in self.read('agents.json')], ['fresh', 'busy'])
+        self.assertEqual([r['id'] for r in ledger.archived(self.queue)], ['old'])
+        self.assertTrue((self.queue / 'jobs-archive-2026-09.jsonl').exists())
+
+    def test_reuse_and_requeue(self):
+        with ledger.ledger(self.queue) as tx:
+            ledger.register(tx, {'id': 'agent', 'packages': ['xdg-utils']})
+            ledger.reuse(tx, self.queue, 'agent')  # the session registers the same agent again
+            ledger.register(tx, {'id': 'agent', 'packages': ['xdg-utils']})
+            ledger.enqueue(tx, {'id': 'wait', 'packages': ['node']})
+            ledger.transition(tx, 'wait', 'queued', 'dropped')
+            ledger.enqueue(tx, {'id': 'wait', 'packages': ['node']})
+            with self.assertRaises(ledger.TransitionError):
+                ledger.reuse(tx, self.queue, 'wait')
+        self.assertEqual([r['state'] for r in ledger.archived(self.queue)], ['lost'])
+        self.assertEqual([r['id'] for r in self.read('agent-queue.json')], ['wait'])
 
 
 class JsonLedger(LedgerTest, unittest.TestCase):

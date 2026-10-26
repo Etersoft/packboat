@@ -6,19 +6,28 @@ every change is one transaction, so a job is never half in the queue and half ru
   with ledger(QUEUE) as tx: ...                 exclusive transaction (snapshot(QUEUE) to read)
   enqueue(tx, row, first=False)                 a new job, state queued
   register(tx, row)                             a job already running outside the queue (session agent)
-  claim(tx, limit, ready=None, ident=None)      the next queued job that may start -> claimed, or None
+  claim(tx, limit, ready=None, ident=None, executor='codex-cli')   the next job that may start -> claimed
   transition(tx, ident, frm, to, **fields)      the only state change; repeating it is a no-op
   pause(tx, reason, category=None, job=None) / resume(tx, note)    the queue gate
   open_event / set_event / can_diagnose / spend / grant           events and their budget
+  update_job(tx, ident, **fields)               fields other than the state (note, noted, stale, decision)
   queued(tx), running(tx), busy_packages(tx)    views; agents_view/queue_view give the old files
+
+ledger(QUEUE) also keeps the old files for their readers: after every committed transaction it
+rewrites QUEUE/agents.json and QUEUE/agent-queue.json from a fresh snapshot under agents.json.lock
+(publish), and hourly moves jobs finished more than a day ago to QUEUE/jobs-archive-YYYY-MM.jsonl.
 
 Job states: queued -> claimed -> running -> done | needs-input | blocked | failed, plus dropped
 (removed from the queue), lost (no completion receipt) and failed straight from claimed (launch
 failed). Events: open, running, waiting-human, deferred, done, linked, blocked (no handler).
 """
 
+import fcntl
+import json
+import os
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import board_ledger_store
 
@@ -37,8 +46,12 @@ EXECUTORS = ('codex-cli', 'claude-session')
 MAX_DIAGNOSTICS = 1
 MAX_AUTOMATIC_RESUMES = 1
 LOG_LIMIT = 50
-# Launch inputs a finished job no longer needs: they stay in its cli-jobs/ID/job.json.
+KEEP_FINISHED = timedelta(days=1)  # older finished jobs live in the monthly archive
+ARCHIVE_EVERY = timedelta(hours=1)
+# Launch inputs a finished dispatcher job no longer needs: they stay in its cli-jobs/ID/job.json
+# (a session agent has no such file: its prompt stays in its row).
 HEAVY = ('contract', 'role_text', 'prompt', 'input_snapshots')
+HIDDEN = ('contract', 'role_text', 'input_snapshots')  # not shown in agents.json
 RESULT_TEXT = 600  # the full summary and next action stay in cli-jobs/ID/result.json
 
 
@@ -50,15 +63,95 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def migrated(directory, store):
+    """Refuse to work on a queue whose old files were never moved into a ledger: an empty ledger
+    published over them would wipe the queue (board-ledger-migrate.py --switch moves them)."""
+    if directory and not store.path.exists() and any(
+            (Path(directory) / name).exists() for name in ('agents.json', 'agent-queue.json')):
+        raise board_ledger_store.LedgerCorrupt(f'{directory}: queue not migrated to the job ledger yet')
+
+
 @contextmanager
 def ledger(directory, store=None):
-    with (store or board_ledger_store.open_store(directory)).transaction() as tx:
+    store = store or board_ledger_store.open_store(directory)
+    migrated(directory, store)
+    with store.transaction() as tx:
         yield tx
+        last = stamp(tx.meta('archived_at'))
+        due = directory and (last is None or last < datetime.now(timezone.utc) - ARCHIVE_EVERY)
+        if due:
+            archive(tx, Path(directory))
+    if directory:
+        publish(Path(directory), store)
+
+
+def stamp(value):
+    """An aware datetime, or None when VALUE is not a time."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def write_json(path, value):
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    os.replace(tmp, path)
+
+
+def publish(directory, store=None):
+    """The old agents.json and agent-queue.json from a fresh snapshot; the last writer always wins with
+    the newest state, since each one reads the snapshot under the same lock."""
+    store = store or board_ledger_store.open_store(directory)
+    with open(directory / 'agents.json.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with store.snapshot() as view:
+            agents, queue = agents_view(view), queue_view(view)
+        write_json(directory / 'agents.json', agents)
+        write_json(directory / 'agent-queue.json', queue)
+
+
+def archive_path(directory, row):
+    return directory / f'jobs-archive-{row["finished_at"][:7]}.jsonl'
+
+
+def retire(tx, directory, row):
+    """Move a finished job to the monthly archive (appended before the ledger commit: a crash
+    leaves at most a duplicate line, which readers of the archive skip by id)."""
+    with open(archive_path(directory, row), 'a') as stream:
+        stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    tx.delete_job(row['id'])
+
+
+def archive(tx, directory, now_=None):
+    limit = (now_ or datetime.now(timezone.utc)) - KEEP_FINISHED
+    moved = 0
+    for row in tx.jobs():
+        finished = stamp(row.get('finished_at')) if row['state'] in FINISHED else None
+        if finished and finished < limit:  # an undated job stays
+            retire(tx, directory, row)
+            moved += 1
+    tx.set_meta('archived_at', now())
+    return moved
+
+
+def archived(directory):
+    """Archived jobs, newest month first, each id once (the latest line wins)."""
+    rows = {}
+    for path in sorted(Path(directory).glob('jobs-archive-*.jsonl')):
+        for line in path.read_text().splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[row['id']] = row
+    return list(rows.values())
 
 
 @contextmanager
 def snapshot(directory, store=None):
-    with (store or board_ledger_store.open_store(directory)).snapshot() as view:
+    store = store or board_ledger_store.open_store(directory)
+    migrated(directory, store)
+    with store.snapshot() as view:
         yield view
 
 
@@ -67,7 +160,8 @@ def check_job(row):
         raise ValueError('job without id')
     if row.get('state') not in JOB_STATES:
         raise ValueError(f'job {row["id"]}: unknown state {row.get("state")!r}')
-    if row.get('executor') not in EXECUTORS:
+    # A queued job may wait for whichever consumer owns the queue (dispatcher or session).
+    if row.get('executor') not in EXECUTORS and not (row['state'] in ('queued', 'dropped') and row.get('executor') is None):
         raise ValueError(f'job {row["id"]}: unknown executor {row.get("executor")!r}')
     if not isinstance(row.get('packages', []), list):
         raise ValueError(f'job {row["id"]}: packages must be a list')
@@ -93,13 +187,31 @@ def next_seq(tx):
 
 
 def enqueue(tx, row, first=False):
-    if tx.job(row['id']):
-        raise TransitionError(f'job {row["id"]} already exists')
-    row = dict(row, state='queued', queued_at=row.get('queued_at') or now(), seq=next_seq(tx),
-               priority=1 if first else row.get('priority', 0))
-    row.setdefault('executor', 'codex-cli')
+    old = tx.job(row['id'])
+    if old and old['state'] != 'dropped':  # a dropped job may be queued again (decision waits)
+        raise TransitionError(f'job {row["id"]} already exists ({old["state"]})')
+    row = {k: v for k, v in row.items() if k != 'queued'}
+    row.update(state='queued', queued_at=row.get('queued_at') or now(), seq=next_seq(tx),
+               priority=top_priority(tx) + 1 if first else row.get('priority', 0))
     tx.put_job(check_job(row))
     return row
+
+
+def top_priority(tx):
+    return max((r.get('priority', 0) for r in tx.jobs(state='queued')), default=0)
+
+
+def reuse(tx, directory, ident):
+    """Free IDENT for a new job: a finished one goes to the archive, a running session agent that
+    is registered again was lost. Queued and dispatcher jobs are never replaced."""
+    row = tx.job(ident)
+    if row is None:
+        return
+    if row['state'] == 'running' and row.get('executor') == 'claude-session':
+        row = transition(tx, ident, 'running', 'lost', result={'status': 'lost', 'summary': 'registered again'})
+    if row['state'] not in FINISHED:
+        raise TransitionError(f'job {ident} is {row["state"]}')
+    retire(tx, Path(directory), row)
 
 
 def register(tx, row):
@@ -130,7 +242,7 @@ def transition(tx, ident, frm, to, **fields):
         row.setdefault(STAMP[to], now())
     if to in FINISHED:
         row.setdefault('finished_at', now())
-        for name in HEAVY:
+        for name in HEAVY if row.get('cli_directory') else ():
             row.pop(name, None)
     tx.put_job(check_job(row))
     return row
@@ -138,6 +250,25 @@ def transition(tx, ident, frm, to, **fields):
 
 def brief(result):
     return {k: (v[:RESULT_TEXT] if isinstance(v, str) else v) for k, v in result.items()}
+
+
+EDITABLE = frozenset(('note', 'noted', 'stale', 'decision', 'description', 'bumped', 'priority'))
+
+
+def update_job(tx, ident, **fields):
+    row = tx.job(ident)
+    if row is None:
+        raise TransitionError(f'no job {ident}')
+    unknown = set(fields) - EDITABLE
+    if unknown:
+        raise ValueError(f'job {ident}: {", ".join(sorted(unknown))} change only through a transition')
+    for name, value in fields.items():
+        if value is None:
+            row.pop(name, None)
+        else:
+            row[name] = value
+    tx.put_job(row)
+    return row
 
 
 def queued(tx):
@@ -177,8 +308,8 @@ def resume(tx, note):
     return state
 
 
-def claim(tx, limit, ready=None, ident=None):
-    """The next queued job allowed to start, moved to claimed; None when nothing may start."""
+def claim(tx, limit, ready=None, ident=None, executor='codex-cli'):
+    """The next queued job allowed to start, moved to claimed by EXECUTOR; None when nothing may start."""
     if gate(tx).get('paused') or len(running(tx)) >= limit:
         return None
     busy = busy_packages(tx)
@@ -187,7 +318,7 @@ def claim(tx, limit, ready=None, ident=None):
             continue
         if busy.intersection(row.get('packages', [])) or (ready and not ready(row)):
             continue
-        return transition(tx, row['id'], 'queued', 'claimed')
+        return transition(tx, row['id'], 'queued', 'claimed', executor=executor)
     return None
 
 
@@ -251,26 +382,35 @@ def grant(tx, sha, answer_id):
     return True
 
 
-def agents_view(tx):
-    """agents.json as the old readers expect it: every started job, oldest first."""
-    rows = []
-    for row in sorted((r for r in tx.jobs() if r['state'] not in ('queued', 'dropped')), key=lambda r: r.get('seq', 0)):
-        item = {k: row[k] for k in ('id', 'description', 'packages', 'kind', 'executor', 'model',
-                                    'decision', 'cli_directory', 'noted') if row.get(k) is not None}
-        item['started'] = row.get('started_at') or row.get('claimed_at')
-        if row['state'] in FINISHED:
-            result = row.get('result') or {}
-            item.update(done=row['finished_at'], outcome=result.get('status') or row['state'],
-                        note=result.get('summary', row.get('note', '')))
-        rows.append(item)
-    return rows
-
-
 LEDGER_FIELDS = frozenset(('state', 'seq', 'priority', 'queued_at', 'claimed_at', 'started_at', 'finished_at',
                            'result', 'event', 'attempt', 'log'))
 
 
+def agents_view(tx):
+    """agents.json as the old readers expect it: every started job in the ledger, oldest first."""
+    rows = []
+    for row in sorted((r for r in tx.jobs() if r['state'] not in ('queued', 'dropped')), key=lambda r: r.get('seq', 0)):
+        hidden = HIDDEN if row.get('cli_directory') else ()  # a session agent's row is its only evidence
+        item = {k: v for k, v in row.items() if k not in LEDGER_FIELDS and k not in hidden}
+        if row.get('queued_at'):
+            item['queued'] = row['queued_at']
+        started = row.get('started_at') or row.get('claimed_at')
+        if started:
+            item['started'] = started
+        if row['state'] in FINISHED:
+            result = row.get('result') or {}
+            item.update(done=row['finished_at'], note=result.get('summary') or row.get('note', ''))
+            if result.get('status'):  # a session agent's completion reports no verified outcome
+                item['outcome'] = result['status']
+        rows.append(item)
+    return rows
+
+
+def legacy_queue_row(row):
+    """A queued job as agent-queue.json and the launchers know it (no ledger bookkeeping)."""
+    return {k: v for k, v in row.items() if k not in LEDGER_FIELDS} | {'queued': row['queued_at']}
+
+
 def queue_view(tx):
     """agent-queue.json as the old readers expect it."""
-    return [{k: v for k, v in row.items() if k not in LEDGER_FIELDS} | {'queued': row['queued_at']}
-            for row in queued(tx)]
+    return [legacy_queue_row(row) for row in queued(tx)]
