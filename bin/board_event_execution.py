@@ -212,7 +212,7 @@ def make_contract(queue, record, *, check_reservations=True, busy=None):
         if isinstance(orders, dict):
             orders = orders.get('orders', [])
         request = next((r for r in orders if r.get('id') == event.get('id')), {})
-        if (request.get('kind', 'build-order') != kind or request.get('status') not in ('requested', 'attached', 'working') or any(
+        if (request.get('kind', 'build-order') != kind or request.get('status') not in ('requested', 'attached', 'working', 'needs-user') or any(
                 request.get(k) != event.get(k) for k in ('package', 'text', 'user'))):
             raise ValueError('Build order superseded or no longer actionable')
         if request.get('attached_to') or event.get('attached_to'):

@@ -100,6 +100,15 @@ class CheckOrders(unittest.TestCase):
         self.assertEqual(rows[1]['state'], 'done')
         self.assertIn('superseded', rows[1]['reason'])
 
+    def test_order_waiting_for_an_answer_stays_actionable(self):
+        """The worker's question marks the order needs-user; the answer must resume it, not settle it."""
+        _, order = self.add(kind='build-order', text='')
+        event = json.loads(self.events.read_text())
+        order.update(status='needs-user', note='Question on the board')
+        self.orders.write_text(json.dumps([order]))
+        with patch.object(execution.settings, 'package_dir', lambda name: self.root):
+            self.assertEqual(self.contract(event)['packages'], ['sample'])
+
     def test_active_reservation_prevents_reclassification(self):
         _, order = self.add(kind='build-order')
         from ledger_fixture import seed
