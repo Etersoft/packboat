@@ -5,7 +5,7 @@ Usage:
   board-card.py TASK --from-task [--comment TEXT] [--level L]   packages, versions and comment from girar:
                 for tasks sent without a card (branch backports, tasks made by hand or by scripts)
   board-card.py TASK --package "NAME OLD -> NEW" [--package ...] --dir PKGDIR [--dir ...]
-                --level new|version|spec|rework --comment TEXT [--history NAME ...] [--replace]
+                --level new|version|spec|rework|removal --comment TEXT [--history NAME ...] [--replace]
   Calling it again for the same task ADDS the given packages to the card (packages join a task one by one);
   --replace writes the card anew.
                 [--upstream 'TITLE|PROJECT|BUG,...' ...] [UPDATE_QUEUE]
@@ -141,7 +141,7 @@ def main():
     parser.add_argument('--from-task', action='store_true',
                         help='packages (and the comment, unless given) from the girar task itself')
     parser.add_argument('--dir', action='append', default=[])
-    parser.add_argument('--level', choices=('new', 'version', 'spec', 'rework'))
+    parser.add_argument('--level', choices=('new', 'version', 'spec', 'rework', 'removal'))
     parser.add_argument('--upstream', action='append',
                         help='"TITLE|PROJECT|BUG,..." fix made in the package that should go upstream as a PR')
     parser.add_argument('--comment')
@@ -256,6 +256,8 @@ def update_card(board, args):
         if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']) \
                 and not (card['level'] == 'new' and old['level'] != 'rework'):
             card['level'] = old['level']
+    if card['packages'] and all(re.search(r'->\s*removal$|\(delete\)', line) for line in card['packages']):
+        card['level'] = 'removal'  # only deletions («NAME VER -> removal»): nothing to review in a spec
     for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
         if old and old.get(key):
             card[key] = old[key]
