@@ -1813,12 +1813,12 @@ class Board:
             return 500, {'error': f'{type(error).__name__}: {error}'}
         return 200, {**result, 'text': BRANCH.format_check(result)}
 
-    def branch_send(self, branch, names, message, user=None, copies=(), deletes=()):
+    def branch_send(self, branch, names, message, user=None, copies=(), deletes=(), allow_foreign=False):
         if branch not in BRANCH.BRANCHES or not names or not message:
             return 400, {'error': 'нужны ветка, пакеты и причина (-m)'}
         rows, _ = self.gita_ls(force=True)
         rc, new, log = BRANCH.send(self.directory, branch, names, message, rows, self.committed_tasks(rows),
-                                   extra_copies=copies, commit=True, deletes=deletes)
+                                   extra_copies=copies, commit=True, deletes=deletes, allow_foreign=allow_foreign)
         output = '\n\n'.join(log)
         self.event('branch-send', new, branch=branch, packages=list(copies) + names + [f'delete {d}' for d in deletes],
                    message=message, user=user, rc=rc, output=output[-3000:], copies=list(copies))
@@ -2433,19 +2433,24 @@ class Board:
         blocking = [r for r in found if not branch_only(r)]
         if blocking and not attach:
             return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking), 'busy': blocking}
+        # open tasks of other users with the package: not refused, the worker asks on the board first
+        others = [] if blocking or kind == 'check-order' else package_busy.foreign([name]).get(name, [])
         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         with locked(self.ORDERS, []) as orders:
             order = {'id': max((o['id'] for o in orders), default=0) + 1, 'package': name, 'text': text,
                      'kind': kind, 'status': 'attached' if blocking else 'requested', 'source': source, 'user': user, 'at': stamp}
             if blocking:
                 order['attached_to'] = blocking
+            elif others:
+                order['foreign'] = others
             orders.append(order)
         HISTORY.mkdir(parents=True, exist_ok=True)
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Заказ на проверку' if kind == 'check-order' else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
-                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n")
+                         f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n"
+                         + ''.join(f'  - {reason}\n' for reason in others))
         self.event(kind, None, id=order['id'], package=name, text=text, source=source, user=user,
-                   **({'attach': True, 'busy': blocking} if blocking else {}))
+                   **({'attach': True, 'busy': blocking} if blocking else {'foreign': others} if others else {}))
         return 200, order
 
     # build plan: notes «build this some day»; nothing is started until «Собрать» turns an item into an order
@@ -3427,7 +3432,8 @@ class Handler(BaseHTTPRequestHandler):
             copies = [str(n) for n in body.get('copies', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             deletes = [str(n) for n in body.get('deletes', []) if re.fullmatch(r'[\w.+-]+', str(n))]
             code, result = self.board.branch_send(str(body.get('branch', '')), names,
-                                                  str(body.get('message', '')).strip(), self.user, copies, deletes)
+                                                  str(body.get('message', '')).strip(), self.user, copies, deletes,
+                                                  body.get('foreign_ok') is True)
             return self.send(code, result)
         if self.path == '/api/branch-check':
             names = [str(n) for n in body.get('packages', []) if re.fullmatch(r'[\w.+-]+', str(n))]
@@ -4562,10 +4568,12 @@ async function send(branch,names,btn,deletes){deletes=deletes||[];const label=bt
   (chk.copies&&chk.copies.length?`<p>Можно добавить в ту же задачу перед пакетами: <b>${chk.copies.map(c=>'copy '+esc(c)).join(', ')}</b> (текущие версии Sisyphus подходят).</p>`:'<p class="chk-bad">Не для всех зависимостей в Sisyphus есть подходящая версия — copy не поможет.</p>');
   buttons=[['cancel','Отмена',''],['send','Отправить всё равно','danger']].concat(chk.copies&&chk.copies.length?[['copy','Добавить недостающие (copy из Sisyphus)','primary']]:[])}
  if(notes.length)html+=`<div class="mute">${notes.join('<br>')}</div>`;
+ const foreign=chk?Object.entries(chk.packages).flatMap(([n,p])=>(p.foreign||[]).map(x=>esc(x))):[];
+ if(foreign.length)html+=`<p class="chk-warn"><b>В ${esc(branch)} уже есть чужие открытые задачи с этими пакетами</b> — отправка всё равно создаст вторую:<br>${foreign.join('<br>')}</p>`;
  html+=`<p>Причина (обязательна для ${esc(branch)}):</p>`;
  const ans=await ask('',true,'',false,{html,buttons});if(!ans)return;const reason=ans.text;if(!reason.trim()){toast('Нужна причина');return}
  const copies=ans.value==='copy'?chk.copies:[];
- btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,copies,deletes,message:reason})});const j=await r.json();
+ btn.disabled=true;btn.textContent='…';const r=await fetch('/api/branch-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branch,packages:names,copies,deletes,message:reason,foreign_ok:true})});const j=await r.json();
  toast(r.ok?'Задача #'+j.task+' в '+branch+'\n'+(j.output||'').slice(-500):'Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500),15000);load(true)}
 async function watch(name,action){if(!name)return;const r=await fetch('/api/branch-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,action})});
  toast(r.ok?(action==='add'?'Отслеживается: ':'Не отслеживается: ')+name:'Ошибка');load(true)}
@@ -4908,7 +4916,7 @@ const OST={requested:'принят',attached:'добавлен к текущей
 function render(){const o=(DATA.orders||[]).slice().reverse();$('#n').textContent=' · '+o.length;
  $('#rows').innerHTML=o.length?o.map(x=>`<tr id="order-${x.id}"><td><a href="#order-${x.id}">${x.id}</a></td><td><a href="${PKGURL}${encodeURIComponent(x.package)}/" target="_blank"><b>${esc(x.package)}</b></a>${x.source==='queue'?'<div class="m">из очереди</div>':x.source==='plan'?'<div class="m">из плана</div>':x.source==='api'?'<div class="m">через API</div>':''}</td>
   <td class="txt"><div class="m">${x.kind==='check-order'?'Проверка':'Сборка'}</div>${esc(x.text||'')||'<span class="mute">—</span>'}${commentsHtml(x)}<div><button class="sm" data-id="${x.id}" onclick="orderComment(+this.dataset.id,this)" title="Добавить комментарий к заказу: пишется в историю пакета; заказ в работе — текст уходит агенту (задача на проверке — переделка в тот же релиз)">Прокомментировать</button></div></td>
-  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${x.kind!=='check-order'&&OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
+  <td><span class="st-${esc(x.status)}">${esc(OST[x.status]||x.status)}</span>${(x.attached_to||[]).length?'<div class="m">к: '+x.attached_to.map(esc).join('; ')+'</div>':''}${(x.foreign||[]).length?'<div class="m" title="у другого сопровождающего уже есть открытая задача с этим пакетом: исполнитель сначала спросит на доске">⚠ '+x.foreign.map(esc).join('; ')+'</div>':''}${parseInt(x.task,10)>0?(x.card?` <a href="/review#card-${parseInt(x.task,10)}" title="карточка задачи в «Задачах на проверку»">#${parseInt(x.task,10)}</a> <a class="m" href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar">↗</a>`:` <a href="${TASKURL}${parseInt(x.task,10)}/" target="_blank" title="задача в girar (карточки нет)">#${parseInt(x.task,10)}</a>`)+(x.task_state?` <span class="m">${esc(x.task_state)}</span>`:''):''}${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.plan?`<div class="m">пункт плана #${esc(x.plan)}</div>`:''}${x.kind!=='check-order'&&OPLAN.has(x.status)?` <button class="sm" data-id="${x.id}" onclick="orderToPlan(+this.dataset.id,this)" title="Отложить: заказ закрывается, пакет с тем же комментарием уходит в «План на сборку»; идущая работа агента снимается">В план</button>`:''}${(x.questions||[]).map(ordQuestion).join('')}</td>
   <td class="m">${esc(x.user||'')}<br>${esc((x.at||'').slice(0,16).replace('T',' '))}</td></tr>`).join('')
   :'<tr><td colspan="5" class="mute">Заказов пока нет: заполните форму выше или нажмите «В сборку» у пакета в очереди обновлений.</td></tr>';focusOrder()}
 function focusOrder(){if(!/^#order-[1-9]\d*$/.test(location.hash))return;const row=document.getElementById(location.hash.slice(1));if(row){document.querySelectorAll('.ord tr.hl').forEach(x=>x.classList.remove('hl'));row.classList.add('hl');row.style.scrollMarginTop='calc(var(--tb,64px) + 12px)';row.scrollIntoView({block:'center'})}}

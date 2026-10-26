@@ -9,14 +9,20 @@ Reasons a package is busy:
   - a member of its package group (STATE_DIR/manifests/package-groups.json) is busy for one of these reasons:
     the group is built in one task, so the work joins that task/agent.
 
-  package_busy.py NAME... [--queue UPDATE_QUEUE] [--skip orders|agents|tasks|queue]
-Prints the reasons per package; exit code 1 when any package is busy, 0 when all are free.
+Separately, foreign tasks: open girar tasks of other users carrying the package in the branch
+(NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM; taskoteka search). They don't make
+the package busy: the work stops and asks on the board (wait for it, join it, or build ours).
+
+  package_busy.py NAME... [--queue UPDATE_QUEUE] [--branch BRANCH] [--skip orders|agents|tasks|queue|foreign]
+Prints the reasons per package; exit code 1 when any package is busy, 2 when only foreign tasks carry it,
+0 when all are free.
 """
 
 import argparse
 import json
 import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +30,9 @@ import package_groups  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
 
+FINAL = ('DONE', 'DELETED')
+FOREIGN_OPEN = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTING', 'FAILING', 'TESTED', 'EPERM')
+STALE_FAILED = timedelta(days=14)  # an older FAILED task is history (cleaner/reminder tasks repeat weekly)
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
 ORDER_OPEN = ('requested', 'working', 'attached')
 
@@ -48,6 +57,52 @@ def task_names(subtasks):
         if match:
             names.add(match[1])
     return names
+
+
+def subtask_name(sub):
+    return sub.get('pkgname') or Path(sub.get('dir') or sub.get('srpm') or '').name.removesuffix('.git')
+
+
+def girar_tasks(name, every=False, repo=None):
+    """girar tasks of all users with NAME among their subtasks (taskoteka search, exact name), newest first;
+    DONE/DELETED and FAILED older than STALE_FAILED only with EVERY."""
+    import cache
+    from altrepo_sync import taskoteka
+    params = {'state': 'ALL', 'q': name}
+    if repo:
+        params['repo'] = repo
+    tasks = cache.cached('taskoteka-tasks', json.dumps(params, sort_keys=True),
+                         lambda: taskoteka('get', '/tasks', params), stale=False) or []
+    found, old = [], str(datetime.now() - STALE_FAILED)
+    for task in tasks:
+        subs = task.get('subtasks') or []
+        subs = subs.values() if isinstance(subs, dict) else subs
+        kinds = sorted({sub.get('type') or 'build' for sub in subs if subtask_name(sub) == name})
+        when = task.get('build_time') or task.get('created') or ''
+        if kinds and (every or task['state'] not in FINAL and not (task['state'] == 'FAILED' and when < old)):
+            found.append({'task': task['id'], 'state': task['state'], 'repo': task['repo'],
+                          'owner': task.get('owner'), 'try': task.get('try'), 'test_only': bool(task.get('test_only')),
+                          'subtasks': len(subs), 'kinds': kinds, 'message': task.get('message') or '', 'time': when})
+    return sorted(found, key=lambda t: -t['task'])
+
+
+def foreign(names, branch='sisyphus', user=None):
+    """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
+    and other deletes are left out: they don't build the package)."""
+    user = user or settings.gitery_user()
+    result = {}
+    for name in names:
+        try:
+            tasks = girar_tasks(name, repo=branch)
+        except Exception as error:  # no taskoteka: say so instead of claiming there is nothing
+            result[name] = [f'чужие задачи не проверены: {type(error).__name__}: {error}']
+            continue
+        reasons = [f"чужая задача #{t['task']} {t['owner']} {t['state']}{' test-only' if t['test_only'] else ''} "
+                   f"({t['repo']}, {t['time'][:10]}{', ' + t['message'][:60] if t['message'] else ''})"
+                   for t in tasks if t['owner'] != user and t['state'] in FOREIGN_OPEN and set(t['kinds']) - {'delete'}]
+        if reasons:
+            result[name] = reasons
+    return result
 
 
 def busy(names, directory=None, skip=(), rows=None):
@@ -102,12 +157,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('names', nargs='+')
     parser.add_argument('--queue', type=Path)
-    parser.add_argument('--skip', action='append', default=[], choices=('orders', 'agents', 'tasks', 'queue'))
+    parser.add_argument('--branch', default='sisyphus', help='branch of the foreign tasks (default sisyphus)')
+    parser.add_argument('--skip', action='append', default=[], choices=('orders', 'agents', 'tasks', 'queue', 'foreign'))
     args = parser.parse_args()
     found = busy(args.names, args.queue, args.skip)
+    others = {} if 'foreign' in args.skip else foreign(args.names, args.branch)
     for name in args.names:
         print(f"{name}: {'занят — ' + '; '.join(found[name]) if name in found else 'свободен'}")
-    return 1 if found else 0
+        for reason in others.get(name, []):
+            print(f'  {reason} — спросить на доске: ждать, присоединиться или собирать своё')
+    return 1 if found else 2 if others else 0
 
 
 if __name__ == '__main__':

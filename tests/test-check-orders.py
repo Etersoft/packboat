@@ -36,7 +36,8 @@ class CheckOrders(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def add(self, kind='check-order', text='Does this require libsigsegv?'):
-        with patch.object(board.package_busy, 'busy', return_value={}), patch.object(self.instance, 'gita_ls', return_value=([], None)):
+        with patch.object(board.package_busy, 'busy', return_value={}), patch.object(board.package_busy, 'foreign', return_value={}), \
+                patch.object(self.instance, 'gita_ls', return_value=([], None)):
             return self.instance.add_order('sample', text, 'operator', 'api', kind=kind)
 
     def resolve(self, *rows, new=()):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for package-queue.py: exact names, stale FAILED and final tasks."""
+"""Offline checks for package-queue.py and foreign tasks of package_busy.py: exact names, stale FAILED and final tasks."""
 import importlib.util
 import unittest
 from datetime import datetime, timedelta
@@ -23,15 +23,22 @@ TASKS = [task(5, 'TESTED', 'sample'), task(4, 'NEW', 'sample-extra'), task(3, 'F
 
 class PackageQueue(unittest.TestCase):
     def tasks(self, every=False):
-        with patch.object(queue.cache, 'cached', lambda kind, key, fetch, **kw: fetch()), \
-                patch.object(queue, 'taskoteka', return_value=TASKS):
-            return [t['task'] for t in queue.girar_tasks('sample', every)]
+        with patch('cache.cached', lambda kind, key, fetch, **kw: fetch()), \
+                patch('altrepo_sync.taskoteka', return_value=TASKS):
+            return [t['task'] for t in queue.package_busy.girar_tasks('sample', every)]
 
     def test_only_exact_name_and_current_work(self):
         self.assertEqual(self.tasks(), [5, 2])
 
     def test_all_includes_history(self):
         self.assertEqual(self.tasks(every=True), [5, 3, 2, 1])
+
+    def test_foreign_tasks_are_open_builds_of_other_users(self):
+        tasks = TASKS + [dict(task(6, 'EPERM', 'sample'), owner='me'), task(7, 'NEW', 'sample', kind='delete')]
+        with patch('cache.cached', lambda kind, key, fetch, **kw: fetch()), \
+                patch('altrepo_sync.taskoteka', return_value=tasks):
+            found = queue.package_busy.foreign(['sample'], user='me')['sample']
+        self.assertEqual([r.split()[2] for r in found], ['#5'])
 
 
 if __name__ == '__main__':

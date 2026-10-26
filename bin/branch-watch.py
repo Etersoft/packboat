@@ -69,6 +69,7 @@ from girar_tasks import build_subtasks, listing, task_full, task_info  # noqa: E
 ROOT = Path(__file__).resolve().parent.parent
 import board_store  # noqa: E402
 import cache  # noqa: E402
+import package_busy  # noqa: E402
 import package_groups  # noqa: E402
 import settings  # noqa: E402
 # security fixes go to c11f1 and c10f2 as well; c9f2 is still supported (docs/rules.md)
@@ -613,6 +614,14 @@ def plain_row(name, branch):
 
 
 def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
+    """_check plus open tasks of other users carrying NAMES in BRANCH: entry['foreign'], result['foreign']."""
+    result = _check(directory, branch, names, gita_rows, committed_tasks, data, log)
+    others = package_busy.foreign(names, branch)
+    packages = {name: {**entry, 'foreign': others.get(name, [])} for name, entry in result['packages'].items()}
+    return {**result, 'packages': packages, 'foreign': bool(others)}
+
+
+def _check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
     """Unmet build/runtime dependencies of NAMES (sent together) in BRANCH.
 
     {'packages': {name: {'evr', 'build': [...], 'runtime': [...], 'notes': [...]}}, 'ok': bool,
@@ -755,6 +764,7 @@ def format_check(result):
                 lines.append(text)
                 lines += [f'      via {v}' for v in item['via']]
         lines += [f'  note: {n}' for n in entry['notes']]
+        lines += [f'  {n}' for n in entry.get('foreign', [])]
     if result['copies']:
         lines.append('copy from Sisyphus: ' + ' '.join(result['copies']))
     elif result['copies'] is None:
@@ -800,11 +810,12 @@ def needs_branch_dependency(task, gita_rows):
 
 
 def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
-         commit=False, into=None, deletes=()):
+         commit=False, into=None, deletes=(), allow_foreign=False):
     """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
     branch lacks) go first as `copy` subtasks, DELETES (packages to remove from the branch) last;
     INTO: add to that open branch task instead of a new one (releases it already carries are skipped);
-    run test-only, or committed with COMMIT; returns (rc, new_task, log)."""
+    run test-only, or committed with COMMIT; returns (rc, new_task, log).
+    An open task of another user carrying a package in BRANCH stops the send unless ALLOW_FOREIGN."""
     bad = [n for n in list(names) + list(extra_copies) if message and n.lower() in message.lower()]
     if bad:  # the message goes to the repository history; the task already names the packages (docs/rules.md)
         return 1, None, [f"сообщение задачи без имени и версии пакета ({', '.join(bad)}): "
@@ -851,6 +862,12 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
         return 1, None, log + ['nothing to send']
+    built = [a[1].split('.git=')[0] for a in adds if a[0] in ('build', 'copy')]
+    others = {} if allow_foreign else package_busy.foreign(built, branch)
+    if others:
+        return 1, None, log + [r for name in built for r in others.get(name, [])] + [
+            f'в {branch} уже есть чужая открытая задача с пакетом: спросить на доске (ждать, присоединиться '
+            'или отправлять своё); отправить всё равно — --allow-foreign']
     final = 'commit' if commit else 'run'
     if dry_run:
         return 0, None, log + ([] if into else [f'gita new {branch}']) + [f'gita add NEW {" ".join(a)}' for a in adds] + \
@@ -1077,6 +1094,7 @@ def main():
     parser.add_argument('--copy', nargs='+', action='extend', default=[], help='send: Sisyphus source packages to copy first (repeatable)')
     parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
     parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new')
+    parser.add_argument('--allow-foreign', action='store_true', help='send: even when another user has an open task with the package in the branch')
     parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
     args = parser.parse_args()
     words = list(args.args)
@@ -1118,7 +1136,7 @@ def main():
         if len(words) < 3 or not args.message:
             parser.error('send BRANCH PKG ... -m REASON')
         rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run,
-                            args.copy, args.commit, args.task, args.deletes)
+                            args.copy, args.commit, args.task, args.deletes, args.allow_foreign)
         print('\n\n'.join(log))
         print(f'task: {new}' if new else '')
         return rc

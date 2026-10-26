@@ -12,43 +12,12 @@ taskoteka finds only the recent DONE tasks. Ours: queued agent jobs and what pac
 import argparse
 import json
 import sys
-from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cache  # noqa: E402
 import netlog  # noqa: E402
 import package_busy  # noqa: E402
 import settings  # noqa: E402
-from altrepo_sync import taskoteka  # noqa: E402
-
-FINAL = ('DONE', 'DELETED')
-BUILD = ('repo', 'srpm', 'build')  # plain builds; delete/copy/rebuild are shown
-STALE = timedelta(days=14)  # a FAILED task older than this is history, not work
-
-
-def subtask_name(sub):
-    return sub.get('pkgname') or Path(sub.get('dir') or sub.get('srpm') or '').name.removesuffix('.git')
-
-
-def girar_tasks(name, every=False, repo=None):
-    """Tasks of all users with NAME among their subtasks, newest first."""
-    params = {'state': 'ALL', 'q': name}
-    if repo:
-        params['repo'] = repo
-    tasks = cache.cached('taskoteka-tasks', json.dumps(params, sort_keys=True),
-                         lambda: taskoteka('get', '/tasks', params), stale=False) or []
-    found, old = [], str(datetime.now() - STALE)
-    for task in tasks:
-        subs = task.get('subtasks') or []
-        subs = subs.values() if isinstance(subs, dict) else subs
-        kinds = sorted({sub.get('type') or 'build' for sub in subs if subtask_name(sub) == name})
-        when = task.get('build_time') or task.get('created') or ''
-        if kinds and (every or task['state'] not in FINAL and not (task['state'] == 'FAILED' and when < old)):
-            found.append({'task': task['id'], 'state': task['state'], 'repo': task['repo'],
-                          'owner': task.get('owner'), 'try': task.get('try'), 'test_only': bool(task.get('test_only')),
-                          'subtasks': len(subs), 'kinds': kinds, 'message': task.get('message') or '', 'time': when})
-    return sorted(found, key=lambda t: -t['task'])
 
 
 def queued_jobs(names, directory=None):
@@ -67,7 +36,7 @@ def lookup(names, every=False, repo=None, directory=None):
     """{name: {'girar': [tasks], 'board': [package_busy reasons], 'queued_jobs': [...]}} for NAMES."""
     ours = package_busy.busy(names, directory, skip=('tasks',))
     jobs = queued_jobs(names, directory)
-    return {name: {'girar': girar_tasks(name, every, repo), 'board': ours.get(name, []),
+    return {name: {'girar': package_busy.girar_tasks(name, every, repo), 'board': ours.get(name, []),
                    'queued_jobs': jobs.get(name, [])} for name in names}
 
 
@@ -89,7 +58,7 @@ def main():
         if not any(found.values()):
             print('  ничего нет')
         for t in found['girar']:
-            other = [k for k in t['kinds'] if k not in BUILD]
+            other = [k for k in t['kinds'] if k not in ('repo', 'srpm', 'build')]  # plain builds: no mark
             what = f" [{','.join(other)}]" if other else ''
             test = ' test-only' if t['test_only'] else ''
             print(f"  #{t['task']} {t['state']}{test} {t['repo']} {t['owner']} try {t['try']}, "
