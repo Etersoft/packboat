@@ -39,6 +39,14 @@ class AddTest(unittest.TestCase):
         self.assertEqual(self.add(), 'sample-2')
         self.assertEqual([d['id'] for d in self.decisions()], ['sample', 'sample-2'])
 
+    def test_second_open_question_about_a_package_gets_its_own_id(self):
+        self.assertEqual(self.add(), 'sample')
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'board-decision.py'), 'add', '--package', 'sample',
+                                 '--title', 'Other', '--text', 'T', '--option', 'A', str(self.queue)],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), 'sample-2')
+        self.assertEqual([d['id'] for d in self.decisions()], ['sample', 'sample-2'])
+
     def test_id_whose_answer_the_ledger_took_is_not_reused(self):
         with board_ledger.ledger(self.queue) as tx:
             row = board_ledger.new_event(SHA, line=1, kind='ftbfs-fix')

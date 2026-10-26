@@ -124,11 +124,13 @@ def main():
                     save(path, board)
             print(ident)
             return 0
-        if any(d['id'] == ident and not d.get('answer') for d in decisions):
+        same = next((d for d in decisions if d['id'] == ident and not d.get('answer')), None)
+        if same and same.get('title') == args.title:
             sys.exit(f'open question {ident} already exists')
         # An id once answered names that answer: the executor adopts every answer once (board_ledger.grant)
-        # and finds its worker's question by an id not answered yet, so a new question takes a new id.
-        used = {d['id'] for d in decisions if d.get('answer')} | answered_ids(path.parent, args.source_event)
+        # and finds its worker's question by an id not answered yet, so a new question takes a new id;
+        # so does another question about the same package while the first one is open (the id printed is the real one).
+        used = {d['id'] for d in decisions if d.get('answer') or d is same} | answered_ids(path.parent, args.source_event)
         base, n = ident, 1
         while ident in used:
             n += 1
