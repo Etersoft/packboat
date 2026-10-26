@@ -27,6 +27,15 @@ before creating a checkout. Updates retain the validated checkout bootstrap.
 
 ## Automatic blocked-event diagnosis
 
+Budget (`board_event_triage.py`): one model diagnostic per event without a human
+answer (`MAX_DIAGNOSTICS`), counted by the `event-diagnose-<event>-*` job
+directories, and at most one continuation started without a human answer
+(`MAX_AUTOMATIC_RESUMES`; a known prelaunch repair is bounded by
+`bootstrap_repairs` instead). When the budget is spent the event gets one
+«Проверка исчерпана» question instead of another run. Each human answer, and each
+explicit `recheck`, buys exactly one more diagnostic. Before the budget an FTBFS
+event once went through 126 diagnostics.
+
 Explicit `upstream-pr` requests have a dedicated handler. It binds authority to
 the exact task/index, package, title, project and bug list on a `pr-requested`
 card entry without an existing PR. The contract permits only the requested
