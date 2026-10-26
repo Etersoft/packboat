@@ -88,7 +88,7 @@ def gear_diff(directory, revision, filename):
             continue
         def commit(ref):
             """A ref of the repository, or a tag kept only in .gear/tags (gear-store-tags)."""
-            if git(directory, 'rev-parse', '-q', '--verify', ref + '^{commit}').strip():
+            if ref.startswith('-') or git(directory, 'rev-parse', '-q', '--verify', '--end-of-options', ref + '^{commit}').strip():
                 return ref
             stored = re.search(r'^(\w+) ' + re.escape(ref) + '$', git(directory, 'show', f'{revision}:.gear/tags/list'), re.M)
             target = stored and re.match(r'object (\w+)', git(directory, 'show', f'{revision}:.gear/tags/{stored[1]}'))
@@ -97,7 +97,10 @@ def gear_diff(directory, revision, filename):
             ref, _, sub = expand(word).rpartition(':') if ':' in word else (revision, '', word)
             return f"{commit(ref) if ref else revision}:{'' if sub in ('', '.') else sub}"
         excludes = [f':(exclude,glob){g}' for k, g in (w.split('=', 1) for w in words[2:] if '=' in w) if k == 'exclude']
-        return rule, git(directory, 'diff', tree(words[0]), tree(words[1]), '--', '.', *excludes)
+        old, new = tree(words[0]), tree(words[1])
+        if old.startswith('-') or new.startswith('-'):  # a rule word must never become a git option
+            return None
+        return rule, git(directory, 'diff', '--end-of-options', old, new, '--', '.', *excludes)
     return None
 
 
