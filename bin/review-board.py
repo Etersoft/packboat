@@ -2422,6 +2422,21 @@ class Board:
                             'build/repo/ARCH/RPMS.task/)'}
         return order
 
+    def close_built_orders(self):
+        """Sent orders whose girar task is DONE become done (board-record.py, history included); the ids."""
+        from girar_tasks import task_full
+        closed = []
+        for order in self.orders():
+            task = order.get('task')
+            if order.get('status') == 'sent' and task and task_full(int(task)).get('state') == 'DONE':
+                result = subprocess.run([sys.executable, str(Path(__file__).with_name('board-record.py')), '--queue',
+                                         str(self.directory), 'order', str(order['id']), '--status', 'done',
+                                         '--task', str(task), '--note', f'задача #{task} в репозитории (DONE)'],
+                                        capture_output=True, text=True)
+                if not result.returncode:
+                    closed.append(order['id'])
+        return closed
+
     def add_order(self, name, text, user, source, attach=False, kind="build-order"):
         """A new build order: stored, written to the package history and sent to the main session as build-order.
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
@@ -5479,6 +5494,15 @@ def main():
                 print(f'girar queue: {type(error).__name__}: {error}', flush=True)
             time.sleep(60)
     threading.Thread(target=watch_queue, daemon=True).start()
+
+    def watch_orders():  # a sent order whose girar task reached the repository is done (every 10 min)
+        while True:
+            try:
+                Handler.board.close_built_orders()
+            except Exception as error:
+                print(f'orders: {type(error).__name__}: {error}', flush=True)
+            time.sleep(600)
+    threading.Thread(target=watch_orders, daemon=True).start()
 
     def watch_quota():  # gitery/gyle quota every 30 min: the top bar warns in red (girar_quota.py)
         while True:
