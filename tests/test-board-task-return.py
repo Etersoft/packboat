@@ -71,6 +71,12 @@ class TaskReturnTest(unittest.TestCase):
         self.assertEqual(result['event']['package'], 'dependency')
         self.assertEqual(self.board.review('hidden'), [])
 
+    def test_held_card_can_be_returned_after_its_hold_request(self):
+        (self.directory / 'review-board.json').write_text(json.dumps({'hidden': [42]}))
+        (self.directory / 'review-events.jsonl').write_text(json.dumps(
+            {'at': '2026-10-12T13:10:50+00:00', 'kind': 'rework', 'task': 42, 'text': 'Откладываем', 'user': 'u'}) + '\n')
+        self.assertEqual(self.board.task_return_options(self.rows[0])['reason'], '')
+
     def test_reserved_packages_and_uncertain_listing(self):
         from ledger_fixture import seed
         for reservation in ({'agents': [{'id': 'running', 'packages': ['sample']}]},

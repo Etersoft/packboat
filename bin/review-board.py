@@ -921,7 +921,8 @@ class Board:
                 busy.update(p for row in board_ledger.queued(view) for p in row.get('packages', []))
         except (OSError, ValueError, TypeError):
             return {'error': True, 'cards': cards}
-        return {'cards': cards, 'requests': requests, 'failed': failed, 'busy': busy}
+        return {'cards': cards, 'requests': requests, 'failed': failed, 'busy': busy,
+                'hidden': {int(t if not isinstance(t, dict) else t['task']) for t in self.review('hidden')}}
 
     def task_return_options(self, row, context=None):
         """Offer only a bounded, idle package scope from a current girar task."""
@@ -937,7 +938,8 @@ class Board:
         if context.get('error'):
             reason = 'Не удалось проверить текущую обработку'
         else:
-            requests = context['requests'].get(str(task), [])
+            # a held card: its last «Переделать» was the hold itself (the card was hidden), not a pending return
+            requests = [] if task in context.get('hidden', ()) else context['requests'].get(str(task), [])
             if requests:
                 request = requests[-1]
                 answer = rework_answers(item, requests).get(request['at']) or item.get('rework', {})
