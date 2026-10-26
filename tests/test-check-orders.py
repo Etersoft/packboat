@@ -110,6 +110,29 @@ class CheckOrders(unittest.TestCase):
         with patch.object(execution.settings, 'package_dir', lambda name: self.root):
             self.assertEqual(self.contract(event)['packages'], ['sample'])
 
+    def test_retry_of_an_order_no_longer_actionable_is_refused(self):
+        """A retry must not let the resolver settle the event silently (the order shows «working» with nobody on it)."""
+        _, order = self.add(kind='build-order', text='')
+        event = json.loads(self.events.read_text())
+        self.resolve(self.event(1, event, 'waiting-human'))
+        order['status'] = 'sent'
+        self.orders.write_text(json.dumps([order]))
+        with self.assertRaisesRegex(ValueError, 'fix the request first'):
+            execution.retry(self.root, 1, note='answer')
+        order['status'] = 'working'
+        self.orders.write_text(json.dumps([order]))
+        with patch.object(execution.settings, 'package_dir', lambda name: self.root):
+            self.assertEqual(execution.retry(self.root, 1, note='answer')['line'], 1)
+
+    def test_order_nobody_works_on_is_reported_once(self):
+        _, order = self.add(kind='build-order', text='')
+        order['at'] = '2026-01-01T00:00:00+00:00'
+        self.orders.write_text(json.dumps([order]))
+        self.events.write_text('')
+        self.assertEqual(self.instance.orphaned_orders(), [order['id']])
+        self.assertEqual(json.loads(self.events.read_text())['kind'], 'order-orphaned')
+        self.assertEqual(self.instance.orphaned_orders(), [])
+
     def test_active_reservation_prevents_reclassification(self):
         _, order = self.add(kind='build-order')
         from ledger_fixture import seed

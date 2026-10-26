@@ -205,6 +205,7 @@ def main():
             if order is None:
                 sys.exit(f'no order {args.id}')
             order.update(status=args.status, updated=now())
+            order.pop('orphaned', None)  # a new status: the orphan watch (review-board.py) looks again
             if args.task:
                 order['task'] = args.task
             if args.note:

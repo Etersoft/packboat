@@ -2459,6 +2459,31 @@ class Board:
                     closed.append(order['id'])
         return closed
 
+    ORPHAN_GRACE = timedelta(minutes=30)  # a fresh order may not have its event or job yet
+
+    def orphaned_orders(self):
+        """Open orders nobody works on: no live ledger event of the order, no queued or running job of its package,
+        no unanswered question about it. Each is reported once (event order-orphaned for the main session)."""
+        live = ('open', 'running', 'waiting-human', 'repair', 'session')
+        with board_ledger.snapshot(self.directory) as view:
+            events = {(row['event'].get('id')) for row in view.events()
+                      if row['state'] in live and (row['event'].get('kind') or '').endswith('order')}
+            busy = set(board_ledger.busy_packages(view)) | {p for r in board_ledger.queued(view) for p in r.get('packages', [])}
+        asked = {p for d in self.review('decisions') if not d.get('answer') for p in d.get('packages') or []}
+        old = (datetime.now(timezone.utc) - self.ORPHAN_GRACE).isoformat(timespec='seconds')
+        found = []
+        with locked(self.ORDERS, []) as orders:
+            for order in orders:
+                if (order.get('status') in self.ORDER_OPEN and not order.get('orphaned')
+                        and (order.get('updated') or order.get('at', '')) < old and order['id'] not in events
+                        and order['package'] not in busy | asked):
+                    order['orphaned'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+                    found.append(dict(order))
+        for order in found:
+            self.event('order-orphaned', order.get('task'), id=order['id'], package=order['package'],
+                       status=order['status'], note=order.get('note', ''))
+        return [o['id'] for o in found]
+
     def add_order(self, name, text, user, source, attach=False, kind="build-order"):
         """A new build order: stored, written to the package history and sent to the main session as build-order.
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
@@ -5524,6 +5549,7 @@ def main():
         while True:
             try:
                 Handler.board.close_built_orders()
+                Handler.board.orphaned_orders()
             except Exception as error:
                 print(f'orders: {type(error).__name__}: {error}', flush=True)
             time.sleep(600)

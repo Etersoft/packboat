@@ -807,6 +807,12 @@ def retry(queue, ident, package=None, note=None):
             row['package_choice'] = package
         if note:
             row['note'] = note[:4000]
+        try:  # a request that is no longer actionable would be settled silently (linked): say so instead
+            make_contract(queue, dict(event=row['event'], sha256=row['sha'], line=row['line'], job_id='retry-check'),
+                          check_reservations=False)
+        except ValueError as error:
+            if 'superseded' in str(error) or 'no longer actionable' in str(error):
+                raise ValueError(f'event {row["line"]}: {error} — fix the request first (order status, FTBFS request)')
         row.pop('question', None)
         row.pop('asked_kind', None)
         step = RESUME if attempt(row) else EXEC
