@@ -2058,11 +2058,13 @@ class Board:
                        ':(glob).gear/rules', ':(glob).gear/tags/list', ':(glob).gear/upstream/*', ':(glob).gear/*hook*',
                        ':(glob).gear/*.patch', ':(glob).gear/*.diff', ':(glob).gear/*.spec']
     DIFF_MAX_LINES = 3000  # a bigger packaging change of one commit: --stat only
+    # a source commit outside these is shown in full when small (a patch kept as a commit); an import is listed
+    VENDORED = [':(exclude,glob).gear/predownloaded*/**', ':(exclude,glob)**/vendor/**', ':(exclude,glob)**/node_modules/**']
 
     def release_diff(self, directory, name, label, tag, since=None):
         """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
         SINCE - the release a branch has now), then the diff of every commit that changes packaging (spec,
-        .gear, patches); source imports are only listed."""
+        .gear, patches) or, in a small commit, the sources themselves; source imports are only listed."""
         def git(*args):
             result = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True, timeout=120)
             return result.stdout.strip() if not result.returncode else ''
@@ -2082,20 +2084,38 @@ class Board:
         rules = subprocess.run(['git', '-C', directory, 'show', f'{head}:.gear/rules'], capture_output=True,
                                text=True).stdout
         paths = self.PACKAGING_PATHS + re.findall(r'^spec:\s*(\S+)', rules, re.M)  # spec in a subdir (upstream git)
-        listing, parts = [], []
+        listing, parts, upstream = [], [], ''
         for line in commits:
             full, short, rest = line.split(' ', 2)
             author, _, subject = rest.partition('\t')
             merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
             packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *paths)
-            listing.append(f"{short} {subject} ({author})" + ('' if packaging else
-                           '  [слияние upstream, diff не показан]' if merge else '  [исходники или вендоринг, diff не показан]'))
+            if not merge and not packaging:  # a change of the sources themselves (upstream git): that is the patch
+                show = git('show', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', '.', *self.VENDORED)
+                small = show and show.count('\n') <= self.DIFF_MAX_LINES
+                listing.append(f"{short} {subject} ({author})" + ('  [исходники, diff ниже]' if small else
+                               f"  [импорт исходников или вендоринг ({git('show', '--format=', '--shortstat', full)}), diff не показан]"))
+                if small:
+                    parts.append(f'### {name}: {short} {subject}\n{show}')
+                continue
+            if merge and not upstream:  # the upstream release merged in: what ALT keeps on top of it is shown below
+                upstream = git('describe', '--tags', '--exact-match', full + '^2')
+            listing.append(f"{short} {subject} ({author})" + ('' if packaging else '  [слияние upstream, diff не показан]'))
             if packaging:
                 show = git('show', '--first-parent', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', *paths)
                 if show.count('\n') > self.DIFF_MAX_LINES:
                     show = git('show', '--first-parent', '--stat', '--format=%h %an %ad%n%n%B', full, '--', *paths) \
                         + f'\n\n[изменения больше {self.DIFF_MAX_LINES} строк: показана только статистика]'
                 parts.append(f'### {name}: {short} {subject}\n{show}')
+        if upstream:  # all patches of the package: the sources at the release against the merged upstream tag
+            others = [':(exclude)' + x[len(':(glob)'):] if x.startswith(':(glob)') else ':(exclude)' + x for x in paths]
+            others += [':(exclude).gear-rules', ':(exclude,glob).gear/**']
+            delta = git('diff', '--stat', '--patch', upstream, head, '--', '.', *others, *self.VENDORED)
+            if delta.count('\n') > self.DIFF_MAX_LINES:
+                delta = git('diff', '--stat', upstream, head, '--', '.', *others, *self.VENDORED) \
+                    + f'\n\n[изменения больше {self.DIFF_MAX_LINES} строк: показана только статистика]'
+            if delta:
+                parts.insert(0, f'### {name}: все изменения ALT относительно {upstream} (без spec и .gear)\n{delta}')
         title = (f'### {name} {label}\nКоммиты релиза' + (f' после {previous or base[:9]}' if base else '')
                  + f' · {len(commits)}:\n')
         return [title + '\n'.join(listing)] + parts[::-1]  # diffs oldest first, like the release was made

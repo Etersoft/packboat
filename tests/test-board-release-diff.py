@@ -50,6 +50,36 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertNotIn('+Release: alt2', text)
         self.assertEqual(b.local_release_commit(str(self.directory), '1-alt1.1'), self.release)
 
+    def test_small_source_commit_is_shown_as_a_patch(self):
+        (self.directory / 'source.c').write_text('int main(void) { return 0; }\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Fix the sources directly')
+        self.commit_spec('alt3')
+        self.git('tag', '1-alt3')
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt3', '1-alt3'))
+        self.assertIn('Fix the sources directly (Test)  [исходники, diff ниже]', text)
+        self.assertIn('+int main(void)', text)
+
+    def test_merged_upstream_release_shows_all_alt_changes(self):
+        branch = self.git('branch', '--show-current')
+        self.git('checkout', '-q', '--orphan', 'upstream')
+        self.git('rm', '-rqf', '.')
+        (self.directory / 'source.c').write_text('upstream\n')
+        self.git('add', 'source.c')
+        self.git('commit', '-qm', 'Upstream 2')
+        self.git('tag', 'v2')
+        self.git('checkout', '-q', '-f', branch)
+        (self.directory / 'source.c').write_text('alt change\n')
+        self.git('add', 'source.c')
+        self.git('commit', '-qm', 'ALT change')
+        self.git('merge', '-q', '--allow-unrelated-histories', '-s', 'ours', '-m', 'Merge upstream v2', 'v2')
+        self.commit_spec('alt4')
+        self.git('tag', '1-alt4')
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt4', '1-alt4'))
+        self.assertIn('все изменения ALT относительно v2', text)
+        self.assertIn('+alt change', text)
+        self.assertNotIn('+Release:', text.split('относительно v2')[1])
+
     def test_missing_tag_reports_missing_commit(self):
         text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', 'missing', 'missing'))
         self.assertIn('нет коммита missing', text)
