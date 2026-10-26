@@ -3607,7 +3607,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 
 #hist.wide{width:min(1200px,96vw);max-width:96vw}#hdiff pre.dhead{white-space:pre-wrap;margin:12px 0 6px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}#hdiff table{width:100%;border:0;border-radius:0;background:transparent;overflow:visible}#hdiff td,#hdiff th{padding:0;border-bottom:0;vertical-align:baseline;font-size:12px}#hdiff .d2h-code-linenumber{padding:0 4px}
 #hdiff .nf{border:1px solid var(--line);border-left:3px solid #3fb950;border-radius:6px;margin:8px 0;overflow:hidden}#hdiff .nfh{padding:6px 10px;background:var(--bg);font:13px ui-monospace,monospace;border-bottom:1px solid var(--line)}#hdiff .nfh .badge{margin-left:8px}
-#hdiff .nfb{display:flex;overflow-x:auto}#hdiff .nfb pre{max-height:none;overflow:visible;margin:0;padding:6px 10px;font:12px/1.45 ui-monospace,monospace;background:transparent;border-radius:0}#hdiff .nfn{text-align:right;color:var(--mute);user-select:none;border-right:1px solid var(--line);flex:none}#hdiff .nfc{flex:1;white-space:pre}#hdiff .nfc code.hljs{padding:0;background:transparent;overflow:visible}#hdiff .nfc .ln{display:block;min-height:1.45em;padding-left:calc(var(--d)*14px);background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 14px) no-repeat 3px 0/calc(var(--d)*14px) 100%}
+#hdiff .nfb{display:flex;overflow-x:auto}#hdiff .nfb pre{max-height:none;overflow:visible;margin:0;padding:6px 10px;font:12px/1.45 ui-monospace,monospace;background:transparent;border-radius:0}#hdiff .nfn{text-align:right;color:var(--mute);user-select:none;border-right:1px solid var(--line);flex:none}#hdiff .nfc{flex:1;white-space:pre}#hdiff .nfc code.hljs{padding:0;background:transparent;overflow:visible}#hdiff .nfc .hljs-variable{color:#0a7f6f}@media (prefers-color-scheme:dark){#hdiff .nfc .hljs-variable{color:#56d4bc}}#hdiff .nfc .ln{display:block;min-height:1.45em;padding-left:calc(var(--d)*14px);background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 14px) no-repeat 3px 0/calc(var(--d)*14px) 100%}
 .ftbfs{font-size:13px;margin:-4px 0 8px;color:var(--bad);font-weight:600}.ftbfs a{color:inherit}.badge.ftbfs{margin:0;background:var(--bad);color:#fff}
 .upstream{font-size:13px;margin:-4px 0 12px}.upstream ul{margin:2px 0 0;padding-left:18px}.upstream .badge.ok{color:var(--ok)}.upstream .badge.bad{color:var(--bad)}
 .bugs{font-size:13px;margin:-4px 0 12px}.bugs ul{margin:2px 0 0;padding-left:18px}.bugs li.bclose a{color:var(--ok)}.bugs summary{cursor:pointer}
@@ -3974,18 +3974,21 @@ function loadHljs(){return hljsReady=hljsReady||new Promise((ok,bad)=>{for(const
  const s=document.createElement('script');s.src=HLJS+'highlight.min.js';s.onload=()=>{registerPackaging(window.hljs);ok()};s.onerror=bad;document.head.appendChild(s)})}
 function registerPackaging(hljs){
  // RPM spec: sections, conditionals and definitions, commands, tags, macros, ALT's "# Source-url:", changelog
- hljs.registerLanguage('rpmspec',()=>({name:'RPM spec',contains:[
+ // in %files a macro starting a line is a path (%_bindir/x), only file directives are commands
+ const spec=files=>()=>({name:'RPM spec',contains:[
   {className:'meta',begin:/^#\s*Source-url:/,end:/$/},
   {className:'comment',begin:/^[ \t]*#/,end:/$/},
   {className:'section',begin:/^%(?:prep|build|install|check|files|changelog|description|package|pre|post|preun|postun|pretrans|posttrans|trigger\w*|verifyscript|clean|generate_buildrequires)\b/},
   {className:'keyword',begin:/^%(?:if\w*|elif\w*|else|endif|define|global|undefine|include|def_\w+)\b/},
   // a macro starting a line inside a section is a command: %setup, %patch, %make_build, %pyproject_install…
-  {className:'built_in',begin:/^%[A-Za-z_]\w*/},
+  files?{className:'built_in',begin:/^%(?:doc|docdir|license|config|dir|attr|defattr|exclude|ghost|lang|verify|readme)\b/}
+   :{className:'built_in',begin:/^%[A-Za-z_]\w*/},
   {className:'attr',begin:/^[A-Za-z][\w().-]*:/},
   {className:'title',begin:/^\* .*$/},
   {className:'bullet',begin:/^- /},
   {className:'variable',begin:/%\{[^}\n]*\}|%[A-Za-z_]\w*|%\d|\$\{\w+\}|\$\w+/},
-  hljs.QUOTE_STRING_MODE]}));
+  hljs.QUOTE_STRING_MODE]});
+ hljs.registerLanguage('rpmspec',spec(false));hljs.registerLanguage('rpmspec-files',spec(true));
  hljs.registerLanguage('gearrules',()=>({name:'gear rules',contains:[
   {className:'comment',begin:/^[ \t]*#/,end:/$/},
   {className:'keyword',begin:/^[\w?-]+:/},
@@ -4011,10 +4014,12 @@ function newFileBlock(file){const n=file.text.split('\n').length;const box=docum
  else code.innerHTML=hljs.highlight(file.text,{language:lang,ignoreIllegals:true}).value;
  return box}
 // a spec line by line: lines inside %if…%endif are shifted right with a guide per nesting level
-function specLines(text){let depth=0;return text.split('\n').map(line=>{
+function specLines(text){let depth=0,files=false;return text.split('\n').map(line=>{
+  const section=line.match(/^%(prep|build|install|check|files|changelog|description|package|pre|post\w*|preun|pretrans|trigger\w*|verifyscript|clean)\b/);
+  if(section)files=section[1]==='files';
   const open=/^%if/.test(line),close=/^%endif\b/.test(line),middle=/^%(?:else|elif)/.test(line);
   if(close||middle)depth=Math.max(depth-1,0);
-  const html=`<span class="ln" style="--d:${depth}">${hljs.highlight(line,{language:'rpmspec',ignoreIllegals:true}).value}</span>`;
+  const html=`<span class="ln" style="--d:${depth}">${hljs.highlight(line,{language:files?'rpmspec-files':'rpmspec',ignoreIllegals:true}).value}</span>`;
   if(open||middle)depth++;return html}).join('')}
 function drawDiff(div,diff){if(window.Diff2HtmlUI){const ui=new Diff2HtmlUI(div,diff,{drawFileList:false,matching:'lines',outputFormat:'line-by-line',highlight:true,colorScheme:'auto',fileContentToggle:false});ui.draw();ui.highlightCode()}
  else{const p2=document.createElement('pre');p2.textContent=diff;div.appendChild(p2)}}
