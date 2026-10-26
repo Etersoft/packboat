@@ -392,6 +392,17 @@ class EventTest(unittest.TestCase):
         self.finish(rows[0]['jobs'][0], 'done')
         self.assertEqual([r['state'] for r in self.tick()], ['done', 'running'])
 
+    def test_job_waiting_for_its_task_does_not_hold_the_package(self):
+        card = {'task': 123, 'history': ['sample'], 'comment': 'fix CVE-2026-12345'}
+        self.board(tasks=[card])
+        self.append(kind='security-branches', task=123, missing=[{'package': 'sample', 'branch': 'p11'}], user='lav')
+        self.reply()
+        execution.enable(self.queue, True)
+        self.assertEqual([r['state'] for r in self.tick()], ['running', 'running'])
+        self.reply(124)
+        rows = self.tick()
+        self.assertEqual((rows[2]['state'], rows[2]['reason']), ('open', 'Ждёт: пакет занят другим заданием'))
+
     def test_paused_gate_stops_the_executor(self):
         self.reply()
         execution.enable(self.queue, True)

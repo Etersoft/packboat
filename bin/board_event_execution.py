@@ -101,9 +101,11 @@ def migrated(queue, tx):
 
 
 def reserved(tx):
-    """Packages held by queued or running jobs."""
-    return {p for r in tx.jobs() if r['state'] == 'queued' or r['state'] in board_ledger.ACTIVE
-            for p in r.get('packages', [])}
+    """Packages held by running jobs and by queued ones that may start (a job waiting for another
+    task holds nothing: a rework of that very task must not wait for it)."""
+    return {p for r in tx.jobs() for p in r.get('packages', [])
+            if r['state'] in board_ledger.ACTIVE
+            or (r['state'] == 'queued' and not (r.get('contract') or {}).get('prerequisite_task'))}
 
 
 def scope_decision_id(sha):
@@ -386,6 +388,9 @@ def start(ctx, row):
             if step == RESUME:
                 spec['prompt'] += continuation(ctx, row)
     except PackageReserved:
+        reason = 'Ждёт: пакет занят другим заданием'
+        if row.get('reason') != reason:
+            board_ledger.move(row, 'open', reason=reason)
         return
     except (ValueError, OSError) as error:
         return cannot_start(ctx, row, str(error))
