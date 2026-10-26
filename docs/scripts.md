@@ -171,6 +171,17 @@ binary RPM целевой ветки также подходит; SRPM-файл�
 `seen` не меняется, предложения не исполняются. В `/events` они помечены PREVIEW.
 Полный контракт и ограничения: [board-dispatcher-service.md](board-dispatcher-service.md#bounded-event-routing-preview).
 
+## board-ledger.py: единый журнал заданий
+
+Этап 1 из [дизайна](design/2026-10-26-job-ledger.md): модули готовы, диспетчер их ещё
+не использует. `board_ledger.py` — переходы заданий (`queued → claimed → running →
+итог`), бюджет событий и пауза очереди в одной транзакции; `board_ledger_store.py` —
+сменное хранилище (`LEDGER_STORE: json|sqlite`), обе реализации проходят
+`test-board-ledger-store.py`. `board-ledger-migrate.py` без ключей строит журнал из
+старых файлов и печатает расхождения (код 1, если они есть); `--apply --to DIR
+[--store NAME]` пишет его в другой каталог. `board-ledger.py status|export|import`
+показывает журнал и переносит его между хранилищами.
+
 ## Скриншоты GUI
 
 - `scripts/gui-screenshot.sh NAME --steps FILE --output DIR [--lang ru,en] [--backend x11|wayland] [--after-task N] [RPM ...]` — два изолированных прогона и склейка; формат шагов в docs/gui-testing.md.
