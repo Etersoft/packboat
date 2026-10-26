@@ -57,7 +57,7 @@ class MigrateTest(unittest.TestCase):
         migration = migrate.Migration(self.queue)
         return migration, migration.build()
 
-    def test_states_events_budget_and_slim_rows(self):
+    def test_states_and_slim_rows(self):
         migration, built = self.build()
         self.assertEqual(migration.problems, [])
         jobs = {r['id']: r for r in built['jobs']}
@@ -67,13 +67,6 @@ class MigrateTest(unittest.TestCase):
         self.assertNotIn('role_text', jobs['finished'])  # launch inputs stay in job.json
         self.assertEqual(jobs['running']['contract'], {'id': 'running'})
         self.assertEqual(jobs['session-pr']['executor'], 'claude-session')
-        event = built['events'][0]
-        self.assertEqual(event['state'], 'waiting-human')
-        self.assertEqual(event['jobs'], ['finished', f'event-diagnose-{"a" * 24}-x-1'])  # never-started ID dropped
-        self.assertEqual(event['budget'], {'diagnostics': 1, 'resumes': 1, 'granted': 0})
-        self.assertEqual(event['answers'], ['blocker-2', 'blocker-5', 'blocker-6'])
-        self.assertEqual(event['log'][0]['history_entries'], 1200)
-        self.assertEqual(jobs['finished']['event'], 'a' * 64)
 
     def test_disagreements_are_reported(self):
         rows = json.loads((self.queue / 'agents.json').read_text())
@@ -83,14 +76,10 @@ class MigrateTest(unittest.TestCase):
         queue = json.loads((self.queue / 'agent-queue.json').read_text())
         queue.append({'id': 'running', 'queued': 'x'})
         write(self.queue / 'agent-queue.json', queue)
-        receipt = self.queue / 'evidence/event-execution/receipts' / ('a' * 64 + '.json')
-        record = json.loads(receipt.read_text())
-        record['prior_attempts'].append({'job_id': 'lost-attempt'})
-        write(receipt, record)
         migration, _ = self.build()
         text = '\n'.join(migration.problems)
         for expected in ('finished: outcome blocked in agents.json', 'ghost: codex-cli row in agents.json without',
-                         'running: in agent-queue.json and already running', 'earlier attempt lost-attempt unknown'):
+                         'running: in agent-queue.json and already running'):
             self.assertIn(expected, text)
 
     def test_apply_writes_a_ledger_the_views_agree_with(self):
@@ -121,6 +110,50 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual([r['id'] for r in published], ['next'])
         with self.assertRaisesRegex(SystemExit, 'already on the ledger'):
             migrate.switch(self.queue, migration, built)
+
+    def test_events_and_gate_move_to_the_ledger_once(self):
+        migration, built = self.build()
+        with unittest.mock.patch('sys.stdout'):
+            migrate.switch(self.queue, migration, built)
+            receipts = self.queue / 'evidence/event-execution/receipts'
+            write(receipts / ('b' * 64 + '.json'), {'sha256': 'b' * 64, 'line': 1400, 'status': 'blocked', 'job_id': 'x',
+                                                   'event': {'kind': 'decision', 'id': 'q'},
+                                                   'reason': 'No authorized deterministic handler for this event kind'})
+            write(receipts / ('c' * 64 + '.json'), {'sha256': 'c' * 64, 'line': 1401, 'status': 'queued',
+                                                   'job_id': 'next', 'event': {'kind': 'build-order'},
+                                                   'contract': {'packages': ['sqliteman']}})
+            write(receipts / ('d' * 64 + '.json'), {'sha256': 'd' * 64, 'line': 1402, 'status': 'blocked',
+                                                   'job_id': 'running', 'event': {'kind': 'upstream-pr'},
+                                                   'contract': {'packages': ['libts']},
+                                                   'triage': {'status': 'internal-repair-pending',
+                                                              'diagnosis': {'reason': 'lavtomate needs approval'}}})
+            write(receipts / ('e' * 64 + '.json'), {'sha256': 'e' * 64, 'line': 1403, 'status': 'blocked',
+                                                   'job_id': 'running', 'event': {'kind': 'branch-bug-sends'},
+                                                   'triage': {'status': 'question', 'decision_id': 'branch-plan-e'}})
+            write(self.queue / 'queue-health.json', {'paused': True, 'decision_id': 'queue-health-1', 'reason': 'disk',
+                                                     'jobs': {'old': {'id': 'old', 'role_text': 'r' * 900, 'contract': {}}}})
+            migrate.move_events(self.queue)  # dry run: nothing changes
+            with ledger.snapshot(self.queue) as view:
+                self.assertEqual(view.events(), [])
+            migrate.move_events(self.queue, apply=True)
+            with self.assertRaises(SystemExit):
+                migrate.move_events(self.queue, apply=True)
+        with ledger.snapshot(self.queue) as view:
+            states = {r['line']: r['state'] for r in view.events()}
+            self.assertEqual(states, {1360: 'waiting-human', 1400: 'session', 1401: 'running', 1402: 'repair',
+                                      1403: 'waiting-human'})
+            first = view.event('a' * 64)
+            self.assertEqual(first['budget'], {'diagnostics': 1, 'resumes': 1, 'granted': 0})
+            self.assertEqual((first['decision_id'], first['asked_kind']), ('blocker-6', 'blocker'))
+            self.assertNotIn('blocker-6', first['answers'])  # the open question is not consumed
+            self.assertEqual(view.event('e' * 64)['asked_kind'], 'branch-plan')
+            self.assertEqual(view.event('d' * 64)['reason'], 'lavtomate needs approval')
+            self.assertEqual(view.job('next')['event'], 'c' * 64)
+            gate = view.meta('gate')
+            self.assertTrue(gate['paused'])
+            self.assertEqual(gate['jobs']['old']['role_text'], 'r' * 900)
+            self.assertTrue(view.meta('events_migrated'))
+        self.assertTrue((self.queue / 'queue-health.json.before-ledger').exists())
 
     def test_switch_refuses_discrepancies_and_a_running_dispatcher(self):
         import fcntl

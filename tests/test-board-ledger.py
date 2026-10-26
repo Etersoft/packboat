@@ -62,44 +62,37 @@ class LedgerTest:
             self.assertIsNone(ledger.claim(tx, limit=3, ready=ready))  # libts busy, node not ready
             self.assertEqual(ledger.busy_packages(tx), {'file', 'libts'})
             ledger.transition(tx, 'old', 'claimed', 'failed', result={'status': 'failed'})
-            ledger.pause(tx, 'DNS', category='network', job='old')
+            tx.set_meta('gate', {'paused': True, 'reason': 'DNS'})  # board_queue_health owns the gate
             self.assertIsNone(ledger.claim(tx, limit=3))
-            ledger.resume(tx, 'network checks passed')
+            tx.set_meta('gate', {'paused': False})
             self.assertEqual(ledger.claim(tx, limit=3)['id'], 'same-package')
             self.assertIsNone(ledger.claim(tx, limit=2))  # two active jobs fill the limit
 
-    def test_gate_keeps_categories_and_manual_pauses(self):
-        with self.tx() as tx:
-            ledger.pause(tx, 'disk', category='disk')
-            ledger.pause(tx, 'hasher', category='hasher', job='j1')
-            state = ledger.gate(tx)
-            self.assertEqual((state['categories'], state['held'], state['manual']), (['disk', 'hasher'], ['j1'], False))
-            ledger.pause(tx, 'adopted history')
-            self.assertTrue(ledger.gate(tx)['manual'])
-            self.assertFalse(ledger.resume(tx, 'operator')['paused'])
-
     def test_event_budget_one_unattended_and_one_per_answer(self):
+        row = ledger.new_event('e' * 64, line=7, kind='ftbfs-fix', package='zombie-imp')
+        ledger.spend(row, 'diagnostics')
+        with self.assertRaises(ledger.TransitionError):
+            ledger.spend(row, 'diagnostics')
+        self.assertTrue(ledger.grant(row, 'blocker-5'))
+        self.assertFalse(ledger.grant(row, 'blocker-5'))  # the same answer twice
+        ledger.spend(row, 'diagnostics')
+        self.assertFalse(ledger.can_diagnose(row))
+        ledger.spend(row, 'resumes')
+        self.assertFalse(ledger.can_resume(row))
+        ledger.attach(row, 'resume-1', 'resume')
         with self.tx() as tx:
-            ledger.open_event(tx, 'e' * 64, line=7, kind='ftbfs-fix', package='zombie-imp')
-            ledger.spend(tx, 'e' * 64, 'diagnostics', 'diag-1')
-            with self.assertRaises(ledger.TransitionError):
-                ledger.spend(tx, 'e' * 64, 'diagnostics', 'diag-2')
-            self.assertTrue(ledger.grant(tx, 'e' * 64, 'blocker-5'))
-            self.assertFalse(ledger.grant(tx, 'e' * 64, 'blocker-5'))  # the same answer twice
-            ledger.spend(tx, 'e' * 64, 'diagnostics', 'diag-2')
-            self.assertFalse(ledger.can_diagnose(tx.event('e' * 64)))
-            ledger.spend(tx, 'e' * 64, 'resumes', 'resume-1')
-            self.assertFalse(ledger.can_resume(tx.event('e' * 64)))
-            row = ledger.set_event(tx, 'e' * 64, 'waiting-human', decision_id='q1')
-        self.assertEqual(row['jobs'], ['diag-1', 'diag-2', 'resume-1'])
-        self.assertEqual(row['budget'], {'diagnostics': 2, 'resumes': 1, 'granted': 1})
+            ledger.save_event(tx, ledger.move(row, 'waiting-human', decision_id='q1'))
+            saved = tx.event('e' * 64)
+        self.assertEqual((saved['state'], saved['step'], saved['jobs']), ('waiting-human', 'resume', ['resume-1']))
+        self.assertEqual(saved['budget'], {'diagnostics': 2, 'resumes': 1, 'granted': 1})
+        with self.assertRaises(ValueError):
+            ledger.move(saved, 'blocked')  # not an event state
 
     def test_event_log_is_bounded(self):
-        with self.tx() as tx:
-            ledger.open_event(tx, 'f' * 64, line=1, kind='rework')
-            for n in range(ledger.LOG_LIMIT * 3):
-                ledger.set_event(tx, 'f' * 64, 'open' if n % 2 else 'waiting-human')
-            self.assertEqual(len(tx.event('f' * 64)['log']), ledger.LOG_LIMIT)
+        row = ledger.new_event('f' * 64, line=1, kind='rework')
+        for n in range(ledger.LOG_LIMIT * 3):
+            ledger.move(row, 'open' if n % 2 else 'waiting-human')
+        self.assertEqual(len(row['log']), ledger.LOG_LIMIT)
 
     def test_session_agent_and_old_views(self):
         with self.tx() as tx:

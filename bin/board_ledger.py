@@ -8,18 +8,20 @@ every change is one transaction, so a job is never half in the queue and half ru
   register(tx, row)                             a job already running outside the queue (session agent)
   claim(tx, limit, ready=None, ident=None, executor='codex-cli')   the next job that may start -> claimed
   transition(tx, ident, frm, to, **fields)      the only state change; repeating it is a no-op
-  pause(tx, reason, category=None, job=None) / resume(tx, note)    the queue gate
-  open_event / set_event / can_diagnose / spend / grant           events and their budget
+  gate(tx)                                      the queue gate (board_queue_health owns its changes)
+  new_event / move / attach / spend / grant / save_event          events and their budget
   update_job(tx, ident, **fields)               fields other than the state (note, noted, stale, decision)
   queued(tx), running(tx), busy_packages(tx)    views; agents_view/queue_view give the old files
 
-ledger(QUEUE) also keeps the old files for their readers: after every committed transaction it
+ledger(QUEUE) also keeps the old files for their readers: after every committed change it
 rewrites QUEUE/agents.json and QUEUE/agent-queue.json from a fresh snapshot under agents.json.lock
 (publish), and hourly moves jobs finished more than a day ago to QUEUE/jobs-archive-YYYY-MM.jsonl.
 
 Job states: queued -> claimed -> running -> done | needs-input | blocked | failed, plus dropped
 (removed from the queue), lost (no completion receipt) and failed straight from claimed (launch
-failed). Events: open, running, waiting-human, deferred, done, linked, blocked (no handler).
+failed). Events (board_event_execution): open (a job is due), running, waiting-human (a board
+question), repair (the main session fixes the automation), deferred, done, linked, session (no
+handler: the main session's, by the board-events.py cursor).
 """
 
 import fcntl
@@ -40,9 +42,9 @@ TRANSITIONS = {
     'running': {'done', 'needs-input', 'blocked', 'failed', 'lost'},
 }
 STAMP = {'claimed': 'claimed_at', 'running': 'started_at'}
-EVENT_STATES = ('open', 'running', 'waiting-human', 'deferred', 'done', 'linked', 'blocked')
+EVENT_STATES = ('open', 'running', 'waiting-human', 'repair', 'deferred', 'done', 'linked', 'session')
 EXECUTORS = ('codex-cli', 'claude-session')
-# Unattended work per event (board_event_triage): each human answer grants one more diagnostic.
+# Unattended work per event (board_event_execution): each human answer grants one more diagnostic.
 MAX_DIAGNOSTICS = 1
 MAX_AUTOMATIC_RESUMES = 1
 LOG_LIMIT = 50
@@ -53,6 +55,7 @@ ARCHIVE_EVERY = timedelta(hours=1)
 HEAVY = ('contract', 'role_text', 'prompt', 'input_snapshots')
 HIDDEN = ('contract', 'role_text', 'input_snapshots')  # not shown in agents.json
 RESULT_TEXT = 600  # the full summary and next action stay in cli-jobs/ID/result.json
+ACTION_TEXT = 4000  # a diagnosis is JSON in next_action; a session job has no result.json
 
 
 class TransitionError(ValueError):
@@ -78,10 +81,10 @@ def ledger(directory, store=None):
     with store.transaction() as tx:
         yield tx
         last = stamp(tx.meta('archived_at'))
-        due = directory and (last is None or last < datetime.now(timezone.utc) - ARCHIVE_EVERY)
+        due = directory and tx.dirty and (last is None or last < datetime.now(timezone.utc) - ARCHIVE_EVERY)
         if due:
             archive(tx, Path(directory))
-    if directory:
+    if directory and tx.dirty:
         publish(Path(directory), store)
 
 
@@ -249,7 +252,8 @@ def transition(tx, ident, frm, to, **fields):
 
 
 def brief(result):
-    return {k: (v[:RESULT_TEXT] if isinstance(v, str) else v) for k, v in result.items()}
+    return {k: (v[:ACTION_TEXT if k == 'next_action' else RESULT_TEXT] if isinstance(v, str) else v)
+            for k, v in result.items()}
 
 
 EDITABLE = frozenset(('note', 'noted', 'stale', 'decision', 'description', 'bumped', 'priority'))
@@ -287,27 +291,6 @@ def gate(tx):
     return tx.meta('gate', {'paused': False})
 
 
-def pause(tx, reason, category=None, job=None):
-    state = gate(tx)
-    if not state.get('paused'):
-        state = {'paused': True, 'since': now(), 'reason': reason, 'categories': [], 'held': [],
-                 'decision_id': None, 'manual': False}
-    if category and category not in state['categories']:
-        state['categories'].append(category)
-    elif not category:
-        state['manual'] = True
-    if job and job not in state['held']:
-        state['held'].append(job)
-    tx.set_meta('gate', state)
-    return state
-
-
-def resume(tx, note):
-    state = dict(gate(tx), paused=False, resumed=now(), resume_note=note)
-    tx.set_meta('gate', state)
-    return state
-
-
 def claim(tx, limit, ready=None, ident=None, executor='codex-cli'):
     """The next queued job allowed to start, moved to claimed by EXECUTOR; None when nothing may start."""
     if gate(tx).get('paused') or len(running(tx)) >= limit:
@@ -326,25 +309,28 @@ def log(row, entry):
     row['log'] = (row.get('log', []) + [dict(entry, at=now())])[-LOG_LIMIT:]
 
 
-def open_event(tx, sha, **fields):
-    if tx.event(sha):
-        raise TransitionError(f'event {sha[:12]} already exists')
+# Events are changed as rows: read tx.event(sha), change it with these, then save_event(tx, row).
+
+def new_event(sha, **fields):
     row = dict(fields, sha=sha, state=fields.get('state', 'open'), jobs=fields.get('jobs', []),
                budget={'diagnostics': 0, 'resumes': 0, 'granted': 0, **fields.get('budget', {})},
                answers=fields.get('answers', []))
     log(row, {'state': row['state']})
-    tx.put_event(check_event(row))
-    return row
+    return check_event(row)
 
 
-def set_event(tx, sha, state, **fields):
-    row = tx.event(sha)
-    if row is None:
-        raise TransitionError(f'no event {sha[:12]}')
+def move(row, state, **fields):
     row.update(fields, state=state)
-    log(row, {'state': state, **{k: v for k, v in fields.items() if k in ('reason', 'decision_id', 'job')}})
-    tx.put_event(check_event(row))
-    return row
+    log(row, {'state': state, **{k: v for k, v in fields.items() if k in ('reason', 'decision_id', 'step')}})
+    return check_event(row)
+
+
+def attach(row, job, step):
+    """JOB now works on the event (its exec, diagnostic or resume)."""
+    row['jobs'].append(job)
+    row['step'] = step
+    log(row, {'job': job, 'step': step})
+    return move(row, 'running')
 
 
 def can_diagnose(row):
@@ -356,30 +342,29 @@ def can_resume(row):
     return row['budget']['resumes'] < MAX_AUTOMATIC_RESUMES
 
 
-def spend(tx, sha, kind, job):
-    """Count one unattended diagnostic or resume of the event and link its job."""
-    row = tx.event(sha)
+def spend(row, kind):
+    """Count one unattended diagnostic or resume of the event."""
     if kind not in ('diagnostics', 'resumes'):
         raise ValueError(kind)
     if not (can_diagnose(row) if kind == 'diagnostics' else can_resume(row)):
-        raise TransitionError(f'event {sha[:12]}: {kind} budget spent')
+        raise TransitionError(f'event {row["sha"][:12]}: {kind} budget spent')
     row['budget'][kind] += 1
-    row['jobs'].append(job)
-    log(row, {'spent': kind, 'job': job})
-    tx.put_event(row)
-    return row
+    log(row, {'spent': kind})
 
 
-def grant(tx, sha, answer_id):
+def grant(row, answer_id):
     """A human answer on the board buys one more diagnostic, once per answer."""
-    row = tx.event(sha)
     if answer_id in row['answers']:
         return False  # an answer is consumed once: it is never adopted again
     row['answers'].append(answer_id)
     row['budget']['granted'] += 1
     log(row, {'answer': answer_id})
-    tx.put_event(row)
     return True
+
+
+def save_event(tx, row):
+    tx.put_event(check_event(row))
+    return row
 
 
 LEDGER_FIELDS = frozenset(('state', 'seq', 'priority', 'queued_at', 'claimed_at', 'started_at', 'finished_at',

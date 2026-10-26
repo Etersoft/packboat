@@ -11,6 +11,12 @@
                                       silent past AGENT_STALE_MINUTES — «stale:» lines, once per silence.
                                       So the session never sleeps with work queued: after each wait it handles
                                       the events, takes `board-agents.py next`, checks stale agents, waits again.
+                                      Board events the executor owns (board_event_execution) are not shown,
+                                      except those waiting for a repair of the automation (their line has an
+                                      "execution" field; after the fix: board-event-execution.py retry or close).
+                                      When the session owns the queue (board-agents.py owner agent) the wait
+                                      also runs the queue gate and the event executor the dispatcher runs
+                                      otherwise.
   board-events.py seen N              mark the events up to line N as taken
   board-events.py status [TEXT]       what the session is busy with (e.g. "переделываю кэш"); no TEXT - clear
   board-events.py pending [--json]    events not taken yet
@@ -61,7 +67,7 @@ def events(directory, after=0):
         lines = path.read_text().splitlines()
     except OSError:
         return []
-    from board_event_execution import projection, pending
+    from board_event_execution import projection, pending, digest
     receipts = {r['sha256']: r for r in projection(directory)['records']}
     for number, line in enumerate(lines, 1):
         if not pending(line, number, after, receipts):
@@ -71,6 +77,10 @@ def events(directory, after=0):
         except ValueError:
             continue
         if isinstance(event, dict) and event.get('kind') not in DONE_BY_BOARD:
+            record = receipts.get(digest(line))
+            if record:  # a repair: the executor stopped and the session fixes the automation
+                event = dict(event, execution={'state': record['state'], 'reason': record.get('reason'),
+                                               'event': record['sha256'][:16], 'jobs': record['jobs'][-3:]})
             result.append((number, event))
     return result
 
@@ -137,6 +147,10 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     lines, data = [], state(directory)
     with agents.board_queue.ownership(directory) as owner:
         manual = owner['owner'] == 'agent'
+    if manual:  # nobody else runs them: the dispatcher service does not start on a session-owned queue
+        import board_event_execution
+        if not agents.board_queue_health.tick(directory):
+            board_event_execution.tick(directory)
     try:
         queue = json.loads((directory / 'agent-queue.json').read_text())
     except (OSError, ValueError):

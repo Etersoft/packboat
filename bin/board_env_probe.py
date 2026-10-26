@@ -6,7 +6,7 @@ problems(category, packages) runs the bounded host checks of that category and r
 found ([] — the environment is fine and the report is the job's own failure).
 
   disk         free space of the temporary and hasher directories
-  hasher       hasher-priv identities of this process (board_runtime_preflight.hasher_checks)
+  hasher       hasher-priv identities of this process (board_runtime_checks.hasher_checks)
   network      DNS and TCP to gitery, gyle, git.altlinux.org and GitHub
   permissions  ssh to gitery/gyle with the stable agent link, writes to package checkouts and caches
   runtime      the local board answers, ssh to gyle
@@ -35,7 +35,7 @@ def disk():
 
 
 def hasher():
-    from board_runtime_preflight import hasher_checks
+    from board_runtime_checks import hasher_checks
     try:
         hasher_checks(settings.hasher_dir(), [])
     except (OSError, ValueError, subprocess.SubprocessError) as error:

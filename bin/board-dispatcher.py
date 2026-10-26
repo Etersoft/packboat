@@ -62,7 +62,7 @@ def contract(value, queued=False):
     """Validate without guessing a role, cwd, model, scope or outcome."""
     required = {'id', 'description', 'cwd', 'role_file', 'prompt', 'model', 'reasoning_effort',
                 'sandbox', 'allowed_scope', 'input_artifacts', 'expected_outcome', 'packages'}
-    optional = {'input_mode', 'authorized_actions', 'approval_routing', 'runtime_preflight', 'package_setup', 'prerequisite_task', 'diagnostic_source'}
+    optional = {'input_mode', 'authorized_actions', 'approval_routing', 'package_setup', 'prerequisite_task', 'diagnostic_source'}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
         raise ValueError('contract requires: ' + ', '.join(sorted(required))
                          + '; optional: ' + ', '.join(sorted(optional)))
@@ -90,14 +90,6 @@ def contract(value, queued=False):
     if 'approval_routing' in value and (value['approval_routing'] not in ('inherit', 'automatic-review')
             or value['sandbox'] != 'workspace-write' or 'package-build' not in actions):
         raise ValueError('approval_routing requires inherit/automatic-review, workspace-write and package-build')
-    if 'runtime_preflight' in value:
-        marker = value['runtime_preflight']
-        if (not isinstance(marker, dict) or set(marker) != {'source_job', 'source_event', 'contract_sha256'}
-                or 'package-build' not in actions or value['sandbox'] != 'workspace-write'
-                or not re.fullmatch(r'[a-f0-9]{64}', str(marker.get('source_event', '')))
-                or not re.fullmatch(r'[a-f0-9]{64}', str(marker.get('contract_sha256', '')))):
-            raise ValueError('Invalid runtime preflight authority marker')
-        identifier(marker['source_job'])
     snapshot = value.get('input_mode') == 'snapshot'
     if snapshot and value['sandbox'] != 'read-only':
         raise ValueError('snapshot input_mode requires read-only sandbox')
@@ -280,32 +272,36 @@ def prompt_for(job):
     return prompt
 
 
-def enqueue(directory, spec):
+def enqueue(directory, spec, tx=None, **fields):
+    """Queue a contract job (FIELDS: ledger fields such as event), in TX or its own transaction."""
+    if tx is None:
+        with board_ledger.ledger(directory) as tx:
+            return enqueue(directory, spec, tx, **fields)
     spec = contract(spec)
     job = {'id': spec['id'], 'description': spec['description'], 'packages': spec['packages'],
            'kind': 'cli', 'model': spec['model'], 'executor': EXECUTOR, 'queued': agents.now(),
-           'contract': spec, 'role_text': Path(spec['role_file']).read_text()}
+           'contract': spec, 'role_text': Path(spec['role_file']).read_text(), **fields}
     snapshots = snapshot_inputs(spec) if spec.get('input_mode') == 'snapshot' else None
-    with board_ledger.ledger(directory) as tx:
-        evidence = snapshot_path(directory, job['id'])
-        old = tx.job(job['id'])
-        # A job dropped while it waited for a decision is queued again under its ID.
-        if (old and old['state'] != 'dropped') or job_dir(directory, job['id']).exists() or evidence.exists():
-            raise ValueError('job id already exists; create an explicit new job, never auto-retry')
-        if snapshots is not None:
-            payload = (json.dumps(snapshots, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-            evidence.parent.mkdir(parents=True, exist_ok=True)
-            with evidence.open('xb') as output:
-                output.write(payload)
-            evidence.chmod(0o444)
-            job['snapshot_sha256'] = hashlib.sha256(payload).hexdigest()
-        board_ledger.enqueue(tx, job)
+    evidence = snapshot_path(directory, job['id'])
+    old = tx.job(job['id'])
+    # A job dropped while it waited for a decision is queued again under its ID.
+    if (old and old['state'] != 'dropped') or job_dir(directory, job['id']).exists() or evidence.exists():
+        raise ValueError('job id already exists; create an explicit new job, never auto-retry')
+    if snapshots is not None:
+        payload = (json.dumps(snapshots, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        with evidence.open('xb') as output:
+            output.write(payload)
+        evidence.chmod(0o444)
+        job['snapshot_sha256'] = hashlib.sha256(payload).hexdigest()
+    board_ledger.enqueue(tx, job)
     return {'id': job['id'], 'status': 'queued'}
 
 
 def claim(directory, ident=None):
     """Both board writers use the same lock order. Persist reservation before removing queue row."""
-    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'dispatcher'), board_ledger.ledger(directory) as tx:
+    with board_queue.ownership(directory, 'dispatcher'), board_ledger.ledger(directory) as tx, \
+            board_queue_health.guard(directory, tx) as health:
         if len(agents.running(board_ledger.agents_view(tx))) >= agents.limit() or agents.busy_host():
             return None
         occupied = board_ledger.busy_packages(tx)
@@ -346,8 +342,6 @@ def claim(directory, ident=None):
 
 def argv_for(job, path, executable):
     spec = job['contract']
-    if spec.get('runtime_preflight'):
-        return [sys.executable, str(Path(__file__).with_name('board_runtime_preflight.py')), str(path)]
     package_root = settings.path('PACKAGE_ROOT')
     # Package work must record queue/history in this already-authorized repository.
     # External write roots require explicit operator configuration.
@@ -394,7 +388,7 @@ def supervise(path, lock_fd, executable):
     try:
         package_context = None
         if ('package-build' in job['contract'].get('authorized_actions', [])
-                or Path(job['contract'].get('role_file', '')).name == 'check.md') and not job['contract'].get('runtime_preflight'):
+                or Path(job['contract'].get('role_file', '')).name == 'check.md'):
             package_context, outcome = package_worker_context.prepare(path.parents[2], job['contract'])
             write(path / 'package-card.json', package_context)
             if outcome:
@@ -408,7 +402,7 @@ def supervise(path, lock_fd, executable):
         with (path / 'prompt.txt').open() as prompt, (path / 'events.jsonl').open('w') as events, \
                 (path / 'stderr.log').open('w') as errors:
             try:
-                checkout = None if job['contract'].get('runtime_preflight') else package_checkout.prepare(job['contract'], errors)
+                checkout = package_checkout.prepare(job['contract'], errors)
                 prepared_spec = str(checkout / package_checkout.resolve_spec(checkout)) if checkout else None
             except Exception as error:
                 message = f'Package checkout preparation failed: {error}'
@@ -424,7 +418,7 @@ def supervise(path, lock_fd, executable):
             receipt.update(argv=command, effective_cwd=effective['cwd'])
             write(path / 'worker.json', receipt)
             prelaunch_access(effective, path, checkout)
-            diagnostic = bool(job['contract'].get('runtime_preflight')) or (job['contract']['id'].startswith('event-diagnose-') and effective['sandbox'] == 'read-only')
+            diagnostic = job['contract']['id'].startswith('event-diagnose-') and effective['sandbox'] == 'read-only'
             input_path = path / 'prompt.txt'
             if checkout:
                 input_path = path / 'effective-prompt.txt'
@@ -461,7 +455,7 @@ def supervise(path, lock_fd, executable):
             receipt['pid'] = child.pid
             write(path / 'worker.json', receipt)
             try:
-                deadline = 90 if job['contract'].get('runtime_preflight') else 300
+                deadline = 300
                 receipt['exit_code'] = child.wait(timeout=deadline if diagnostic else None)
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGTERM)
@@ -489,7 +483,7 @@ def prelaunch_access(spec, path, checkout):
     discover = spec.get('package_setup') == 'discover' and not checkout
     if (not checkout and not discover) or effective_sandbox(spec) != 'danger-full-access':
         return
-    from board_runtime_preflight import checks, hasher_checks, CheckoutPreflightError
+    from board_runtime_checks import checks, hasher_checks, CheckoutPreflightError
     evidence = dict(status='checking', checked_at=agents.now(), sandbox=effective_sandbox(spec),
                     approval_routing=approval_routing(spec), cwd=str(checkout), checks=[])
     try:

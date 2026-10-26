@@ -60,7 +60,8 @@ class HealthTest(unittest.TestCase):
             health.board_ledger.transition(tx, original['id'], 'claimed', 'failed', result={'status': 'failed'})
         state = {'paused': True, 'decision_id': health.PREFIX + 'test',
                  'jobs': {original['id']: original}}
-        health.continuations(self.queue, state, 'Installation check passed for the existing RPM; continue tests.')
+        with health.board_ledger.ledger(self.queue) as tx:
+            health.continuations(tx, self.queue, state, 'Installation check passed for the existing RPM; continue tests.')
         current = 'Current role: use altrepo for reads.\n'
         Path(self.job['role_file']).write_text(current)
         resumed_path = dispatcher.claim(self.queue)
@@ -199,7 +200,7 @@ class HealthTest(unittest.TestCase):
         (self.queue / 'jobs.json').write_text('{broken\n')
         with patch.object(health, 'disk_problem', return_value=''), self.assertRaises(ValueError):
             health.tick(self.queue)
-        self.assertTrue(health.status(self.queue)['paused'])
+        self.assertTrue(health.public_status(self.queue)['paused'])  # an unreadable gate is a closed one
         self.assertEqual((self.queue / 'jobs.json').read_text(), '{broken\n')
 
     def test_failed_recheck_asks_again_without_requeue_or_answer_reuse(self):
@@ -222,7 +223,8 @@ class HealthTest(unittest.TestCase):
 
     def test_corrupt_state_fails_closed(self):
         self.enqueue()
-        (self.queue / 'queue-health.json').write_text('{broken\n')
+        with health.board_ledger.ledger(self.queue) as tx:
+            tx.set_meta('gate', {'paused': 'yes'})
         with self.assertRaises(ValueError):
             dispatcher.claim(self.queue)
         self.assertEqual(len(health.read(self.queue / 'agent-queue.json', [])), 1)

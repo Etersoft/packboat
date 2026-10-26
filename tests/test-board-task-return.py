@@ -83,10 +83,9 @@ class TaskReturnTest(unittest.TestCase):
     def test_failed_receipt_allows_explicit_retry(self):
         code, result = self.post(task=42)
         self.assertEqual(code, 200)
-        receipts = self.directory / 'evidence/event-execution/receipts'
-        receipts.mkdir(parents=True)
-        receipt = receipts / 'previous.json'
-        receipt.write_text(json.dumps({'event': result['event'], 'status': 'blocked'}))
+        import board_ledger
+        with board_ledger.ledger(self.directory) as tx:  # the executor stopped on the previous request
+            board_ledger.save_event(tx, board_ledger.new_event('a' * 64, line=1, event=result['event'], state='repair'))
         code, retry = self.post(task=42)
         self.assertEqual(code, 200)
         self.assertNotEqual(retry['event']['at'], result['event']['at'])

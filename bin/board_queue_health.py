@@ -1,4 +1,8 @@
-"""Durable queue circuit breaker: cheap preflight, operator acknowledgement, continuation."""
+"""Durable queue circuit breaker: cheap preflight, operator acknowledgement, continuation.
+
+The state is the gate of the job ledger (board_ledger meta 'gate'), so a claim sees the pause in
+the same transaction; guard(directory, tx) changes it inside a caller's transaction.
+"""
 import argparse
 import copy
 import datetime as dt
@@ -16,11 +20,11 @@ import board_env_probe
 import board_ledger
 import settings
 from disk_space import minimum_free_gib, space_status
-from jsonstore import locked
 
 RESUME = 'Причина устранена — проверить ресурсы и продолжить задания'
 PREFIX = 'queue-health-'
 PROBE_INTERVAL = 120  # seconds between host rechecks of a paused queue
+RESUMED_KEEP = 200  # continuation IDs kept for idempotent recovery
 
 
 def now():
@@ -31,11 +35,15 @@ def read(path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def status(directory):
-    value = read(directory / 'queue-health.json', {})
+def checked(value):
     if not isinstance(value, dict) or (value and type(value.get('paused')) is not bool):
         raise ValueError('Invalid queue health state; admission refused')
     return value
+
+
+def status(directory):
+    with board_ledger.snapshot(directory) as view:
+        return checked(board_ledger.gate(view))
 
 
 def public_status(directory):
@@ -48,10 +56,17 @@ def public_status(directory):
 
 
 @contextmanager
-def guard(directory):
-    with locked(directory / 'queue-health.json', {}) as state:
-        status(directory)  # jsonstore's malformed-file fallback must never reopen admission.
-        yield state
+def guard(directory, tx=None):
+    """The gate state to change, saved when the block ends (inside TX, or its own transaction)."""
+    if tx is None:
+        with board_ledger.ledger(directory) as tx:
+            with guard(directory, tx) as state:
+                yield state
+        return
+    state = copy.deepcopy(checked(board_ledger.gate(tx)))
+    yield state
+    state['resumed_jobs'] = dict(list(state.get('resumed_jobs', {}).items())[-RESUMED_KEEP:])
+    tx.set_meta('gate', state)
 
 
 def disk_problem():
@@ -84,7 +99,8 @@ def pause(state, reason, job=None, category=None):
     elif not category:
         state['manual'] = True
     if job:
-        state['jobs'].setdefault(job['id'], job)
+        # the snapshot inputs stay in evidence/cli-inputs: the claim of the continuation reads them
+        state['jobs'].setdefault(job['id'], {k: v for k, v in job.items() if k != 'input_snapshots'})
         state.setdefault('reports', {})[job['id']] = reason
 
 
@@ -159,49 +175,53 @@ def question(directory, state):
     state['asked'] = asked
 
 
-def continuations(directory, state, operator_note=''):
-    """Explicit operator-authorized continuation, idempotent across crash/restart."""
-    with board_ledger.ledger(directory) as tx:
-        for old in state['jobs'].values():
-            ident = ('resume-' + state['decision_id'][len(PREFIX):][:12] + '-' + old['id'][:48]
-                     + '-' + hashlib.sha256(old['id'].encode()).hexdigest()[:8])
-            state.setdefault('resumed_jobs', {})[old['id']] = ident
-            if tx.job(ident) or (directory / 'evidence/cli-jobs' / ident).exists():
-                continue
-            original = tx.job(old['id'])
-            if original and original['state'] in board_ledger.ACTIVE:
-                raise ValueError('Original worker still reserved; finish recovery before continuation')
-            job = copy.deepcopy(old)
-            job.update(id=ident, queued=now(), resumed_from=old['id'])
-            job['contract']['id'] = ident
-            job['contract']['prompt'] += ('\nOperator acknowledged the shared environment failure. Continue the original task. '
-                'Within the original authorized scope and input mode, inspect available artifacts and task state; preserve completed work and do not repeat '
-                'publication or submission already done. Do not read previous agent transcripts. If the environment '
-                'still fails, report SYSTEM_BLOCKER as instructed. '
-                'The operator resume invalidates the previous environment-failure assumption. '
-                'Treat past failures in history and below as hypotheses, not current blockers. '
-                'Re-run the specific failing check now in this attempt, using current runtime and the '
-                'normal hasher slot selector; if it passes, continue the required build and remaining work. '
-                'Do not stop merely because the required build has not passed yet: execute it. '
-                'If the check fails again, include the exact command, affected path and fresh error '
-                'in checks and next_action before reporting SYSTEM_BLOCKER. '
-                'Previous reported failure to recheck: ' + state.get('reports', {}).get(old['id'], state.get('reason', ''))
-                + '. Original attempt: ' + old['id'])
-            if operator_note:
-                job['contract']['prompt'] += (
-                    '\nOperator repair/check report for this resume (evidence to validate, '
-                    'not a scope expansion):\n' + operator_note)
-            if job['contract'].get('input_mode') == 'snapshot':
-                source = directory / 'evidence/cli-inputs' / (old['id'] + '.json')
-                payload = source.read_bytes()
-                if hashlib.sha256(payload).hexdigest() != job.get('snapshot_sha256'):
-                    raise ValueError('Snapshot changed; continuation refused: ' + old['id'])
-                target = source.with_name(ident + '.json')
-                temporary = target.with_suffix('.tmp')
-                temporary.write_bytes(payload)
-                temporary.chmod(0o444)
-                temporary.replace(target)
-            board_ledger.enqueue(tx, job)
+def continuations(tx, directory, state, operator_note=''):
+    """Explicit operator-authorized continuation, idempotent across crash/restart; a continuation
+    of an event's job works on that event."""
+    for old in state['jobs'].values():
+        ident = ('resume-' + state['decision_id'][len(PREFIX):][:12] + '-' + old['id'][:48]
+                 + '-' + hashlib.sha256(old['id'].encode()).hexdigest()[:8])
+        state.setdefault('resumed_jobs', {})[old['id']] = ident
+        if tx.job(ident) or (directory / 'evidence/cli-jobs' / ident).exists():
+            continue
+        original = tx.job(old['id'])
+        if original and original['state'] in board_ledger.ACTIVE:
+            raise ValueError('Original worker still reserved; finish recovery before continuation')
+        job = copy.deepcopy(old)
+        job.update(id=ident, queued=now(), resumed_from=old['id'])
+        job['contract']['id'] = ident
+        job['contract']['prompt'] += ('\nOperator acknowledged the shared environment failure. Continue the original task. '
+            'Within the original authorized scope and input mode, inspect available artifacts and task state; preserve completed work and do not repeat '
+            'publication or submission already done. Do not read previous agent transcripts. If the environment '
+            'still fails, report SYSTEM_BLOCKER as instructed. '
+            'The operator resume invalidates the previous environment-failure assumption. '
+            'Treat past failures in history and below as hypotheses, not current blockers. '
+            'Re-run the specific failing check now in this attempt, using current runtime and the '
+            'normal hasher slot selector; if it passes, continue the required build and remaining work. '
+            'Do not stop merely because the required build has not passed yet: execute it. '
+            'If the check fails again, include the exact command, affected path and fresh error '
+            'in checks and next_action before reporting SYSTEM_BLOCKER. '
+            'Previous reported failure to recheck: ' + state.get('reports', {}).get(old['id'], state.get('reason', ''))
+            + '. Original attempt: ' + old['id'])
+        if operator_note:
+            job['contract']['prompt'] += (
+                '\nOperator repair/check report for this resume (evidence to validate, '
+                'not a scope expansion):\n' + operator_note)
+        if job['contract'].get('input_mode') == 'snapshot':
+            source = directory / 'evidence/cli-inputs' / (old['id'] + '.json')
+            payload = source.read_bytes()
+            if hashlib.sha256(payload).hexdigest() != job.get('snapshot_sha256'):
+                raise ValueError('Snapshot changed; continuation refused: ' + old['id'])
+            target = source.with_name(ident + '.json')
+            temporary = target.with_suffix('.tmp')
+            temporary.write_bytes(payload)
+            temporary.chmod(0o444)
+            temporary.replace(target)
+        sha = (original or {}).get('event')
+        board_ledger.enqueue(tx, dict(job, event=sha) if sha else job)
+        row = tx.event(sha) if sha else None
+        if row:
+            board_ledger.save_event(tx, board_ledger.attach(row, ident, row.get('step', 'exec')))
 
 
 def automatic(state):
@@ -226,14 +246,16 @@ def close(directory, decision_id):
 
 def tick(directory):
     seen = status(directory)
+    if not seen.get('paused'):
+        return False  # nothing to do: no transaction, no rewrite of the ledger
     found = recheck(seen)  # outside the lock: probes take seconds
-    with guard(directory) as state:
+    with board_ledger.ledger(directory) as tx, guard(directory, tx) as state:
         if not state.get('paused'):
             return False
         if found is not None and automatic(state) and state['decision_id'] == seen.get('decision_id'):
             if not found:
                 note = 'Проверки окружения пройдены: ' + ', '.join(state['categories'])
-                continuations(directory, state, note)
+                continuations(tx, directory, state, note)
                 state.update(paused=False, resumed=now(), automatic_resume=note)
             else:
                 state.update(next_probe=time.time() + PROBE_INTERVAL, probe_problems=found)
@@ -248,7 +270,7 @@ def tick(directory):
                 state.update(reason=reason, decision_id=PREFIX + uuid.uuid4().hex)
                 question(directory, state)
                 return True
-            continuations(directory, state, decision.get('answer_text') or '')
+            continuations(tx, directory, state, decision.get('answer_text') or '')
             state.update(paused=False, resumed=now())
             return False
     close(directory, seen['decision_id'])
@@ -259,12 +281,12 @@ def resume(directory, decision_id, reason):
     """Apply explicit coordinator intervention without fabricating a board answer."""
     if not reason or not reason.strip():
         raise ValueError('A concrete intervention note is required')
-    with guard(directory) as state:
+    with board_ledger.ledger(directory) as tx, guard(directory, tx) as state:
         if not state.get('paused') or state.get('decision_id') != decision_id:
             raise ValueError('Pause changed; inspect the current incident before resuming')
         if problem := disk_problem():
             raise ValueError(problem)
-        continuations(directory, state, reason)
+        continuations(tx, directory, state, reason)
         state.update(paused=False, resumed=now(), coordinator_intervention=reason)
     close(directory, decision_id)
 

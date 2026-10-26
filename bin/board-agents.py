@@ -4,7 +4,10 @@
 Usage:
   board-agents.py start ID --description TEXT [--package P ...] [--kind update|review|pr|...] [--force]
   board-agents.py note ID TEXT
-  board-agents.py done ID [--next]           mark finished; --next also prints the agents to start now
+  board-agents.py done ID [--outcome done|needs-input|blocked|failed] [--next-action TEXT] [--summary TEXT] [--next]
+                                             mark finished; --outcome: the verified result of a queued
+                                             contract job (an event waits for it); --next also prints the
+                                             agents to start now
   board-agents.py list                       running agents
   board-agents.py slots                      free places: AGENT_CONCURRENCY minus running agents
   board-agents.py enqueue ID --description TEXT --prompt-file F [--package P ...] [--kind K]
@@ -158,7 +161,8 @@ def decision_ref(directory, ident):
 def take(directory, max_start=None):
     """Move queued jobs that fit into the free places into agents.json; return them."""
     taken = []
-    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'agent'), board_ledger.ledger(directory) as tx:
+    with board_queue.ownership(directory, 'agent'), board_ledger.ledger(directory) as tx, \
+            board_queue_health.guard(directory, tx) as health:
         agents = board_ledger.agents_view(tx)
         free = limit() - len(running(agents))
         reason = busy_host()
@@ -190,10 +194,24 @@ def take(directory, max_start=None):
                         if hashlib.sha256(payload).hexdigest() != job.get('snapshot_sha256'):
                             raise ValueError('snapshot evidence hash mismatch; refusing dispatch')
                         job = dict(job, input_snapshots=json.loads(payload))
-                    job = dict(job, prompt=dispatcher.prompt_for(job), model=job['contract']['model'])
+                    job = dict(job, prompt=dispatcher.prompt_for(job) + session_finish(job),
+                               model=session_model(job['contract']), type='general-purpose')
                 taken.append(job)
                 occupied.update(job.get('packages', []))
     return taken
+
+
+def session_model(spec):
+    """A Claude model for a contract written for the dispatcher (docs/instructions/board-agents.md)."""
+    return 'sonnet' if spec.get('reasoning_effort', 'low') == 'low' else 'opus'
+
+
+def session_finish(job):
+    """How a session agent reports the result the dispatcher reads from result.json."""
+    return (f'\n\nYou run in the main Claude session, not in codex: ignore the JSON result file. '
+            f'Finish with exactly one command: python3 {ROOT}/scripts/board-agents.py done {job["id"]} '
+            '--outcome done|needs-input|blocked|failed --summary "WHAT WAS DONE (Russian)" '
+            '--next-action "NEXT ACTION (Russian; the JSON object for a diagnostic)".')
 
 
 def show(jobs, as_json, prompt_dir=None):
@@ -234,6 +252,10 @@ def main():
     done = sub.add_parser('done')
     done.add_argument('id')
     done.add_argument('--next', action='store_true')
+    done.add_argument('--outcome', choices=('done', 'needs-input', 'blocked', 'failed'),
+                      help='verified result of the job (a board event waits for it)')
+    done.add_argument('--summary', help='what was done (default: the last note)')
+    done.add_argument('--next-action', default='', help='what remains; a diagnostic writes its JSON here')
     done.add_argument('--json', action='store_true')
     done.add_argument('--max-start', type=int, help='maximum jobs to take with --next, including review/research')
     sub.add_parser('list')
@@ -392,7 +414,10 @@ def main():
                 board_ledger.transition(tx, args.id, 'queued', 'claimed', executor='claude-session', claimed_at=None)
                 row = board_ledger.transition(tx, args.id, 'claimed', 'running', started_at=None)
             if row['state'] == 'running':
-                board_ledger.transition(tx, args.id, 'running', 'done', result={'summary': row.get('note', '')})
+                result = {'summary': args.summary or row.get('note', '')}
+                if args.outcome:  # without it a session agent reports no verified outcome
+                    result.update(status=args.outcome, next_action=args.next_action)
+                board_ledger.transition(tx, args.id, 'running', args.outcome or 'done', result=result)
         else:
             if not row or row['state'] in ('queued', 'dropped'):
                 sys.exit(f'no agent {args.id}')

@@ -1,28 +1,57 @@
-"""Explicitly enabled durable board-event execution. Preview output is never authority."""
+"""Board events in the job ledger: one bounded path per event (docs/design/2026-10-26-job-ledger.md).
+
+A line of review-events.jsonl that has a handler becomes the ledger event SHA with one job at a time:
+
+  open --start--> running --job done--> done
+                     |--- needs-input ---> waiting-human (the worker's own question)
+                     `--- blocked/failed --> diagnostic job --> safe: resume job
+                                                            --> a user decision: waiting-human
+                                                            --> an automation fault: repair
+  waiting-human --answer--> resume (continue; an answer to the worker) | diagnostic (a free answer)
+                            | deferred (defer)
+
+Without answers an event gets at most one diagnostic and one resume (board_ledger budgets); every
+answer is accepted once and buys one more step. A line without a handler belongs to the main session
+(state session: board-events.py shows it until `seen`); repair wakes the main session too: it fixes
+the automation, then `retry` or `close`. External evidence (a posted reply, a finished order) closes
+an event (board_event_resolution). Jobs go to whoever owns the queue: the dispatcher (codex) or the
+main session (board-agents.py owner agent; it takes them with next and reports done --outcome).
+
+  board-event-execution.py enable|disable|status
+  board-event-execution.py retry EVENT [--package NAME] [--note TEXT]   one more attempt (operator)
+  board-event-execution.py close EVENT --reason TEXT                    finished by other means
+  board-event-execution.py link-branch JOB TARGET_TASK... [--apply]     existing branch tasks own it
+EVENT is a SHA (or its prefix) or a line number of review-events.jsonl.
+"""
 import argparse
-import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import settings
-from jsonstore import locked
+import board_ledger
+import worker_prompts
 from board_event_preview import REPO, digest, event_lines, module
 from board_dispatcher_service import journal_json, journal_usage, now
-from board_event_resolution import reconcile
-from board_event_triage import advance as advance_triage
-import worker_prompts
-import board_queue
+from board_worker_evidence import summary as worker_summary
 
-LIVE = {'intent', 'queued', 'running', 'reserved'}
-TRUST_FAILURE = 'Not inside a trusted directory and --skip-git-repo-check was not specified.'
-ARG0_WARNING = 'WARNING: failed to clean up stale arg0 temp dirs: Directory not empty (os error 39)'
+UNHANDLED = 'No authorized deterministic handler for this event kind'
+# make_contract reasons meaning the request is gone or owned elsewhere: nothing left to do
+SETTLED = ('superseded', 'no longer actionable', 'attached to existing work', 'already has a PR', 'no longer matches')
+CONTINUE = 'Указанное действие выполнено / сведения добавлены — продолжить после проверки'
+DEFER = 'Отложить это событие'
+BRANCH_PLAN = 'Перенести в p11 и c11f1'
+SCOPE_DECISION = 'rework-scope-'
+CONTINUATION_DECISIONS = ('blocker-', SCOPE_DECISION, 'package-scope-', 'branch-plan-')
+EXEC, DIAGNOSE, RESUME = 'exec', 'diagnose', 'resume'
+TEXT = 600  # excerpts kept in an event row; the full texts stay in the job evidence
 
 
 class PackageReserved(ValueError):
-    """Temporary package exclusion; defer without consuming the event."""
+    """Temporary package exclusion; the event waits without spending anything."""
 
 
 def atomic(path, value):
@@ -34,11 +63,6 @@ def atomic(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     temporary.replace(path)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def root(queue):
@@ -57,68 +81,33 @@ def config(queue):
     return value
 
 
-def records(queue):
-    result = {}
-    for path in sorted(root(queue).glob('receipts/*.json')):
-        value = json.loads(path.read_text())
-        if (not isinstance(value, dict) or value.get('sha256') != path.stem
-                or not re.fullmatch('[0-9a-f]{64}', path.stem)
-                or value.get('status') not in LIVE | {'done', 'blocked', 'failed', 'linked'}):
-            raise ValueError('Invalid execution receipt; refusing execution')
-        result[path.stem] = value
-    return result
-
-
-def save(queue, record):
-    atomic(root(queue) / 'receipts' / (record['sha256'] + '.json'), record)
-
-
 def enable(queue, enabled):
-    with locked(root(queue) / 'control.json', {}) as control:
-        value = config(queue)
-        if not (root(queue) / 'config.json').exists():
-            watcher = journal_json(queue, queue / 'evidence/events-watch.json', {})
-            baseline = watcher.get('seen', 0)
-            if type(baseline) is not int or baseline < 0:
-                raise ValueError('Invalid event cursor')
-            value['baseline'] = baseline
-        value.update(enabled=enabled, updated=now())
-        atomic(root(queue) / 'config.json', value)
-        control['updated'] = now()
+    value = config(queue)
+    if not (root(queue) / 'config.json').exists():
+        watcher = journal_json(queue, queue / 'evidence/events-watch.json', {})
+        baseline = watcher.get('seen', 0)
+        if type(baseline) is not int or baseline < 0:
+            raise ValueError('Invalid event cursor')
+        value['baseline'] = baseline
+    value.update(enabled=enabled, updated=now())
+    atomic(root(queue) / 'config.json', value)
     return value
 
 
-def capacity_full(queue, saved, dispatcher):
-    ids = {r['id'] for name in ('agents.json', 'agent-queue.json')
-           for r in dispatcher.agents.running(journal_json(queue, queue / name, []))
-           if name == 'agents.json' or board_queue.ready(r)}
-    # An intent is not yet work: counting intents lets several of them block
-    # each other forever. Queued, running and reserved jobs take the places.
-    for record in saved.values():
-        if record['status'] in LIVE - {'intent'} and board_queue.ready(record):
-            ids.add(record['job_id'])
-        # Completed/superseded requests cannot reserve capacity through stale
-        # diagnostic intents. Actual queued/running jobs are counted above.
-        if record['status'] == 'done':
-            continue
-        triage = record.get('triage') or {}
-        for item in (triage, triage.get('repair') or {}, triage.get('runtime_preflight') or {}):
-            if item.get('status') == 'queued' and item.get('job_id'):
-                path = dispatcher.job_dir(queue, item['job_id'])
-                state = journal_json(queue, path / 'state.json', {})
-                receipt = journal_json(queue, path / 'receipt.json', {})
-                if state.get('finished') and receipt.get('finished'):
-                    continue
-                ids.add(item['job_id'])
-    return len(ids) >= dispatcher.agents.limit()
+def migrated(queue, tx):
+    """The receipts of the old executor must be moved first (board-ledger-migrate.py --events)."""
+    if (root(queue) / 'receipts').is_dir() and not tx.meta('events_migrated'):
+        raise board_ledger.board_ledger_store.LedgerCorrupt(f'{queue}: events not migrated to the job ledger yet')
 
 
-SCOPE_DECISION = 'rework-scope-'
-CONTINUATION_DECISIONS = ('blocker-', SCOPE_DECISION, 'package-scope-')
+def reserved(tx):
+    """Packages held by queued or running jobs."""
+    return {p for r in tx.jobs() if r['state'] == 'queued' or r['state'] in board_ledger.ACTIVE
+            for p in r.get('packages', [])}
 
 
-def scope_decision_id(record):
-    return SCOPE_DECISION + record['sha256'][:24]
+def scope_decision_id(sha):
+    return SCOPE_DECISION + sha[:24]
 
 
 def rework_names(queue, event):
@@ -132,12 +121,12 @@ def instruction_package(queue, event):
 
     Only the user's own text answer to a question about exactly one package
     counts. Answers to continuation questions (with a source event) belong to
-    that event's triage, never to a new job.
+    that event, never to a new job.
     """
     packages = event.get('packages') or []
     ident = str(event.get('id') or '')
     if not event.get('text') or len(packages) != 1 or ident.startswith(CONTINUATION_DECISIONS):
-        raise ValueError('No authorized deterministic handler for this event kind')
+        raise ValueError(UNHANDLED)
     decision = next((d for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
                      if d.get('id') == ident), {})
     if decision.get('source_event') or decision.get('answer_text') != event['text']:
@@ -145,7 +134,8 @@ def instruction_package(queue, event):
     return packages[0]
 
 
-def make_contract(queue, record, *, check_reservations=True):
+def make_contract(queue, record, *, check_reservations=True, busy=None):
+    """The dispatcher contract of RECORD (see record()); BUSY: packages other jobs hold."""
     event = record['event']
     kind, package = event.get('kind'), event.get('package')
     if kind == 'upstream-pr':
@@ -167,21 +157,11 @@ def make_contract(queue, record, *, check_reservations=True):
         names = rework_names(queue, event)
         card = next((r for r in journal_json(queue, queue / 'review-board.json', {}).get('tasks', [])
                      if str(r.get('task')) == str(event['task'])), {})
-        scope = next((d for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
-                      if d.get('id') == scope_decision_id(record)), {})
-        override = record.get('source_override')
-        if override:
-            choices = journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
-            choice = next((d for d in choices if d.get('id') == override.get('decision_id')), {})
-            if (choice.get('source_event') != record['sha256'] or choice.get('task') != event['task']
-                    or any(choice.get(k) != override.get(k) for k in ('answer', 'answer_text', 'answered_at'))
-                    or override.get('package') not in names):
-                raise ValueError('Answered source-package choice changed; fresh review required')
-            package = override['package']
-        elif scope.get('answer') in names:
-            package = scope['answer']
-        if package:
-            pass
+        choice = record.get('package_choice')  # the package chosen on the board or by `retry --package`
+        if choice:
+            if choice not in names:
+                raise ValueError(f'Chosen package {choice} is not on the task card')
+            package = choice
         elif len(names) == 1:
             package = names[0]
         elif len(card.get('dirs') or []) == 1:
@@ -194,11 +174,11 @@ def make_contract(queue, record, *, check_reservations=True):
                 package = candidate
     if not isinstance(package, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', package):
         raise ValueError('Missing unambiguous package scope')
-    for filename in ('agents.json', 'agent-queue.json'):
-        reservations = journal_json(queue, queue / filename, [])
-        if not isinstance(reservations, list) or any(not isinstance(row, dict) for row in reservations):
-            raise ValueError('Invalid package reservation accounting')
-        if check_reservations and any(not row.get('done') and package in (row.get('packages') or []) for row in reservations):
+    if check_reservations:
+        if busy is None:
+            with board_ledger.snapshot(queue) as view:
+                busy = reserved(view)
+        if package in busy:
             raise PackageReserved('Package already reserved by existing work; preserve reservation and inspect original job')
     if kind == 'rework':
         requests = []
@@ -303,346 +283,569 @@ def make_contract(queue, record, *, check_reservations=True):
             'packages': [package]}
 
 
+def record(row, job=None):
+    """The view of an event the handlers take (make_contract, worker_prompts)."""
+    return {'sha256': row['sha'], 'line': row['line'], 'event': row['event'],
+            'job_id': job or exec_id(row['sha']), 'package_choice': row.get('package_choice')}
+
+
+def exec_id(sha):
+    return 'event-exec-' + sha[:40]
+
+
+def label(row):
+    event = row['event']
+    return str(event.get('package') or event.get('task') or row['line'])
+
+
+def attempt(row):
+    """The last job that worked on the request itself (not a diagnostic)."""
+    return next((j for j in reversed(row['jobs']) if not j.startswith('event-diagnose-')), None)
+
+
+class Context:
+    """One tick: the transaction, the board as read once, and what to do after the commit."""
+
+    def __init__(self, queue, tx, dispatcher, enabled):
+        self.queue, self.tx, self.dispatcher, self.enabled = queue, tx, dispatcher, enabled
+        self.board = journal_json(queue, queue / 'review-board.json', {})
+        self.decisions = self.board.get('decisions', [])
+        self.asks, self.closes, self.after = [], [], []
+
+    def decision(self, ident):
+        return next((d for d in self.decisions if d.get('id') == ident), None)
+
+    def job(self, ident):
+        return self.tx.job(ident) or next((r for r in board_ledger.archived(self.queue) if r['id'] == ident), None)
+
+    def save(self, row):
+        board_ledger.save_event(self.tx, row)
+
+
+def new_job_id(ctx, row, step):
+    sha = row['sha']
+    base = {EXEC: exec_id(sha), DIAGNOSE: f'event-diagnose-{sha[:24]}', RESUME: f'event-resume-{sha[:32]}'}[step]
+    n = len(row['jobs']) + 1
+    ident = base if step == EXEC and not row['jobs'] else f'{base}-{n}'
+    while ctx.tx.job(ident) or (ctx.queue / 'evidence/cli-jobs' / ident).exists():
+        n += 1
+        ident = f'{base}-{n}'
+    return ident
+
+
+def question(ctx, row, kind, title, text, options=(CONTINUE, DEFER), source_job=None, args=(), reason=None):
+    """Ask on the board (after the commit) and wait; KIND tells answer() what the answer means."""
+    event = row['event']
+    ident = f'blocker-{row["sha"][:24]}-{len(row["jobs"])}-{len(row["answers"])}'
+    if kind == 'scope':
+        ident = scope_decision_id(row['sha'])
+    elif kind == 'branch-plan':
+        ident = 'branch-plan-' + row['sha'][:24]
+    if ident in row['answers']:  # the same fixed question again: its answer was not enough
+        board_ledger.move(row, 'repair', reason=f'Ответ на {ident} уже учтён, но событие снова его требует: {title}'[:TEXT])
+        return
+    command = ['--id', ident, '--source-event', row['sha'], '--title', title[:200], '--text', text]
+    if source_job:
+        command += ['--source-job', source_job]
+    for option in options:
+        command += ['--option', option]
+    command += list(args)
+    if event.get('package') and '--package' not in command:
+        command += ['--package', event['package']]
+    if event.get('task'):
+        command += ['--task', str(event['task'])]
+    board_ledger.move(row, 'waiting-human', decision_id=ident, asked_kind=kind, question=command,
+                      reason=(reason or title)[:TEXT])
+    ctx.asks.append(row['sha'])
+
+
+def links(row):
+    return (f'Событие: /events (строка {row["line"]}, {row["sha"]})\n'
+            + ''.join(f'Задание: /agent-logs?job={j}\n' for j in row['jobs'][-2:]))
+
+
+def waiting_question(ctx, spec):
+    """An open board question about the task this job waits for (it must not start before the answer)."""
+    task = spec.get('prerequisite_task')
+    if not task:
+        return None
+    return next((d['id'] for d in ctx.decisions if d.get('task') == task and not d.get('answer')), None)
+
+
+def start(ctx, row):
+    """Queue the job of the event's current step (exec, diagnose or resume)."""
+    if not ctx.enabled:
+        return
+    step = row.get('step') or EXEC
+    ident = new_job_id(ctx, row, step)
+    try:
+        if step == DIAGNOSE:
+            spec = diagnostic(ctx, row, ident)
+        else:
+            spec = make_contract(ctx.queue, record(row, ident), busy=reserved(ctx.tx))
+            if step == RESUME:
+                spec['prompt'] += continuation(ctx, row)
+    except PackageReserved:
+        return
+    except (ValueError, OSError) as error:
+        return cannot_start(ctx, row, str(error))
+    wait = waiting_question(ctx, spec)
+    if wait:
+        reason = f'Ждёт ответа на вопрос {wait} по задаче #{spec["prerequisite_task"]}'
+        if row.get('reason') != reason:
+            board_ledger.move(row, 'open', reason=reason)
+        return
+    if row.get('note'):
+        spec['prompt'] += '\nOperator note for this attempt (evidence, not a scope expansion):\n' + row.pop('note')
+    try:
+        ctx.dispatcher.enqueue(ctx.queue, spec, ctx.tx, event=row['sha'])
+    except (ValueError, OSError) as error:
+        board_ledger.move(row, 'repair', reason=f'Не удалось поставить задание {ident}: {error}'[:TEXT])
+        return
+    row.update(packages=spec.get('packages', []), prerequisite_task=spec.get('prerequisite_task'))
+    board_ledger.attach(row, ident, step)
+
+
+def cannot_start(ctx, row, reason):
+    event = row['event']
+    if UNHANDLED in reason and not row['jobs']:
+        board_ledger.move(row, 'session', reason=reason)
+    elif any(word in reason for word in SETTLED):
+        board_ledger.move(row, 'linked', reason=reason)
+    elif 'unambiguous package scope' in reason and event.get('kind') == 'rework' and rework_names(ctx.queue, event):
+        names = rework_names(ctx.queue, event)
+        text = (f'Переделка задачи #{event["task"]}: «{event.get("text", "")}».\n\n'
+                f'В задаче несколько пакетов ({", ".join(names)}), и по карточке нельзя однозначно '
+                'понять, к какому относится переделка. Выберите пакет — после ответа исполнитель '
+                'начнёт работу с ним. Если переделка не про изменение пакета (например, «запусти» '
+                'задачу) — отложите событие и сделайте это кнопкой на странице задачи.')
+        question(ctx, row, 'scope', f'Переделка #{event["task"]}: какой пакет?', text, (*names, DEFER),
+                 args=[a for name in names for a in ('--package', name)])
+    elif 'exact operator scope choice' in reason and event.get('kind') == 'branch-bug-sends':
+        targets = ', '.join(f'{m.get("package")} в {m.get("branch")}' for m in event.get('missing', []))
+        text = (f'Задача #{event.get("task")} собрана в Sisyphus; в ветках не хватает: {targets}.\n\n'
+                f'«{BRANCH_PLAN}» — перенести исправление (test-only задачи, без коммита).')
+        question(ctx, row, 'branch-plan', f'Перенос #{event.get("task")} в ветки', text, (BRANCH_PLAN, DEFER))
+    else:
+        text = (f'Не удалось начать работу по событию: {reason}\n\n{links(row)}\n'
+                f'«{CONTINUE}» — попробовать снова, когда причина устранена.')
+        question(ctx, row, 'start', f'Не начато: {label(row)}', text)
+
+
+def job_result(queue, job):
+    """The full result of a finished job: result.json of a dispatcher job, else its ledger result."""
+    directory = job.get('cli_directory')
+    if directory:
+        try:
+            value = json.loads((Path(directory) / 'result.json').read_text())
+            if isinstance(value, dict):
+                return value
+        except (OSError, ValueError):
+            pass
+    return job.get('result') or {}
+
+
+def worker_question(ctx, row, job):
+    """The newest board question the worker of JOB asked for this event."""
+    return next((d['id'] for d in reversed(ctx.decisions)
+                 if d.get('source_event') == row['sha'] and d.get('id') not in row['answers']
+                 and d.get('source_job') in (None, job)), None)
+
+
+def follow(ctx, row):
+    """A job works on the event: wait for it, then take its result."""
+    ident = row['jobs'][-1]
+    job = ctx.job(ident)
+    if job is None:
+        board_ledger.move(row, 'repair', reason=f'Задание {ident} не найдено в журнале')
+        return
+    if job['state'] == 'queued':
+        wait = waiting_question(ctx, job.get('contract') or {})
+        if wait:  # the job's source task got a question: the job leaves the queue until the answer
+            board_ledger.transition(ctx.tx, ident, 'queued', 'dropped')
+            board_ledger.move(row, 'open', reason=f'Ждёт ответа на вопрос {wait}')
+        return
+    if job['state'] == 'dropped':
+        board_ledger.move(row, 'deferred', reason=f'Задание {ident} снято с очереди вручную')
+        return
+    if job['state'] not in board_ledger.FINISHED:
+        return
+    result = job_result(ctx.queue, job)
+    summary = str(result.get('summary') or '')[:TEXT]
+    if row.get('step') == DIAGNOSE:
+        diagnosed(ctx, row, job, result)
+    elif job['state'] == 'done':
+        board_ledger.move(row, 'done', reason=summary or 'done')
+    elif job['state'] == 'needs-input':
+        asked = worker_question(ctx, row, ident)
+        if asked:
+            board_ledger.move(row, 'waiting-human', decision_id=asked, asked_kind='worker', reason=summary)
+        else:
+            text = f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}\n\n{links(row)}'
+            question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, source_job=ident, reason=summary)
+    else:
+        failed(ctx, row, summary or job['state'])
+
+
+def failed(ctx, row, reason):
+    if board_ledger.can_diagnose(row):
+        board_ledger.spend(row, 'diagnostics')
+        board_ledger.move(row, 'open', step=DIAGNOSE, reason=reason)
+        start(ctx, row)
+        return
+    text = (f'Работа по событию не завершилась, а автоматическая проверка уже была. Новых '
+            f'автоматических запусков не будет.\n\nПоследняя причина: {reason}\n\n{links(row)}\n'
+            f'«{CONTINUE}» — продолжить работу; свой ответ — ещё одна проверка с вашим ответом.')
+    question(ctx, row, 'blocker', f'Проверка исчерпана: {label(row)}', text, source_job=attempt(row))
+
+
+def diagnosis(state, result):
+    """The diagnostic JSON of next_action (see .claude/agents/board-blocker.md), or None."""
+    try:
+        value = json.loads(result.get('next_action') or '')
+    except (TypeError, ValueError):
+        return None
+    if (state not in ('done', 'needs-input', 'blocked') or not isinstance(value, dict)
+            or type(value.get('safe_to_resume')) is not bool
+            or (value['safe_to_resume'] and state != 'done')
+            or any(not isinstance(value.get(k), str) or not value[k].strip() for k in ('reason', 'intervention'))
+            or value.get('intervention_owner', 'internal') not in ('internal', 'user')
+            or not isinstance(value.get('evidence'), list) or not value['evidence']):
+        return None
+    return value
+
+
+def diagnosed(ctx, row, job, result):
+    value = diagnosis(job['state'], result)
+    authorized = row.pop('authorized', False)
+    if value is None:
+        text = (f'Автоматическая проверка не вернула разбора: {str(result.get("summary") or job["state"])[:TEXT]}'
+                f'\n\n{links(row)}\n«{CONTINUE}» — продолжить работу; свой ответ — ещё одна проверка.')
+        question(ctx, row, 'blocker', f'Проверка не удалась: {label(row)}', text, source_job=attempt(row))
+        return
+    row['diagnosis'] = {'safe_to_resume': value['safe_to_resume'], 'owner': value.get('intervention_owner', 'internal'),
+                        'reason': value['reason'][:TEXT], 'intervention': value['intervention'][:TEXT],
+                        'evidence': [str(item)[:200] for item in value['evidence'][:8]]}
+    if value['safe_to_resume'] and (authorized or board_ledger.can_resume(row)):
+        if not authorized:
+            board_ledger.spend(row, 'resumes')
+        board_ledger.move(row, 'open', step=RESUME, reason=value['reason'][:TEXT])
+        start(ctx, row)
+    elif value['safe_to_resume'] or value.get('intervention_owner') == 'user':
+        text = (f'{value["reason"]}\nНужно: {value["intervention"]}\n{links(row)}'
+                + '\n'.join(str(item) for item in value['evidence'][:8])
+                + f'\n\n«{CONTINUE}» — продолжить работу после проверки актуальности запроса; '
+                'полномочия и ACL не расширяются.')
+        question(ctx, row, 'blocker', f'Заблокировано: {label(row)}', text, source_job=attempt(row))
+    else:
+        board_ledger.move(row, 'repair', reason=value['reason'][:TEXT])
+
+
+def answer(ctx, row):
+    """A board question of the event got an answer: it buys exactly one more step."""
+    if row.get('question'):
+        return  # not on the board yet: ask() puts it there after the commit
+    ident = row.get('decision_id')
+    decision = ctx.decision(ident)
+    if decision is None:
+        board_ledger.move(row, 'deferred', reason=f'Вопрос {ident} снят с доски без ответа')
+        return
+    if not decision.get('answer') or not board_ledger.grant(row, ident):
+        return
+    row['answer'] = {k: str(decision[k])[:TEXT] for k in ('id', 'answer', 'answer_text') if decision.get(k)}
+    kind = row.pop('asked_kind', 'blocker')
+    note = f'Ответ на доске: {decision["answer"]}'[:TEXT]
+    if decision['answer'] == DEFER:
+        board_ledger.move(row, 'deferred', reason=note)
+        return
+    if kind == 'scope':
+        row['package_choice'] = decision['answer']
+        board_ledger.move(row, 'open', step=EXEC, reason=note)
+    elif kind in ('start', 'branch-plan'):
+        board_ledger.move(row, 'open', reason=note)  # the same step again: its contract reads the answer
+    elif decision['answer'] == CONTINUE or kind == 'worker':
+        board_ledger.move(row, 'open', step=RESUME, reason=note)
+    else:  # a free answer to our question: one more diagnostic with it, then a resume if it is safe
+        board_ledger.spend(row, 'diagnostics')
+        row['authorized'] = True
+        board_ledger.move(row, 'open', step=DIAGNOSE, reason=note)
+    start(ctx, row)
+
+
+def continuation(ctx, row):
+    previous = attempt(row)
+    summary = {}
+    if previous:
+        job = ctx.job(previous) or {}
+        summary = {k: str(v)[:TEXT] for k, v in job_result(ctx.queue, job).items() if k in ('status', 'summary', 'next_action')}
+    context = {'previous_job': previous, 'previous_result': summary, 'diagnosis': row.get('diagnosis'),
+               'answer': row.get('answer'), 'answer_path': str(ctx.queue / 'review-board.json')}
+    return ('\nThis continues the request after an earlier attempt. Recheck the current state before any '
+            'mutation; never repeat a submission, publication or message the earlier attempt already made. '
+            f'Its evidence: {ctx.queue}/evidence/cli-jobs/{previous} (do not dump whole traces). Read complete '
+            f'records with python3 {REPO}/scripts/board-context.py --event SHA or --decision ID; excerpts are '
+            'not authority.\n' + json.dumps(context, ensure_ascii=False))
+
+
+def diagnostic(ctx, row, ident):
+    event, queue = row['event'], ctx.queue
+    previous = attempt(row)
+    context = {'event': {k: str(event[k])[:160] for k in ('kind', 'package', 'task', 'id', 'user') if event.get(k)},
+               'event_line': row['line'], 'event_path': str(queue / 'review-events.jsonl'),
+               'reason': str(row.get('reason', ''))[:TEXT], 'previous_job': previous,
+               'answer': row.get('answer'), 'history_directory': str(REPO / 'history'),
+               'board_file': str(queue / 'review-board.json'),
+               'ftbfs_requests_file': str(queue / 'evidence/ftbfs-fix.json')}
+    try:
+        current = make_contract(queue, record(row, previous), check_reservations=False)
+    except (ValueError, OSError) as error:
+        context['current_request_validation'] = {'valid': False, 'reason': str(error)}
+    else:
+        context['current_request_validation'] = {'valid': True, 'packages': current.get('packages')}
+    directory = queue / 'evidence/cli-jobs' / str(previous)
+    if previous and directory.is_dir():
+        context['worker_evidence'] = {k: v for k, v in worker_summary(directory).items() if k != 'commands'}
+    return {'id': ident, 'description': f'{label(row)}: проверка причины блокировки',
+            'cwd': str(REPO), 'role_file': str(REPO / '.claude/agents/board-blocker.md'),
+            'prompt': 'Diagnose why this board event stopped. Read the diagnostic role first. '
+                      f'Queue {queue}; previous attempt evidence {queue}/evidence/cli-jobs/{previous}. '
+                      'Inspect current facts, do not merely repeat the old error. No mutation or retry. '
+                      'Use the bounded worker_evidence first; never dump raw events.jsonl or whole request '
+                      'or history files. Read the full current request and the operator answer by exact ID '
+                      'before deciding. The host prepares missing package checkouts itself (rpmgp -g) and '
+                      'passes --skip-git-repo-check: a missing checkout or a trusted-directory error alone '
+                      'is no blocker. Environment failures (disk, network, hasher, permissions) are checked '
+                      'by the host probes, not by you. Set intervention_owner "user" only for a decision '
+                      'only the user can make; a fault of the automation is "internal". '
+                      'Return next_action JSON exactly as required by the role.\n'
+                      + json.dumps(context, ensure_ascii=False),
+            'model': 'gpt-6-luna', 'reasoning_effort': 'low', 'sandbox': 'workspace-write',
+            'diagnostic_source': {'job_id': previous, 'event': row['sha']},
+            'allowed_scope': ['Read-only diagnosis of this event and its previous attempt; no external mutations.'],
+            'input_artifacts': [str(queue / 'review-events.jsonl')],
+            'expected_outcome': 'Verified blocker, concrete intervention and evidence; strict diagnostic JSON.',
+            'packages': [event['package']] if event.get('package') else row.get('packages', [])}
+
+
+def advance(ctx, row):
+    state = row['state']
+    if state == 'open':
+        start(ctx, row)
+    elif state == 'running':
+        follow(ctx, row)
+    elif state == 'waiting-human':
+        answer(ctx, row)
+    # repair, deferred, done, linked, session: an operator command or resolve() moves them
+
+
+def scan(ctx, baseline, done_by_board):
+    """New lines of review-events.jsonl become events (identical lines are one event)."""
+    from board_event_resolution import settle
+    known = {row['sha'] for row in ctx.tx.events()}
+    for number, raw in enumerate(event_lines(ctx.queue), 1):
+        if number <= baseline:
+            continue
+        sha = digest(raw)
+        if sha in known:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            event = {'kind': 'malformed'}
+        if not isinstance(event, dict):
+            event = {'kind': 'malformed'}
+        if event.get('kind') in done_by_board:
+            continue
+        known.add(sha)
+        row = board_ledger.new_event(sha, line=number, event=event, kind=event.get('kind'),
+                                     package=event.get('package'), task=event.get('task'))
+        settle(ctx, row)  # a reminder, an answer to an event's own question, a repeated notification
+        ctx.save(row)
+
+
 def tick(queue):
     if not (root(queue) / 'config.json').exists():
         return
-    from board_queue_health import status as health_status
-    health = health_status(queue)
-    if health.get('paused'):
-        return
-    resumed = health.get('resumed_jobs', {})
+    cfg = config(queue)
     dispatcher = module('execution_dispatcher', 'board-dispatcher.py')
-    done = module('execution_events', 'board-events.py').DONE_BY_BOARD
-    with locked(root(queue) / 'control.json', {}) as control:
-        cfg = config(queue)
-        saved = records(queue)
-        reconcile(queue, saved, journal_json, save, now, settings.orders_file())
-        board_queue.reconcile_decision_waits(queue, saved, sys.modules[__name__])
-        # Only previously unhandled, never-started notifications can acquire a handler.
-        for record in saved.values():
-            if (cfg['enabled'] and record['status'] == 'blocked'
-                    and record['event'].get('kind') in ('branch-bug-due', 'security-branches', 'branch-bug-sends', 'upstream-pr')
-                    and record.get('reason') == 'No authorized deterministic handler for this event kind'
-                    and not record.get('contract')
-                    and not dispatcher.job_dir(queue, record['job_id']).exists()):
-                try:
-                    spec = dispatcher.contract(make_contract(queue, record))
-                except (ValueError, OSError):
-                    continue
-                record.update(status='intent', contract=spec, reason='Registered event handler available')
-                save(queue, record)
-        queued = journal_json(queue, queue / 'agent-queue.json', [])
-        active = journal_json(queue, queue / 'agents.json', [])
-        if (not isinstance(queued, list) or not isinstance(active, list)
-                or any(not isinstance(row, dict) for row in queued + active)):
-            raise ValueError('Invalid dispatcher accounting')
-        for record in saved.values():
-            # Follow operator-authorized environment continuations instead of diagnosing
-            # the old blocked attempt again and creating a second execution path.
-            while record['job_id'] in resumed:
-                old = record['job_id']
-                new = resumed[old]
-                job = next((row for row in queued + active if row.get('id') == new), {})
-                if not job.get('contract'):
-                    job = journal_json(queue, dispatcher.job_dir(queue, new) / 'job.json', {})
-                if not job.get('contract'):
-                    raise ValueError('Missing environment continuation contract: ' + new)
-                record.setdefault('prior_attempts', []).append({key: record[key] for key in
-                    ('job_id', 'status', 'reason', 'finished', 'triage') if key in record})
-                record.pop('triage', None)
-                record.pop('finished', None)
-                record.update(job_id=new, contract=job['contract'], status='queued',
-                              reason='Operator acknowledged environment repair; continuing preserved task')
-            if record['status'] not in LIVE:
-                continue
-            job = record['job_id']
-            directory = dispatcher.job_dir(queue, job)
-            state = journal_json(queue, directory / 'state.json', {})
-            if state.get('finished'):
-                status = state.get('status')
-                record.update(status='done' if status == 'done' else 'failed' if status == 'failed' else 'blocked',
-                              reason=state.get('summary') or state.get('next_action') or status, finished=now())
-            elif directory.exists() or any(r.get('id') == job for r in active):
-                record.update(status='reserved', reason='Reservation retained; live execution is not confirmed '
-                              'by this ledger. Inspect worker/service evidence; never automatically retry.')
-            elif any(r.get('id') == job for r in queued):
-                match = next(r for r in queued if r.get('id') == job)
-                if match.get('contract') != record['contract']:
-                    raise ValueError('Execution job ID collision')
-                record['status'] = 'queued'
-            elif record['status'] == 'intent' and not cfg['enabled']:
-                continue
-            elif record['status'] == 'intent':
-                # Durable intent precedes enqueue. Only absent, never-started work may be enqueued.
-                if capacity_full(queue, {k: r for k, r in saved.items() if r is not record}, dispatcher):
-                    continue
-                if record.get('recovery'):
-                    try:
-                        record['contract'] = dispatcher.contract(make_contract(queue, record))
-                    except PackageReserved:
-                        continue
-                    except (ValueError, OSError) as error:
-                        record.update(status='blocked', reason=str(error))
-                        save(queue, record)
-                        continue
-                dispatcher.enqueue(queue, record['contract'])
-                record['status'] = 'queued'
-            else:
-                record.update(status='blocked', reason='Reservation disappeared; manual inspection required, no retry')
-            save(queue, record)
-        reconcile(queue, saved, journal_json, save, now, settings.orders_file())
-        if not cfg['enabled']:
+    done_by_board = module('execution_events', 'board-events.py').DONE_BY_BOARD
+    from board_event_resolution import resolve
+    with board_ledger.ledger(queue) as tx:
+        migrated(queue, tx)
+        if board_ledger.gate(tx).get('paused'):
             return
-        advance_triage(queue, saved, dispatcher, sys.modules[__name__])
-        for number, raw in enumerate(event_lines(queue), 1):
-            if number <= cfg['baseline']:
-                continue
-            fingerprint = digest(raw)
-            if fingerprint in saved:
-                continue
-            try:
-                event = json.loads(raw)
-            except ValueError:
-                event = {'kind': 'malformed'}
-            if not isinstance(event, dict):
-                event = {'kind': 'malformed'}
-            if event.get('kind') in done:
-                continue
-            record = {'sha256': fingerprint, 'line': number, 'captured': now(), 'event': event,
-                      'job_id': 'event-exec-' + fingerprint[:40], 'status': 'blocked'}
-            if event.get('kind') == 'decision' and str(event.get('id', '')).startswith('queue-health-'):
-                record.update(status='linked', reason='Queue environment decision handled by deterministic health gate')
-            elif event.get('kind') == 'stuck':
-                record.update(status='linked', reason='Reminder only; original work retains its reservation',
-                              links=[{k: item[k] for k in ('line', 'job', 'task', 'order') if k in item}
-                                     for item in event.get('items', []) if isinstance(item, dict)])
-            else:
-                try:
-                    record['contract'] = make_contract(queue, record)
-                    record['status'] = 'intent'
-                except PackageReserved:
-                    continue
-                except (ValueError, OSError) as error:
-                    record['reason'] = str(error)
-            if record['status'] == 'intent' and capacity_full(queue, saved, dispatcher):
-                continue
-            save(queue, record)
-            saved[fingerprint] = record
-            if record['status'] == 'intent':
-                # A crash here is recovered by the next scan using the identical contract and ID.
-                dispatcher.enqueue(queue, record['contract'])
-                record['status'] = 'queued'
-                save(queue, record)
-        reconcile(queue, saved, journal_json, save, now, settings.orders_file())
-        control['updated'] = now()
+        ctx = Context(queue, tx, dispatcher, cfg['enabled'])
+        if ctx.enabled:
+            scan(ctx, cfg['baseline'], done_by_board)
+        for row in sorted(tx.events(), key=lambda r: r['line']):
+            if row['state'] in ('open', 'running', 'waiting-human'):
+                before = json.dumps(row, sort_keys=True)
+                advance(ctx, row)
+                if json.dumps(row, sort_keys=True) != before:  # an idle tick writes nothing
+                    ctx.save(row)
+        resolve(ctx)
+        unasked = [r['sha'] for r in tx.events() if r.get('question')]
+    for sha in dict.fromkeys(ctx.asks + unasked):
+        ask(queue, sha)
+    for ident in ctx.closes:
+        close_question(queue, ident)
+    for action in ctx.after:
+        action()
 
 
-def startup_failure(queue, record, dispatcher):
-    """Require positive pre-session failure evidence, not merely missing usage."""
-    if (record['status'] != 'failed' or record.get('prior_attempts')
-            or record['event'].get('kind') not in {'ftbfs-fix', 'build-order', 'rework'}):
-        raise ValueError('Only original failed package startup attempts may be recovered')
-    ident = dispatcher.identifier(record['job_id'])
-    directory = dispatcher.job_dir(queue, ident)
-    job = json.loads((directory / 'job.json').read_text())
-    state = json.loads((directory / 'state.json').read_text())
-    receipt = json.loads((directory / 'receipt.json').read_text())
-    worker = json.loads((directory / 'worker.json').read_text())
-    if (job.get('id') != ident or job.get('contract') != record.get('contract')
-            or job.get('executor') != dispatcher.EXECUTOR
-            or state.get('id') != ident or state.get('status') != 'failed'
-            or type(state.get('exit_code')) is not int or state['exit_code'] != 1
-            or type(receipt.get('exit_code')) is not int or receipt['exit_code'] != 1
-            or not receipt.get('finished') or receipt['finished'] != state.get('finished')
-            or not receipt.get('started') or not worker.get('pid')
-            or any(receipt.get(key) != value for key, value in worker.items())
-            or state.get('thread_id') or state.get('turn_usage')
-            or state.get('artifacts') or state.get('checks')):
-        raise ValueError('Inconsistent or model-started completion evidence')
-    spec = job['contract']
-    package_root = settings.path('PACKAGE_ROOT')
-    if (spec.get('authorized_actions') != ['package-build'] or not package_root
-            or Path(spec['cwd']).resolve() != package_root.resolve()):
-        raise ValueError('Failed contract is outside the corrected package-root launch scope')
-    command = dispatcher.argv_for(job, directory, 'codex')
-    if '--skip-git-repo-check' not in command:
-        raise ValueError('Package-root launcher fix is unavailable')
-    command.remove('--skip-git-repo-check')
-    if '--add-dir' in command:
-        index = command.index('--add-dir')
-        del command[index:index + 2]  # the historical launcher also lacked the board workspace
-    if receipt.get('argv') != command or worker.get('argv') != command:
-        raise ValueError('Unexpected failed worker command')
-    if ((directory / 'events.jsonl').read_bytes() or (directory / 'result.json').exists()
-            or (directory / 'stderr.log').read_text().splitlines() not in
-            ([TRUST_FAILURE], [ARG0_WARNING, TRUST_FAILURE])):
-        raise ValueError('Not an unambiguous trusted-directory startup failure')
-    lines = event_lines(queue)
-    number = record['line']
-    if (type(number) is not int or number < 1 or number > len(lines)
-            or digest(lines[number - 1]) != record['sha256']
-            or json.loads(lines[number - 1]) != record['event']):
-        raise ValueError('Original event evidence changed or disappeared')
-    active = journal_json(queue, queue / 'agents.json', [])
-    owners = [row for row in active if isinstance(row, dict) and row.get('id') == ident]
-    if (len(owners) != 1 or owners[0].get('executor') != dispatcher.EXECUTOR
-            or owners[0].get('done') != receipt['finished'] or owners[0].get('outcome') != 'failed'):
-        raise ValueError('Original failed reservation is not confirmed released')
+def board_decision(*args):
+    subprocess.run([sys.executable, str(REPO / 'scripts/board-decision.py'), *map(str, args)],
+                   check=True, capture_output=True, text=True, timeout=30)
 
 
-def recover_startup(queue, identifiers, apply=False):
-    """Explicit one-time recovery; original CLI evidence and receipt remain audited."""
-    if not identifiers or len(set(identifiers)) != len(identifiers):
-        raise ValueError('Specify distinct original job IDs')
-    dispatcher = module('startup_recovery_dispatcher', 'board-dispatcher.py')
-    with locked(root(queue) / 'control.json', {}) as control:
-        with (queue / '.cli-dispatch.lock').open('a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError('Dispatcher/worker busy; recovery must wait for completion') from None
-            saved = records(queue)
-            if any(r['status'] in LIVE for r in saved.values()):
-                raise ValueError('An event executor is already outstanding')
-            prepared = []
-            packages = set()
-            for ident in identifiers:
-                matches = [r for r in saved.values() if r['job_id'] == ident]
-                if len(matches) != 1:
-                    raise ValueError('No unique current receipt for ' + ident)
-                record = matches[0]
-                startup_failure(queue, record, dispatcher)
-                retry = dict(record, job_id=ident + '-startup-retry', status='intent')
-                retry['contract'] = dispatcher.contract(make_contract(queue, retry))
-                package = retry['contract']['packages'][0]
-                if package in packages:
-                    raise ValueError('Multiple recovery requests for one package')
-                packages.add(package)
-                retry['prior_attempts'] = [record]
-                retry['recovery'] = {'reason': TRUST_FAILURE, 'requested': now(),
-                                     'original_job_id': ident}
-                retry.pop('finished', None)
-                retry.pop('reason', None)
-                if dispatcher.job_dir(queue, retry['job_id']).exists() or any(
-                        row.get('id') == retry['job_id'] for filename in ('agents.json', 'agent-queue.json')
-                        for row in journal_json(queue, queue / filename, [])):
-                    raise ValueError('Retry ID already exists; inspect existing reservation')
-                prepared.append(retry)
-            # Validate the entire explicit set before making any event retryable.
-            if apply:
-                for retry in prepared:
-                    save(queue, retry)  # durable intent: tick resumes an interrupted enqueue
-                dispatcher.enqueue(queue, prepared[0]['contract'])
-                prepared[0]['status'] = 'queued'
-                save(queue, prepared[0])
-                control['updated'] = now()
-            return {'applied': apply, 'jobs': [
-                {'original_job_id': r['recovery']['original_job_id'], 'job_id': r['job_id'],
-                 'line': r['line'], 'package': r['event'].get('package')} for r in prepared]}
+def ask(queue, sha):
+    """Put the pending question of event SHA on the board, then forget it (repeated after a crash)."""
+    with board_ledger.snapshot(queue) as view:
+        row = view.event(sha)
+    if not row or not row.get('question') or row['state'] != 'waiting-human':
+        return
+    board_decision('add', '--if-absent', *row['question'], queue)
+    with board_ledger.ledger(queue) as tx:
+        row = tx.event(sha)
+        if row and row.get('question') and row.get('decision_id') == row['question'][1]:
+            row.pop('question')
+            board_ledger.save_event(tx, row)
+
+
+def close_question(queue, ident):
+    board_decision('close', '--if-unanswered', ident, queue)
 
 
 def projection(queue):
+    """Events in the shape of the old execution receipts for the board pages and board-events.py."""
     try:
-        cfg, saved = config(queue), records(queue)
-        queued = {row['id'] for row in journal_json(queue, queue / 'agent-queue.json', []) if row.get('id')}
-        result = []
-        for record in saved.values():
-            directory = queue / 'evidence/cli-jobs' / record['job_id']
-            state = journal_json(queue, directory / 'state.json', {})
-            usage, source = journal_usage(queue, directory, state)
-            probe = (record.get('triage') or {}).get('runtime_preflight') or {}
-            pending_work = {}
-            if record.get('status') in ('blocked', 'failed') and probe.get('job_id') in queued:
-                pending_work = {'status': 'queued', 'job_id': probe['job_id'], 'kind': 'runtime-preflight'}
-            triage = record.get('triage') or {}
-            repair = triage.get('repair') or {}
-            repair_jobs = ((repair.get('job_id') if repair.get('status') in ('intent', 'queued') else None,
-                            'internal-repair'),
-                           (repair.get('waiting_job_id') if repair.get('status') == 'waiting-package' else None,
-                            'package-reservation'))
-            if (not pending_work and record.get('status') in ('blocked', 'failed')
-                    and triage.get('status') in ('intent', 'queued') and triage.get('job_id') in queued):
-                pending_work = {'status': 'queued', 'job_id': triage['job_id'], 'kind': 'diagnosis'}
-            if not pending_work and record.get('status') in ('blocked', 'failed'):
-                for job, kind in repair_jobs:
-                    if job in queued:
-                        pending_work = {'status': 'queued', 'job_id': job, 'kind': kind}
-                        break
-            if not pending_work and record.get('status') in ('blocked', 'failed'):
-                for job, kind in ((probe.get('job_id'), 'runtime-preflight'),
-                                  (triage.get('job_id') if triage.get('status') == 'queued' else None, 'diagnosis'),
-                                  *repair_jobs):
-                    if not job:
-                        continue
-                    work = journal_json(queue, queue / 'evidence/cli-jobs' / job / 'state.json', {})
-                    if work.get('status') == 'running' and not work.get('finished'):
-                        pending_work = {'status': 'running', 'job_id': job, 'kind': kind}
-                        break
-            result.append({k: record.get(k) for k in ('sha256', 'line', 'job_id', 'status', 'reason', 'links', 'decision_id')}
-                          | {'usage': usage, 'usage_source': source, 'pending_work': pending_work,
-                             'prerequisite_task': (record.get('contract') or {}).get('prerequisite_task'),
-                             'packages': (record.get('contract') or {}).get('packages', []),
-                             'triage': {k: v for k, v in (record.get('triage') or {}).items()
-                                        if k in ('status', 'job_id', 'decision_id', 'diagnosis', 'round', 'repair_note', 'repair_requested')}
-                             | {'repair': {k: v for k, v in ((record.get('triage') or {}).get('repair') or {}).items()
-                                           if k in ('owner', 'status', 'job_id', 'reason', 'next_action', 'next_check', 'last_check')},
-                                'runtime_preflight': {k: v for k, v in ((record.get('triage') or {}).get('runtime_preflight') or {}).items()
-                                                      if k in ('status', 'job_id', 'attempt', 'retry_after')}}})
+        cfg = config(queue)
+        with board_ledger.snapshot(queue) as view:
+            rows = view.events()
+            jobs = {r['id']: r for r in view.jobs()}
+        result = [shown(queue, row, jobs) for row in rows if row['state'] != 'session']
         return {'enabled': cfg['enabled'], 'baseline': cfg['baseline'], 'records': result}
     except (OSError, ValueError, TypeError, KeyError):
         return {'enabled': False, 'error': 'Execution ledger unreadable; execution stopped', 'records': []}
 
 
-def pending(raw, number, seen, receipts):
-    receipt = receipts.get(digest(raw))
-    if receipt:
-        return receipt['status'] not in {'done', 'linked'}
+STATUS = {'open': 'intent', 'running': 'running', 'waiting-human': 'blocked', 'repair': 'blocked',
+          'deferred': 'linked', 'done': 'done', 'linked': 'linked'}
+
+
+def shown(queue, row, jobs):
+    ident = row['jobs'][-1] if row['jobs'] else exec_id(row['sha'])
+    job = jobs.get(ident) or {}
+    status, pending_work, triage = STATUS[row['state']], {}, {}
+    if row['state'] == 'running':
+        live = 'queued' if job.get('state') == 'queued' else 'running'
+        if row.get('step') == DIAGNOSE:
+            status, pending_work = 'blocked', {'status': live, 'job_id': ident, 'kind': 'diagnosis'}
+        else:
+            status = live
+    elif row['state'] == 'waiting-human':
+        triage = {'status': 'question', 'decision_id': row.get('decision_id')}
+    elif row['state'] == 'repair':
+        triage = {'status': 'internal-repair-pending', 'repair': {
+            'owner': 'coordinator', 'status': 'awaiting-coordinator', 'reason': row.get('reason')}}
+    if row.get('diagnosis'):
+        triage['diagnosis'] = row['diagnosis']
+    directory = queue / 'evidence/cli-jobs' / ident
+    usage, source = journal_usage(queue, directory, journal_json(queue, directory / 'state.json', {}))
+    return {'sha256': row['sha'], 'line': row['line'], 'job_id': ident, 'status': status, 'state': row['state'],
+            'step': row.get('step', EXEC), 'reason': row.get('reason'), 'links': row.get('links'),
+            'decision_id': row.get('decision_id'), 'usage': usage, 'usage_source': source,
+            'pending_work': pending_work, 'prerequisite_task': row.get('prerequisite_task'),
+            'packages': row.get('packages') or job.get('packages', []), 'triage': triage,
+            'budget': row['budget'], 'jobs': row['jobs'][-10:]}
+
+
+def pending(raw, number, seen, records):
+    """Whether the main session must handle the line: its own (no event, past the cursor) or a repair."""
+    found = records.get(digest(raw))
+    if found:
+        return found.get('state') == 'repair'
     return number > seen
 
 
+def find(tx, ident):
+    rows = tx.events()
+    if str(ident).isdigit():
+        matches = [r for r in rows if r['line'] == int(ident)]
+    else:
+        matches = [r for r in rows if r['sha'].startswith(str(ident))
+                   or exec_id(r['sha']) == ident or ident in r['jobs']]
+    if len(matches) != 1:
+        raise ValueError(f'No unique event for {ident}')
+    return matches[0]
+
+
+def retry(queue, ident, package=None, note=None):
+    """One more attempt by the operator (after a repair, a deferral or instead of an answer)."""
+    with board_ledger.ledger(queue) as tx:
+        migrated(queue, tx)
+        row = find(tx, ident)
+        if row['state'] == 'running':
+            raise ValueError(f'event {row["line"]} is running ({row["jobs"][-1]})')
+        question_id = row.get('decision_id') if row['state'] == 'waiting-human' else None
+        if package:
+            row['package_choice'] = package
+        if note:
+            row['note'] = note[:4000]
+        row.pop('question', None)
+        row.pop('asked_kind', None)
+        step = RESUME if attempt(row) else EXEC
+        board_ledger.save_event(tx, board_ledger.move(row, 'open', step=step, reason='Повтор по команде оператора'))
+    if question_id:
+        close_question(queue, question_id)
+    return {'line': row['line'], 'sha': row['sha'], 'step': step}
+
+
+def close(queue, ident, reason):
+    with board_ledger.ledger(queue) as tx:
+        migrated(queue, tx)
+        row = find(tx, ident)
+        if row['state'] == 'running':
+            raise ValueError(f'event {row["line"]} is running ({row["jobs"][-1]})')
+        question_id = row.get('decision_id') if row['state'] == 'waiting-human' else None
+        row.pop('question', None)
+        board_ledger.save_event(tx, board_ledger.move(row, 'done', reason=reason))
+    if question_id:
+        close_question(queue, question_id)
+    return {'line': row['line'], 'sha': row['sha'], 'state': 'done'}
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--queue', type=Path, default=settings.update_queue())
-    parser.add_argument('command', choices=('enable', 'disable', 'status', 'recover-startup', 'reconcile', 'link-branch', 'recheck-blocker', 'internalize-blocker'))
-    parser.add_argument('job_ids', nargs='*')
-    parser.add_argument('--apply', action='store_true', help='apply the selected recovery operation (default: inspect)')
-    parser.add_argument('--note', help='internal repair note for internalize-blocker')
-    parser.add_argument('--repair-job', help='completed scoped runtime probe for recheck-blocker')
-    parser.add_argument('--continue-after-check', action='store_true',
-                        help='explicit operator authorization to continue a reviewed package attempt after fresh runtime checks')
+    sub = parser.add_subparsers(dest='command', required=True)
+    for name in ('enable', 'disable', 'status'):
+        sub.add_parser(name)
+    again = sub.add_parser('retry')
+    again.add_argument('event')
+    again.add_argument('--package')
+    again.add_argument('--note')
+    done = sub.add_parser('close')
+    done.add_argument('event')
+    done.add_argument('--reason', required=True)
+    link = sub.add_parser('link-branch')
+    link.add_argument('job')
+    link.add_argument('targets', nargs='+')
+    link.add_argument('--apply', action='store_true')
     args = parser.parse_args()
-    if args.continue_after_check and args.command != 'recheck-blocker':
-        parser.error('--continue-after-check requires recheck-blocker')
-    if args.repair_job and args.command != 'recheck-blocker':
-        parser.error('--repair-job requires recheck-blocker')
-    if args.note and args.command != 'internalize-blocker':
-        parser.error('--note requires internalize-blocker')
     queue = args.queue.resolve()
-    if args.command in ('recover-startup', 'recheck-blocker', 'internalize-blocker', 'link-branch'):
-        try:
-            if args.command == 'link-branch':
-                from board_event_resolution import link_branch
-                result = link_branch(queue, args.job_ids, sys.modules[__name__], args.apply)
-            elif args.command == 'internalize-blocker':
-                from board_event_triage import internalize
-                result = internalize(queue, args.job_ids, sys.modules[__name__], args.apply, args.note)
-            elif args.command == 'recheck-blocker':
-                from board_event_triage import recheck
-                result = recheck(queue, args.job_ids, sys.modules[__name__], args.apply, args.repair_job, args.continue_after_check)
-            else:
-                result = recover_startup(queue, args.job_ids, args.apply)
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            parser.exit(2, f'Recovery refused: {error}\n')
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-    if args.job_ids or args.apply:
-        parser.error('IDs and --apply require a recovery operation')
-    if args.command == 'reconcile':
-        with locked(root(queue) / 'control.json', {}) as control:
-            changed = reconcile(queue, records(queue), journal_json, save, now, settings.orders_file())
-            control['updated'] = now()
-        print(json.dumps({'resolved_lines': changed}))
-        return
-    if args.command != 'status':
-        enable(queue, args.command == 'enable')
-    print(json.dumps(projection(queue), ensure_ascii=False, indent=2))
+    try:
+        if args.command == 'retry':
+            result = retry(queue, args.event, args.package, args.note)
+        elif args.command == 'close':
+            result = close(queue, args.event, args.reason)
+        elif args.command == 'link-branch':
+            from board_event_resolution import link_branch
+            result = link_branch(queue, [args.job, *args.targets], args.apply)
+        else:
+            if args.command != 'status':
+                enable(queue, args.command == 'enable')
+            result = projection(queue)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.exit(2, f'Refused: {error}\n')
+    print(json.dumps(result, ensure_ascii=False, indent=2))

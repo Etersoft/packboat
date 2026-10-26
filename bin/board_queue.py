@@ -19,39 +19,6 @@ def ready(job):
         return False
 
 
-def reconcile_decision_waits(queue, saved, api):
-    """Suspend dependent queued work while its source task has an open question."""
-    if not any((r.get('contract') or {}).get('prerequisite_task') for r in saved.values()):
-        return
-    import board_ledger
-    decisions = api.journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
-    with board_ledger.ledger(queue) as tx:
-        for record in saved.values():
-            task = (record.get('contract') or {}).get('prerequisite_task')
-            if not task:
-                continue
-            question = next((d for d in decisions if d.get('task') == task and not d.get('answer')), None)
-            waiting = record.get('decision_wait_job')
-            if question and record['status'] in ('intent', 'queued'):
-                job = tx.job(record['job_id'])
-                row = board_ledger.legacy_queue_row(job) if job and job['state'] == 'queued' else None
-                # A queued launch without a row may already be claimed. Leave it to its supervisor.
-                if record['status'] == 'queued' and row is None:
-                    continue
-                if row:
-                    board_ledger.transition(tx, record['job_id'], 'queued', 'dropped')
-                record['decision_wait_job'] = row or {'id': record['job_id']}
-                record.setdefault('diagnostic_history', []).append(record.get('triage') or {})
-                record.update(status='blocked', reason='Waiting for the source task operator decision',
-                    triage={'status': 'question', 'decision_id': question['id'], 'dependency': True, 'round': 0})
-                api.save(queue, record)
-            elif waiting and not question:
-                record.pop('decision_wait_job')
-                record.pop('triage', None)
-                record.update(status='intent', reason='Source question answered; waiting for prerequisite task')
-                api.save(queue, record)
-
-
 @contextmanager
 def ownership(directory, expected=None):
     with locked(directory / 'queue-owner.json', {'owner': 'dispatcher'}) as state:

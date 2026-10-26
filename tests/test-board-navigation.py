@@ -87,8 +87,9 @@ class TaskReturnSnapshot(unittest.TestCase):
             root = Path(tmp)
             (root / 'review-board.json').write_text('{"tasks": []}\n')
             (root / 'review-events.jsonl').write_text('')
-            (root / 'agents.json').write_text('[]\n')
-            (root / 'agent-queue.json').write_text('[]\n')
+            import board_ledger
+            with board_ledger.ledger(root) as tx:  # publishes empty agents.json and agent-queue.json
+                tx.set_meta('seq', 0)
             instance = board.Board(root)
             row = dict(task=42, state='FAILED', subtasks='sample=1')
             snapshot = instance.task_return_context()

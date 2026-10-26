@@ -70,6 +70,7 @@ import screenshots  # noqa: E402
 import bug_replies  # noqa: E402
 import bug_deps  # noqa: E402
 import bugrefs  # noqa: E402
+import board_ledger  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
@@ -909,10 +910,10 @@ class Board:
                 event = json.loads(line)
                 if event.get('kind') == 'rework':
                     requests.setdefault(str(event.get('task')), []).append(event)
-            for path in (self.directory / 'evidence/event-execution/receipts').glob('*.json'):
-                receipt = json.loads(path.read_text())
-                if receipt.get('status') in {'failed', 'blocked'}:
-                    failed.add(json.dumps(receipt.get('event'), sort_keys=True))
+            with board_ledger.snapshot(self.directory) as view:
+                for row in view.events():
+                    if row['state'] in ('waiting-human', 'repair'):
+                        failed.add(json.dumps(row['event'], sort_keys=True))
             for filename in ('agents.json', 'agent-queue.json'):
                 path = self.directory / filename
                 for agent in json.loads(path.read_text()) if path.exists() else []:

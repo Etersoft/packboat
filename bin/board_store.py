@@ -65,13 +65,16 @@ def archive_completed(queue):
             if has and (info or {}).get('state') in ('DONE', 'DELETED'):
                 selected['tasks'].add(str(card['task']))
         # Answers can still drive continuations; retain them until all causally
-        # related receipts have completed. Legacy unrelated answers stay visible.
-        receipts = [json.loads(p.read_text()) for p in (queue / 'evidence/event-execution/receipts').glob('*.json')]
+        # related events have finished. Legacy unrelated answers stay visible.
+        import board_ledger
+        with board_ledger.snapshot(queue) as view:
+            events = view.events()
+        finished = ('done', 'linked', 'deferred')
         for decision in board.get('decisions', []):
-            related = [r for r in receipts if r.get('sha256') == decision.get('source_event')
-                       or (r.get('event', {}).get('kind') == 'decision'
-                           and r['event'].get('id') == decision.get('id'))]
-            if (decision.get('answer') and all(r.get('status') == 'done' for r in related)
+            related = [r for r in events if r['sha'] == decision.get('source_event')
+                       or r.get('decision_id') == decision.get('id')
+                       or (r['event'].get('kind') == 'decision' and r['event'].get('id') == decision.get('id'))]
+            if (decision.get('answer') and all(r['state'] in finished for r in related)
                     and (related or str(decision.get('task')) in selected['tasks'])):
                 selected['decisions'].add(str(decision['id']))
         write(path, board, selected)

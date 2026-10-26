@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import board_event_execution as execution
-from board_event_resolution import reconcile
+import board_ledger
+from board_event_resolution import resolve, settle
 
 board = execution.module('check_order_board', 'review-board.py')
 record_cli = execution.module('check_order_record', 'board-record.py')
@@ -37,6 +38,25 @@ class CheckOrders(unittest.TestCase):
     def add(self, kind='check-order', text='Does this require libsigsegv?'):
         with patch.object(board.package_busy, 'busy', return_value={}), patch.object(self.instance, 'gita_ls', return_value=([], None)):
             return self.instance.add_order('sample', text, 'operator', 'api', kind=kind)
+
+    def resolve(self, *rows, new=()):
+        """One resolution pass over event ROWS (NEW rows are settled first, as a scan does)."""
+        with board_ledger.ledger(self.root) as tx:
+            for row in rows:
+                tx.put_event(row)
+            ctx = execution.Context(self.root, tx, None, True)
+            for row in new:
+                settle(ctx, row)
+                board_ledger.save_event(tx, row)
+            resolve(ctx)
+        for action in ctx.after:
+            action()
+        with board_ledger.snapshot(self.root) as view:
+            return {r['line']: r for r in view.events()}
+
+    def event(self, line, event, state='waiting-human'):
+        return board_ledger.new_event(execution.digest(json.dumps(event)) if line > 1 else 'a' * 64,
+                                      line=line, event=event, state=state, kind=event.get('kind'))
 
     def contract(self, event):
         return execution.make_contract(self.root, dict(event=event, sha256='a'*64, line=1, job_id='test-check'))
@@ -76,11 +96,9 @@ class CheckOrders(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'superseded'):
             self.contract(old)
         self.assertEqual(self.contract(events[-1])['authorized_actions'], [])
-        saved = {'a': dict(status='blocked', event=old, line=1, job_id='old')}
-        read = lambda root, path, default: json.loads(path.read_text()) if path.exists() else default
-        reconcile(self.root, saved, read, lambda *a: None, lambda: 'now', self.orders)
-        self.assertEqual(saved['a']['status'], 'done')
-        self.assertIn('superseded', saved['a']['reason'])
+        rows = self.resolve(self.event(1, old))
+        self.assertEqual(rows[1]['state'], 'done')
+        self.assertIn('superseded', rows[1]['reason'])
 
     def test_active_reservation_prevents_reclassification(self):
         _, order = self.add(kind='build-order')
@@ -94,21 +112,18 @@ class CheckOrders(unittest.TestCase):
         event = json.loads(self.events.read_text())
         order.update(status='done', note='Answer with evidence')
         self.orders.write_text(json.dumps([order]))
-        saved = {'a': dict(status='blocked', event=event, line=1, job_id='check'),
-                 'b': dict(status='blocked', event=dict(event, text='different question'), line=2, job_id='other')}
-        read = lambda root, path, default: json.loads(path.read_text()) if path.exists() else default
-        reconcile(self.root, saved, read, lambda *a: None, lambda: 'now', self.orders)
-        self.assertEqual(saved['a']['status'], 'done')
-        self.assertEqual(saved['b']['status'], 'blocked')
+        rows = self.resolve(self.event(1, event), self.event(2, dict(event, text='different question')))
+        self.assertEqual(rows[1]['state'], 'done')
+        self.assertEqual(rows[2]['state'], 'waiting-human')
 
     def test_completed_research_is_delivered_once_and_preserves_approval(self):
         _, order = self.add()
         event = json.loads(self.events.read_text())
         order.update(status='done', note='Answer with evidence and limitations')
         self.orders.write_text(json.dumps([order]))
-        saved = {'a': dict(status='done', event=event, line=1, job_id='check')}
-        read = lambda root, path, default: json.loads(path.read_text()) if path.exists() else default
-        run = lambda: reconcile(self.root, saved, read, lambda *a: None, lambda: 'now', self.orders)
+        done = self.event(1, event, 'done')
+        done['jobs'] = ['check']
+        run = lambda *new: self.resolve(done, new=new)  # noqa: E731
         run()
         path = self.root / 'review-board.json'
         board_state = json.loads(path.read_text())
@@ -120,11 +135,10 @@ class CheckOrders(unittest.TestCase):
         path.write_text(json.dumps(board_state))
         run()
         self.assertEqual(json.loads(path.read_text())['decisions'], [question])
-        saved['reply'] = dict(status='blocked', line=2, job_id='answer', event={
-            'kind': 'decision', 'id': question['id'], 'answer': question['answer'], 'text': ''})
-        run()
-        self.assertEqual(saved['reply']['status'], 'done')
-        self.assertFalse((self.root / 'agent-queue.json').exists())
+        reply = self.event(2, {'kind': 'decision', 'id': question['id'], 'answer': question['answer'], 'text': ''}, 'open')
+        self.assertEqual(run(reply)[2]['state'], 'done')
+        with board_ledger.snapshot(self.root) as view:
+            self.assertEqual(board_ledger.queued(view), [])
 
 
 if __name__ == '__main__':

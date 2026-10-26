@@ -205,16 +205,6 @@ def journal_bytes(queue, path, limit=LIMIT):
 
 
 def journal_json(queue, path, default):
-    # Execution receipts retain contracts and prior attempts and can exceed 1 MiB.
-    # Never turn an oversized control record into an absent source attempt.
-    if path.parent == queue / 'evidence/event-execution/receipts':
-        data = journal_bytes(queue, path, limit=32 * LIMIT)
-        if data is None and not path.is_symlink() and path.is_file() and path.stat().st_size > 32 * LIMIT:
-            raise ValueError('Execution receipt exceeds control-file limit')
-        try:
-            return json.loads(data)
-        except (TypeError, ValueError):
-            return default
     if path.name == 'review-board.json':
         data = journal_bytes(queue, path, limit=32 * LIMIT)
         if data is not None:

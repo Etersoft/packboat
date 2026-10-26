@@ -278,22 +278,22 @@ class DispatcherTest(unittest.TestCase):
                                     self.path, str(self.fake))
 
     def test_prelaunch_access_records_failure_without_starting_model(self):
-        import board_runtime_preflight
+        import board_runtime_checks
         with patch.object(dispatcher, 'effective_sandbox', return_value='danger-full-access'), \
                 patch.object(dispatcher, 'approval_routing', return_value='inherit'), \
-                patch.object(board_runtime_preflight, 'checks', side_effect=ValueError('DNS unavailable')):
+                patch.object(board_runtime_checks, 'checks', side_effect=ValueError('DNS unavailable')):
             with self.assertRaisesRegex(OSError, 'before model launch'):
                 dispatcher.prelaunch_access(self.spec, self.path, self.root)
         self.assertEqual(json.loads((self.path / 'result.json').read_text())['status'], 'blocked')
         self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['status'], 'failed')
 
     def test_checkout_preflight_failure_does_not_pause_queue(self):
-        import board_runtime_preflight
+        import board_runtime_checks
         import board_queue_health
         with patch.object(dispatcher, 'effective_sandbox', return_value='danger-full-access'), \
                 patch.object(dispatcher, 'approval_routing', return_value='inherit'), \
-                patch.object(board_runtime_preflight, 'checks', side_effect=
-                             board_runtime_preflight.CheckoutPreflightError('No configured Git remote')):
+                patch.object(board_runtime_checks, 'checks', side_effect=
+                             board_runtime_checks.CheckoutPreflightError('No configured Git remote')):
             with self.assertRaises(OSError):
                 dispatcher.prelaunch_access(self.spec, self.path, self.root)
         result = json.loads((self.path / 'result.json').read_text())
@@ -304,17 +304,17 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['failure_scope'], 'checkout')
 
     def test_prelaunch_access_preserves_restricted_jobs(self):
-        import board_runtime_preflight
-        with patch.object(board_runtime_preflight, 'checks') as checks:
+        import board_runtime_checks
+        with patch.object(board_runtime_checks, 'checks') as checks:
             dispatcher.prelaunch_access(self.spec, self.path, self.root)
             checks.assert_not_called()
 
     def test_prelaunch_hasher_failure_blocks_before_model(self):
-        import board_runtime_preflight
+        import board_runtime_checks
         with patch.object(dispatcher, 'effective_sandbox', return_value='danger-full-access'), \
                 patch.object(dispatcher, 'approval_routing', return_value='inherit'), \
-                patch.object(board_runtime_preflight, 'checks'), \
-                patch.object(board_runtime_preflight, 'hasher_checks', side_effect=ValueError('Hasher chroot group')):
+                patch.object(board_runtime_checks, 'checks'), \
+                patch.object(board_runtime_checks, 'hasher_checks', side_effect=ValueError('Hasher chroot group')):
             with self.assertRaisesRegex(OSError, 'Hasher chroot group'):
                 dispatcher.prelaunch_access(self.spec, self.path, self.root)
         self.assertEqual(json.loads((self.path / 'access-preflight.json').read_text())['status'], 'failed')
