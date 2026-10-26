@@ -95,6 +95,38 @@ class ReleaseDiffTest(unittest.TestCase):
         card['upstream'][0]['patch'] = 'missing.patch'
         self.assertEqual(read_patch(card, 0)[0], 404)
 
+    def test_patch_generated_by_gear_diff_rule_is_shown(self):
+        from board_patch_proposals import sync_card, read_patch
+        (self.directory / 'source.c').write_text('old\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Upstream 1')
+        self.git('tag', 'v1')
+        (self.directory / 'source.c').write_text('new\n')
+        (self.directory / '.gear/rules').write_text('tar: v@version@:.\n'
+                                                     'diff: v@version@:. . exclude=.gear/** name=@name@-@version@-alt.patch\n')
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch: %name-%version-alt.patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Local change')
+        card = {'task': 123, 'packages': ['package 1-alt1 -> 1-alt2'], 'dirs': [str(self.directory)]}
+        sync_card(card)
+        code, text = read_patch(card, 0)
+        self.assertEqual(code, 200)
+        self.assertIn('правило .gear/rules', text)
+        self.assertIn('+new', text)
+        self.assertNotIn('.gear/', text.split('\n\n', 1)[1])
+        # the upstream tag kept only in .gear/tags (gear-store-tags), not among the refs
+        upstream = self.git('rev-parse', 'v1')
+        self.git('tag', '-d', 'v1')
+        (self.directory / '.gear/tags').mkdir()
+        (self.directory / '.gear/tags/list').write_text('aaaa v1\n')
+        (self.directory / '.gear/tags/aaaa').write_text(f'object {upstream}\ntype commit\ntag v1\n')
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt3\nPatch: %name-%version-alt.patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Store tags')
+        card = {'task': 123, 'packages': ['package 1-alt1 -> 1-alt3'], 'dirs': [str(self.directory)]}
+        sync_card(card)
+        self.assertIn('+new', read_patch(card, 0)[1])
+
     def test_patch_api_returns_plain_text(self):
         from unittest.mock import Mock
         handler = object.__new__(board.Handler)
