@@ -267,6 +267,14 @@ class CheckoutTests(unittest.TestCase):
                 checkout.synchronize(path, 'sample', self.log)
         run.assert_not_called()
 
+    def test_capitalized_package_keeps_its_gears_letter(self):
+        path = self.repo(self.root / 'other/Sample', 'Sample')
+        checkout.git(path, 'remote', 'set-url', 'gear', 'git.alt:/gears/S/Sample.git')
+        self.presence_mock.return_value = True
+        with patch.object(checkout, 'run_clone', return_value=1):
+            with self.assertRaisesRegex(checkout.CheckoutError, 'gpull'):
+                checkout.synchronize(path, 'Sample', self.log)
+
     def test_submission_remote_named_gear_is_rejected(self):
         path = self.repo(self.root / 'other/sample')
         checkout.git(path, 'remote', 'set-url', 'gear', 'git.alt:/people/lav/packages/sample.git')

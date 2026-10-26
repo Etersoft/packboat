@@ -64,7 +64,8 @@ def synchronize(path, name, log):
     if '://' not in remote and ':' in remote:
         host, remote_path = remote.split(':', 1)
         host = host.rsplit('@', 1)[-1]
-    expected = rf'/(?:gears|srpms)/{re.escape(name[0].lower())}/{re.escape(name)}\.git/?'
+    # the directory is the first letter as girar files it: lower case, upper for a capitalized name (/gears/T/TORCS.git)
+    expected = rf'/(?:gears|srpms)/[{re.escape(name[0].lower() + name[0])}]/{re.escape(name)}\.git/?'
     if host not in ('git.altlinux.org', 'git.alt', 'gitery.altlinux.org', 'gitery') or not re.fullmatch(expected, remote_path):
         raise CheckoutError(f'gear is not the canonical ALT package repository: {remote}')
     before = git(path, 'rev-parse', 'HEAD')
