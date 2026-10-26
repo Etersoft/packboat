@@ -115,9 +115,18 @@ def scope_decision_id(sha):
 
 
 def rework_names(queue, event):
+    """Packages of the reworked task: from its card, else (an old task without a card) its girar subtasks."""
     cards = journal_json(queue, queue / 'review-board.json', {}).get('tasks', [])
     card = next((r for r in cards if str(r.get('task')) == str(event.get('task'))), {})
-    return card.get('history') or [p.split()[0] for p in card.get('packages', [])]
+    names = card.get('history') or [p.split()[0] for p in card.get('packages', [])]
+    if not names and not card and event.get('task'):
+        from girar_tasks import task_info
+        try:
+            items = (task_info(int(event['task'])) or {}).get('items') or []
+        except Exception:  # taskoteka unavailable: the scope stays unknown, the question asks
+            items = []
+        names = list(dict.fromkeys(i['pkgname'] for i in items if i.get('pkgname') and i.get('type') != 'delete'))
+    return names
 
 
 def instruction_package(queue, event):

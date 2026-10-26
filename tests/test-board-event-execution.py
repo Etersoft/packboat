@@ -160,6 +160,20 @@ class EventTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unambiguous'):
                 execution.make_contract(self.queue, record)
 
+    def test_rework_of_a_task_without_card_takes_its_girar_package(self):
+        checkout = self.root / 'sample'
+        checkout.mkdir()
+        event = {'kind': 'rework', 'task': 13, 'text': 'Recheck', 'user': 'lav'}
+        self.append(**event)
+        self.board(tasks=[])
+        record = {'event': event, 'job_id': 'no-card', 'sha256': 'a' * 64, 'line': 1}
+        items = [{'pkgname': 'sample', 'type': 'repo'}]
+        with patch('girar_tasks.task_info', return_value={'items': items}), \
+                patch.object(execution.settings, 'package_dir', return_value=checkout):
+            self.assertEqual(execution.make_contract(self.queue, record)['packages'], ['sample'])
+        with patch('girar_tasks.task_info', return_value={'items': items + [{'pkgname': 'other', 'type': 'repo'}]}):
+            self.assertEqual(execution.rework_names(self.queue, event), ['sample', 'other'])
+
     def test_session_event_kinds_go_to_the_session(self):
         self.reply()
         execution.enable(self.queue, True)
