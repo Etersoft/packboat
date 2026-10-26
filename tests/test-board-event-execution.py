@@ -28,6 +28,11 @@ class EventTest(unittest.TestCase):
         configured = execution.settings.get
         capacity.start().side_effect = lambda key: '2' if key == 'AGENT_CONCURRENCY' else configured(key)
         self.addCleanup(capacity.stop)
+        # the handlers of events the main session takes by default are exercised here
+        kinds = patch.object(execution.settings, 'get_list', wraps=execution.settings.get_list)
+        listed = execution.settings.get_list
+        kinds.start().side_effect = lambda key: [] if key == 'SESSION_EVENT_KINDS' else listed(key)
+        self.addCleanup(kinds.stop)
         self.temp = tempfile.TemporaryDirectory(dir=TEST_ROOT, prefix='event-execution-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -154,6 +159,13 @@ class EventTest(unittest.TestCase):
         with patch.object(execution.settings, 'package_dir', return_value=self.root / 'elsewhere'):
             with self.assertRaisesRegex(ValueError, 'unambiguous'):
                 execution.make_contract(self.queue, record)
+
+    def test_session_event_kinds_go_to_the_session(self):
+        self.reply()
+        execution.enable(self.queue, True)
+        with patch.object(execution.settings, 'get_list', return_value=['bug-reply']):
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['jobs']), ('session', []))
 
     def test_reply_authority_and_scope(self):
         self.started()

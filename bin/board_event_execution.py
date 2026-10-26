@@ -140,6 +140,8 @@ def make_contract(queue, record, *, check_reservations=True, busy=None):
     """The dispatcher contract of RECORD (see record()); BUSY: packages other jobs hold."""
     event = record['event']
     kind, package = event.get('kind'), event.get('package')
+    if kind in settings.get_list('SESSION_EVENT_KINDS'):  # writes through lavtomate: config.md
+        raise ValueError(f'{UNHANDLED}: {kind} is handled by the main session (SESSION_EVENT_KINDS)')
     if kind == 'upstream-pr':
         from board_upstream_request import contract
         return contract(queue, record, sys.modules[__name__])
