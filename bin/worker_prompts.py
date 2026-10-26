@@ -56,6 +56,18 @@ def decision_step(event):
     )
 
 
+def instruction(kind, event, repo):
+    """The user's own words from the board come before the generic recipe."""
+    text = (event.get('text') or '').strip()
+    if not text or kind == 'decision':  # a decision answer has its own step
+        return ''
+    return (f'**Указание пользователя:** «{text}». Оно главнее цели и шагов ниже: если оно просит '
+            'другое (например, удалить пакет, а не чинить), выполняй указание, а не рецепт. Удаление '
+            f'из Сизифа — только после `{repo}/scripts/package-rdeps.py ПАКЕТ`: есть зависимые — '
+            'вопрос человеку; нет — задача `gita new`, `gita add ЗАДАЧА del ПАКЕТ`, '
+            '`gita run ЗАДАЧА -m "причина"`.\n\n')
+
+
 def package_prompt(kind, package, event, record, queue, repo, role):
     """Return (prompt, scope) for a package-build worker."""
     task = event.get('task')
@@ -80,6 +92,7 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'Запрос с доски Packboat (строка {record["line"]} журнала, отпечаток {record["sha256"]}):\n'
         + json.dumps(event, ensure_ascii=False) + '\n\n'
         f'Цель: {KIND_SCOPE[kind]} Ответ и все тексты для человека — по-русски.\n\n'
+        + instruction(kind, event, repo) +
         '## Что уже готово\n'
         '- Текущий каталог — git-репозиторий пакета, подготовленный супервизором. '
         'Не клонируй заново и не создавай вложенный каталог.\n'

@@ -174,6 +174,7 @@ class EventTest(unittest.TestCase):
         self.assertEqual(contract['authorized_actions'], ['package-build'])
         self.assertIn('Никогда `gita commit` и `rpmbs -G`', contract['prompt'])
         self.assertIn('--source-event ' + row['sha'], contract['prompt'])
+        self.assertIn('**Указание пользователя:** «fix»', contract['prompt'])
         self.assertEqual(contract['reasoning_effort'], 'medium')
 
     def test_rework_prompt_resends_into_same_task(self):
