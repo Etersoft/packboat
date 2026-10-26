@@ -1600,6 +1600,8 @@ class Board:
         test_of = item.get('test_rebuild') or self.test_rebuilds().get(task)
         if test_of:
             reasons.append(f'#{task} — тестовая пересборка зависимых для #{test_of}: не для коммита')
+        if item.get('level') == 'test':
+            reasons.append(f'#{task} — тестовая задача (проверка, что сломается): не для коммита')
         rework = item.get('rework') or {}
         if rework.get('status') in ('requested', 'working') and not rebuilt_after(rework, live):
             reasons.append(f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован')
@@ -1866,6 +1868,8 @@ class Board:
         """run / commit / rm / cancel for any own task from taskoteka (the second list)."""
         if action == 'commit' and task in self.test_rebuilds():
             return 400, {'error': f'#{task} — тестовая пересборка зависимых для #{self.test_rebuilds()[task]}: не для коммита'}
+        if action == 'commit' and any(int(c['task']) == task and c.get('level') == 'test' for c in self.review()):
+            return 400, {'error': f'#{task} — тестовая задача: не для коммита'}
         rows, _ = self.gita_ls(force=True)
         live = next((row for row in rows if row['task'] == task), None)
         if not live:
@@ -3522,7 +3526,7 @@ button:disabled{opacity:.5;cursor:default}
 .task{font-weight:650;font-size:16px;font-variant-numeric:tabular-nums}
 .pkgs{font-weight:600}
 .badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
-.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--line);color:var(--ink)}
+.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--line);color:var(--ink)}.lv-test{background:transparent;color:var(--mute);border:1px dashed var(--mute)}
 .st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
 .st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED{color:var(--bad);border-color:var(--bad)}.st.EPERM{color:var(--perm);border-color:var(--perm)}
 .st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
@@ -3683,7 +3687,7 @@ function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter'
 const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
 const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: проверочная сборка (test-only) — в репозиторий НЕ попадёт; отправить — commit',crun:'gita commit: повторить отправку в репозиторий (не test-only) — после approve или сбоя',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
 const GIRAR='https://git.altlinux.org/tasks/', TASKURL='https://packages.altlinux.org/ru/tasks/'; const PKGURL='https://packages.altlinux.org/ru/sisyphus/srpms/';  // task link as in taskoteka
-const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка',removal:'удаление'};
+const LV={new:'новый пакет',version:'простое обновление',spec:'исправления спека',rework:'большая переделка',removal:'удаление',test:'тестовая задача'};
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));const escUrl=u=>esc(/^\s*(https?:\/\/|\/(?!\/)|#)/i.test(String(u??''))?u:'#');
 function toast(t,ms=6000){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
 // in-page dialogs: window.confirm/prompt are suppressed by the browser when the tab is not active
