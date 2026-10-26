@@ -1,7 +1,7 @@
 # Local queue service
 
 The service runs outside any LLM. By default it consumes all jobs in the single
-`agent-queue.json` queue and invokes the dispatcher `run --id` command. Ordinary
+queue of the job ledger (`board_ledger.queue_rows`) and invokes the dispatcher `run --id` command. Ordinary
 `board-agents.py enqueue` jobs and explicit contracts use the same consumer. An explicitly enabled bounded event preview campaign can also create
 read-only routing contracts (see below). It never invents orders, publishes, or
 retries executed mutations. Capacity, host checks and inherited per-job worker locks
@@ -247,8 +247,9 @@ and legacy agent names are reported only when explicit metadata exists. Package
 lists retain at most 64 names of 160 characters each; `package_count` reports the
 full count. Token and shared-package accounting follow the dashboard rules.
 
-CLI metadata/state directories and retained legacy `agents.json` entries form
-the history; CLI IDs take precedence over duplicate legacy entries. Pruned
+CLI metadata/state directories and the session agents of the job ledger (with its
+monthly archive, `board_ledger.history_rows`) form the history; CLI IDs take
+precedence over duplicate session entries. Pruned
 legacy records cannot be reconstructed. All metadata is scanned for ordering,
 but only the selected page reads token events. Reads reject paths outside the
 queue, symlink files, nonregular files and malformed/oversized evidence.

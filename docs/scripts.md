@@ -178,10 +178,12 @@ binary RPM целевой ветки также подходит; SRPM-файл�
 трогают: очереди во временных каталогах, модели заменены завершением заданий через
 журнал или поддельным codex.
 
-Этап 2 из [дизайна](design/2026-10-26-job-ledger.md): задания живут в журнале
-(`QUEUE/jobs.json`), `board-agents.py`, `board-dispatcher.py`, `board_queue*.py` пишут
-только через него, а `agents.json` и `agent-queue.json` — публикуемые им файлы для
-читателей (руками и `jsonstore.locked` их не менять: следующая транзакция перезапишет).
+[Дизайн](design/2026-10-26-job-ledger.md): задания, события доски и пауза очереди
+живут в журнале (`QUEUE/jobs.json`). Пишут только через `board_ledger`; читатели берут
+`board_ledger.agent_rows(QUEUE)` (запущенные и завершённые за сутки), `queue_rows(QUEUE)`
+(ожидающие по порядку) и `history_rows(QUEUE)` (вместе с архивом) — в прежнем формате
+строк `agents.json`/`agent-queue.json`; самих этих файлов больше нет. В тестах журнал
+заполняет `ledger_fixture.seed()`.
 Завершённое старше суток — в `QUEUE/jobs-archive-YYYY-MM.jsonl`. Этап 3: события
 доски и пауза очереди тоже в журнале (`board-ledger-migrate.py --events [--apply]`
 переносит квитанции и `queue-health.json`, квитанции остаются архивом). `board_ledger.py` — переходы заданий (`queued → claimed → running →

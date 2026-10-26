@@ -1,7 +1,7 @@
 # Single queue and CLI dispatcher
 
 `scripts/board-dispatcher.py` runs one explicitly specified specialist job in a
-fresh `codex exec` session. There is one queue, `agent-queue.json`, consumed by
+fresh `codex exec` session. There is one queue, in the job ledger, consumed by
 the dispatcher by default. `board-agents.py enqueue` creates an execution contract;
 existing rows without a contract are validated and converted when claimed. Their
 prompt, order and operator decision link are preserved. Executor metadata never

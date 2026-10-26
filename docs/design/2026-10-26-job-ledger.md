@@ -182,9 +182,10 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
    `board_internal_repair`, `prior_attempts`, `diagnostic_history`, `consumed_answers`.
    Задания идут владельцу очереди: диспетчеру или основной сессии (`owner agent`;
    итог — `board-agents.py done --outcome`), чтобы можно было сравнить стоимость.
-4. **Читающие на API.** `review-board.py`, `stuck-check.py`, `package_busy.py`,
-   `board-events.py` и др. читают через `board_ledger` (`queued()`, `running()`,
-   `busy_packages()`); производные файлы удаляются.
+4. **Читающие на API** (выполнено 2026-10-26). `review-board.py`, `stuck-check.py`,
+   `package_busy.py`, `board-events.py`, `board_activity.py`, `board-record.py`,
+   служба диспетчера читают `board_ledger.agent_rows/queue_rows/history_rows`;
+   `agents.json` и `agent-queue.json` больше не пишутся и удалены.
 
 Каждый этап — отдельные коммиты; между этапами система работает. Откат этапов 2–3 —
 вернуть предыдущую версию кода: старые файлы до этапа 4 продолжают обновляться.
