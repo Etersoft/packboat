@@ -241,11 +241,23 @@ class CheckoutTests(unittest.TestCase):
         path = self.repo(self.root / 'other/sample')
         self.presence_mock.return_value = True
         (path / 'sample.spec').write_text('user edits\n')
-        with patch.object(checkout, 'run_clone') as run:
+        with patch.object(checkout, 'run_clone', return_value=1) as run:
             with self.assertRaisesRegex(checkout.CheckoutError, 'Uncommitted tracked'):
                 checkout.synchronize(path, 'sample', self.log)
-        run.assert_not_called()
+        self.assertNotIn('gpull', [call.args[0][0] for call in run.call_args_list])
         self.assertEqual((path / 'sample.spec').read_text(), 'user edits\n')
+
+    def test_dirty_checkout_up_to_date_with_gear_goes_on(self):
+        path = self.repo(self.root / 'other/sample')
+        self.presence_mock.return_value = True
+        (path / 'sample.spec').write_text('edits of the previous attempt\n')
+        real = subprocess.run
+        contains = lambda argv, **kw: subprocess.CompletedProcess(argv, 0) if 'merge-base' in argv else real(argv, **kw)
+        with patch.object(checkout, 'run_clone', return_value=0) as run, \
+                patch.object(checkout.subprocess, 'run', side_effect=contains):
+            checkout.synchronize(path, 'sample', self.log)
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ['git'])
+        self.assertEqual((path / 'sample.spec').read_text(), 'edits of the previous attempt\n')
 
     def test_presence_failure_is_not_a_new_package(self):
         path = self.repo(self.root / 'other/sample')

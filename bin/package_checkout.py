@@ -67,8 +67,6 @@ def synchronize(path, name, log):
     expected = rf'/(?:gears|srpms)/{re.escape(name[0].lower())}/{re.escape(name)}\.git/?'
     if host not in ('git.altlinux.org', 'git.alt', 'gitery.altlinux.org', 'gitery') or not re.fullmatch(expected, remote_path):
         raise CheckoutError(f'gear is not the canonical ALT package repository: {remote}')
-    if git(path, 'status', '--porcelain', '--untracked-files=no'):
-        raise CheckoutError('Uncommitted tracked changes: preserve and resolve them before gpull -r gear')
     before = git(path, 'rev-parse', 'HEAD')
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true')
     # A prepared update already built on gear/sisyphus needs no rebase: rebasing a merge of an
@@ -78,6 +76,10 @@ def synchronize(path, name, log):
                                capture_output=True).returncode == 0):
         print(f'[checkout] {name}: HEAD {before} already contains gear/sisyphus; no gpull needed', file=log, flush=True)
         return
+    # Uncommitted edits (a previous attempt of the same work) are kept as they are when nothing is
+    # pulled; they only stop a pull, which could not keep them.
+    if git(path, 'status', '--porcelain', '--untracked-files=no'):
+        raise CheckoutError('Uncommitted tracked changes: preserve and resolve them before gpull -r gear')
     print(f'[checkout] {name} exists in Sisyphus; running gpull -r gear (HEAD {before})', file=log, flush=True)
     code = run_clone(['gpull', '-r', 'gear'], path, env, log, timeout=180)
     if code:
