@@ -43,7 +43,9 @@ handler becomes one ledger event with one job at a time:
 Without answers an event gets at most one diagnostic and one resume. Environment
 failures are not diagnosed by models: a confirmed `SYSTEM_BLOCKER` pauses the queue
 (`board_queue_health.py`, host probes) and the continuation job joins the same event.
-A line without a handler belongs to the main session (state `session`: the
+A line without a handler, and a line of a kind listed in `SESSION_EVENT_KINDS`
+(config.md; by default the lavtomate writes `bug-reply`, `branch-bug-due`, `upstream-pr`,
+which codex workers cannot make), belongs to the main session (state `session`: the
 `board-events.py` cursor); `repair` also wakes the session. After fixing the cause:
 
     python3 scripts/board-event-execution.py retry EVENT [--package NAME] [--note TEXT]
