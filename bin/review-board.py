@@ -1262,7 +1262,7 @@ class Board:
                     item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
         return_context = self.task_return_context()
         return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
-                'stands': STANDS.load(), 'archived': sorted(archived), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
+                'stands': STANDS.load(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
@@ -3831,15 +3831,18 @@ function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=
 function jumpRow(){if(!location.hash.startsWith('#ctask-'))return;const el=document.getElementById(location.hash.slice(1));if(!el||el.dataset.j)return;
  el.dataset.j=1;el.scrollIntoView({block:'center'});el.classList.add('hl')}
 // /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
-let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
- if(!el&&ARCH().has(parseInt(location.hash.slice(6),10))){JUMPED=true;location.replace('/archive'+location.hash);return}
+let JUMPED=false,HIDDEN=new Set();function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
+ const n=parseInt(location.hash.slice(6),10);
+ if(!el&&ARCH().has(n)){JUMPED=true;location.replace('/archive'+location.hash);return}
+ // a held card (the user postponed the task): say so instead of an empty page
+ if(!el&&HIDDEN.has(n)){JUMPED=true;showInfo(`Карточка #${n} скрыта: задачу отложили («Переделать» с ответом отложить), поэтому её нет в «Задачах на проверку». Задача осталась в girar: ${TASKURL}${n}/\n\nВернуть её в работу — кнопка «Вернуть в работу» у задачи на странице «Задачи girar» (/tasks).`);return}
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 let BUILD0=null;
 function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
  const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog:modal');
  if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
-async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);
+async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка получения задач: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
