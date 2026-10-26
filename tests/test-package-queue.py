@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Offline checks for package-queue.py: exact names, stale FAILED and final tasks."""
+import importlib.util
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('package_queue', Path(__file__).with_name('package-queue.py'))
+queue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(queue)
+
+
+def task(id, state, name, days=1, kind='repo'):
+    when = (datetime.now() - timedelta(days=days)).isoformat(timespec='seconds')
+    return {'id': id, 'state': state, 'repo': 'sisyphus', 'owner': 'someone', 'created': when,
+            'subtasks': [{'type': kind, 'pkgname': name, 'dir': f'/people/someone/packages/{name}.git'}]}
+
+
+TASKS = [task(5, 'TESTED', 'sample'), task(4, 'NEW', 'sample-extra'), task(3, 'FAILED', 'sample', 30, 'delete'),
+         task(2, 'FAILED', 'sample', 3, 'delete'), task(1, 'DONE', 'sample')]
+
+
+class PackageQueue(unittest.TestCase):
+    def tasks(self, every=False):
+        with patch.object(queue.cache, 'cached', lambda kind, key, fetch, **kw: fetch()), \
+                patch.object(queue, 'taskoteka', return_value=TASKS):
+            return [t['task'] for t in queue.girar_tasks('sample', every)]
+
+    def test_only_exact_name_and_current_work(self):
+        self.assertEqual(self.tasks(), [5, 2])
+
+    def test_all_includes_history(self):
+        self.assertEqual(self.tasks(every=True), [5, 3, 2, 1])
+
+
+if __name__ == '__main__':
+    unittest.main()
