@@ -1034,7 +1034,12 @@ class Board:
             except Exception as error:  # GitHub API down or rate limited: next round
                 print(f'upstream PRs: {error}', flush=True)
             try:  # branch copies vs Sisyphus for the cards and the branches page
-                self.branch_links = {r['task']: r for r in BRANCH.links(self.gita_ls()[0])}
+                rows = self.gita_ls()[0]
+                self.branch_links = {r['task']: r for r in BRANCH.links(rows)}
+                # tested branch tasks wait for their open Sisyphus task (commit order), see branch-watch.py chain
+                self.branch_chained = getattr(self, 'branch_chained', {})
+                for task, sources, rc, log in BRANCH.chain(list(self.branch_links.values()), rows, self.branch_chained):
+                    print(f'branch chain #{task} -> {sources}: rc {rc}', flush=True)
             except Exception as error:
                 print(f'branch links: {error}', flush=True)
             try:  # replies to our "[alt-pkg]" letters to maintainers -> history and «Требуется решение»

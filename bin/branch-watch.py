@@ -7,6 +7,7 @@ Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
        branch-watch.py links [UPDATE_QUEUE] [--json]
        branch-watch.py resync TASK [UPDATE_QUEUE] [--dry-run]
+       branch-watch.py chain [--dry-run]
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
@@ -32,6 +33,10 @@ carries (tag of the subtask), the Sisyphus task that built it (RDB) or our open 
 and a NEWER release when there is one: in our open Sisyphus task (a fix in progress) or already in
 Sisyphus. A branch can't take a release Sisyphus does not have, and a fix found in a branch is made in
 Sisyphus first - links shows which branch copies have to follow.
+chain: commit order Sisyphus -> branch. A branch task is sent without a dependency on our open Sisyphus task
+(unless that one is BUILDING) so that it is tested at once; when it is TESTED/EPERM and its Sisyphus task
+is still open, `gita deps TASK add SISTASK` (resets it to NEW) and `gita run`: it waits POSTPONED and
+builds by itself after the Sisyphus commit. The board does it every 10 minutes.
 resync TASK: replace the stale packages of the branch task with the newer release (gita add TASK build
 NAME.git=TAG, or copy NAME when only Sisyphus has it), gita deps on the Sisyphus task only in BUILDING,
 gita run TASK; existing dependencies are kept, the commit (approval) stays with the user.
@@ -949,6 +954,48 @@ def links(gita_rows, fresh=False):
         return list(pool.map(one, rows))
 
 
+
+CHAIN_STATES = ('TESTED', 'EPERM')  # tested in the branch: now it may wait for its Sisyphus task
+
+
+def chain(records, gita_rows, done=None, dry_run=False):
+    """Commit order Sisyphus -> branch for our tested branch tasks (LINKS records): a branch task whose
+    packages come from our open Sisyphus task gets `gita deps` on it and `gita run`, so it goes POSTPONED
+    and builds again by itself once Sisyphus is committed. `deps add` resets the task to NEW, which is why
+    a branch task is sent without it first: its own test result is seen before Sisyphus is committed.
+    DONE: {task: [linked Sisyphus tasks]} already chained (taskoteka lags behind girar). -> [(task, sources, rc, log)]"""
+    rows = {int(r['task']): r for r in gita_rows}
+    done = done if done is not None else {}
+    result = []
+    for record in records:
+        row = rows.get(int(record['task']))
+        if not row or row['branch'] == 'sisyphus' or row['state'] not in CHAIN_STATES:
+            continue
+        sources = {p['source'] for p in record['packages'] if isinstance(p.get('source'), int)}
+        sources = {t for t in sources if t in rows and rows[t]['branch'] == 'sisyphus' and rows[t]['state'] != 'DONE'}
+        linked = {int(t) for t in row.get('depends') or []} | set(done.get(str(row['task']), []))
+        missing = sorted(sources - linked)
+        if not missing:
+            continue
+        log = []
+        commands = [['gita', 'deps', str(row['task']), 'add', str(t)] for t in missing]
+        commands.append(['gita', 'run', str(row['task'])] + (['-m', row['message']] if row.get('message') else []))
+        rc = 0
+        for command in commands:
+            if dry_run:
+                log.append(' '.join(command))
+                continue
+            rc = run(command, log).returncode
+            if rc:
+                break
+        if not dry_run and not rc:
+            done[str(row['task'])] = sorted(set(done.get(str(row['task']), [])) | set(missing))
+            card(row['task'], 'Ждёт задачу Сизифа ' + ', '.join(f'#{t}' for t in missing)
+                 + ': соберётся сама после её коммита (branch-watch.py chain)', log)
+        result.append((row['task'], missing, rc, log))
+    return result
+
+
 def free_subtask(task, name, log):
     """A free subtask number right after NAME's current subtask (or after the last one)."""
     try:
@@ -1033,8 +1080,13 @@ def main():
     parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
     args = parser.parse_args()
     words = list(args.args)
-    if words[:1] in (['links'], ['resync']):
+    if words[:1] in (['links'], ['resync'], ['chain']):
         rows_ = task_rows()
+        if words[0] == 'chain':
+            for task, sources, rc, log in chain(links(rows_), rows_, dry_run=args.dry_run):
+                print(f"#{task} -> {' '.join('#' + str(t) for t in sources)}" + (f' FAILED rc={rc}' if rc else ''))
+                print('\n'.join(log))
+            return 0
         if words[0] == 'links':
             data = links(rows_)
             if args.json:
