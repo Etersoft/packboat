@@ -3,6 +3,7 @@
 The ledger logic never touches files or SQL; it works with a Store:
 
   with store.transaction() as tx:      exclusive; all changes are written together or not at all
+                                       (tx.dirty: whether the block changed anything)
       tx.job(ident) / tx.jobs(state=None, event=None) / tx.put_job(row) / tx.delete_job(ident)
       tx.event(sha) / tx.events(state=None) / tx.put_event(row) / tx.delete_event(sha)
       tx.meta(key, default=None) / tx.set_meta(key, value)
@@ -227,6 +228,7 @@ class SqliteTx(Reader):
     def __init__(self, connection, writable):
         self.db = connection
         self.writable = writable
+        self.dirty = False
 
     def _select(self, table, where=''):
         column = COLUMNS[table][0]
@@ -260,14 +262,17 @@ class SqliteTx(Reader):
         marks = ', '.join('?' * (len(columns) + 1))
         updates = ', '.join(f'{column} = excluded.{column}' for column in columns[1:] + ('data',))
         # UPSERT keeps the rowid, so the listing order stays the order of first insertion.
+        self.dirty = True
         self.db.execute(f'INSERT INTO {table}({names}) VALUES ({marks}) '
                         f'ON CONFLICT({columns[0]}) DO UPDATE SET {updates}',
                         values + [json.dumps(data, ensure_ascii=False)])
 
     def _delete(self, table, name):
+        self.dirty = True
         self.db.execute(f'DELETE FROM {table} WHERE {COLUMNS[table][0]} = ?', (name,))
 
     def _clear(self):
+        self.dirty = True
         for table in TABLES:
             self.db.execute(f'DELETE FROM {table}')
 
