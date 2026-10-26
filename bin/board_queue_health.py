@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import board_env_probe
+import board_ledger
 import settings
 from disk_space import minimum_free_gib, space_status
 from jsonstore import locked
@@ -160,18 +161,15 @@ def question(directory, state):
 
 def continuations(directory, state, operator_note=''):
     """Explicit operator-authorized continuation, idempotent across crash/restart."""
-    with locked(directory / 'agents.json', []) as active, locked(directory / 'agent-queue.json', []) as queued:
-        for name in ('agents.json', 'agent-queue.json'):
-            rows = read(directory / name, [])
-            if not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get('id') for row in rows):
-                raise ValueError('Invalid queue accounting: ' + name)
+    with board_ledger.ledger(directory) as tx:
         for old in state['jobs'].values():
             ident = ('resume-' + state['decision_id'][len(PREFIX):][:12] + '-' + old['id'][:48]
                      + '-' + hashlib.sha256(old['id'].encode()).hexdigest()[:8])
             state.setdefault('resumed_jobs', {})[old['id']] = ident
-            if any(r['id'] == ident for r in active + queued) or (directory / 'evidence/cli-jobs' / ident).exists():
+            if tx.job(ident) or (directory / 'evidence/cli-jobs' / ident).exists():
                 continue
-            if any(r['id'] == old['id'] and not r.get('done') for r in active):
+            original = tx.job(old['id'])
+            if original and original['state'] in board_ledger.ACTIVE:
                 raise ValueError('Original worker still reserved; finish recovery before continuation')
             job = copy.deepcopy(old)
             job.update(id=ident, queued=now(), resumed_from=old['id'])
@@ -203,7 +201,7 @@ def continuations(directory, state, operator_note=''):
                 temporary.write_bytes(payload)
                 temporary.chmod(0o444)
                 temporary.replace(target)
-            queued.append(job)
+            board_ledger.enqueue(tx, job)
 
 
 def automatic(state):

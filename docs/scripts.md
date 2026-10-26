@@ -173,13 +173,18 @@ binary RPM целевой ветки также подходит; SRPM-файл�
 
 ## board-ledger.py: единый журнал заданий
 
-Этап 1 из [дизайна](design/2026-10-26-job-ledger.md): модули готовы, диспетчер их ещё
-не использует. `board_ledger.py` — переходы заданий (`queued → claimed → running →
+Этап 2 из [дизайна](design/2026-10-26-job-ledger.md): задания живут в журнале
+(`QUEUE/jobs.json`), `board-agents.py`, `board-dispatcher.py`, `board_queue*.py` пишут
+только через него, а `agents.json` и `agent-queue.json` — публикуемые им файлы для
+читателей (руками и `jsonstore.locked` их не менять: следующая транзакция перезапишет).
+Завершённое старше суток — в `QUEUE/jobs-archive-YYYY-MM.jsonl`. События и пауза
+очереди пока в старых файлах (этап 3). `board_ledger.py` — переходы заданий (`queued → claimed → running →
 итог`), бюджет событий и пауза очереди в одной транзакции; `board_ledger_store.py` —
 сменное хранилище (`LEDGER_STORE: json|sqlite`), обе реализации проходят
 `test-board-ledger-store.py`. `board-ledger-migrate.py` без ключей строит журнал из
 старых файлов и печатает расхождения (код 1, если они есть); `--apply --to DIR
-[--store NAME]` пишет его в другой каталог. `board-ledger.py status|export|import`
+[--store NAME]` пишет его в другой каталог, `--switch` переводит живой каталог
+(при остановленном диспетчере). `board-ledger.py status|export|import`
 показывает журнал и переносит его между хранилищами.
 
 ## Скриншоты GUI

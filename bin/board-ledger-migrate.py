@@ -3,15 +3,23 @@
 
   board-ledger-migrate.py [--queue DIR]                       dry run: counts and discrepancies
   board-ledger-migrate.py --apply --to DIR [--store json|sqlite]   also write the ledger into DIR
+  board-ledger-migrate.py --switch [--queue DIR]              move the live queue to the ledger (stage 2)
 
 Sources: agent-queue.json, agents.json, evidence/cli-jobs/*/{job,state,receipt}.json,
 evidence/event-execution/receipts/*.json, queue-health.json, queue-owner.json. Nothing in the
-queue directory is changed; --to must be another directory (the switch is stage 2 of
-docs/design/2026-10-26-job-ledger.md). Exit code 1 when there are discrepancies.
+queue directory is changed; --to must be another directory. Exit code 1 when there are discrepancies.
+
+--switch (stage 2 of docs/design/2026-10-26-job-ledger.md): with the dispatcher stopped and no
+ledger yet, it refuses on any discrepancy, keeps agents.json and agent-queue.json as
+*.before-ledger, writes the jobs into the configured store (events and the queue pause stay in
+their files until stage 3), archives jobs finished more than a day ago, publishes the old files
+and checks that the running and queued jobs are the same as before.
 """
 
 import argparse
+import fcntl
 import json
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -222,17 +230,59 @@ def write(built, directory, name):
     return store.path
 
 
+def switch(queue, migration, built):
+    store = board_ledger_store.open_store(queue)
+    if store.path.exists():
+        raise SystemExit(f'{store.path} exists: the queue is already on the ledger')
+    if migration.problems:
+        raise SystemExit('discrepancies above: resolve them before the switch')
+    service = queue / 'evidence/dispatcher-service'
+    service.mkdir(parents=True, exist_ok=True)
+    with (service / 'service.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('stop the dispatcher first: systemctl --user stop packboat-dispatcher') from None
+        before = {}
+        for name in ('agents.json', 'agent-queue.json'):
+            path = queue / name
+            rows = read(path, [])
+            before[name] = rows
+            if path.exists():
+                shutil.copy2(path, path.with_name(name + '.before-ledger'))
+        with store.transaction() as tx:
+            for row in built['jobs']:
+                tx.put_job(row)
+            tx.set_meta('seq', built['meta']['seq'])
+            moved = ledger.archive(tx, queue)
+        ledger.publish(queue, store)
+    running = sorted(r['id'] for r in before['agents.json'] if not r.get('done'))
+    waiting = [r['id'] for r in before['agent-queue.json']]
+    with store.snapshot() as view:
+        now_running = sorted(r['id'] for r in ledger.running(view))
+        now_waiting = [r['id'] for r in ledger.queued(view)]
+    print(f'switched: {store.path}; {moved} finished jobs archived')
+    print('running:', running, '->', now_running)
+    print('queued: ', waiting, '->', now_waiting)
+    if running != now_running or waiting != now_waiting:
+        raise SystemExit('MISMATCH after the switch: compare *.before-ledger with the published files')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--queue', type=Path)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--to', type=Path)
     parser.add_argument('--store', choices=sorted(board_ledger_store.BACKENDS), default='json')
+    parser.add_argument('--switch', action='store_true')
     args = parser.parse_args()
     queue = (args.queue or settings.require_queue()).resolve()
     migration = Migration(queue)
     built = migration.build()
     report(migration, built)
+    if args.switch:
+        switch(queue, migration, built)
+        return 0
     if args.apply:
         if not args.to or args.to.resolve() == queue:
             parser.error('--apply needs --to, a directory other than the queue')

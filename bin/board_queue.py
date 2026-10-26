@@ -23,8 +23,9 @@ def reconcile_decision_waits(queue, saved, api):
     """Suspend dependent queued work while its source task has an open question."""
     if not any((r.get('contract') or {}).get('prerequisite_task') for r in saved.values()):
         return
+    import board_ledger
     decisions = api.journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
-    with locked(queue / 'agent-queue.json', []) as jobs:
+    with board_ledger.ledger(queue) as tx:
         for record in saved.values():
             task = (record.get('contract') or {}).get('prerequisite_task')
             if not task:
@@ -32,12 +33,13 @@ def reconcile_decision_waits(queue, saved, api):
             question = next((d for d in decisions if d.get('task') == task and not d.get('answer')), None)
             waiting = record.get('decision_wait_job')
             if question and record['status'] in ('intent', 'queued'):
-                row = next((j for j in jobs if j['id'] == record['job_id']), None)
+                job = tx.job(record['job_id'])
+                row = board_ledger.legacy_queue_row(job) if job and job['state'] == 'queued' else None
                 # A queued launch without a row may already be claimed. Leave it to its supervisor.
                 if record['status'] == 'queued' and row is None:
                     continue
                 if row:
-                    jobs.remove(row)
+                    board_ledger.transition(tx, record['job_id'], 'queued', 'dropped')
                 record['decision_wait_job'] = row or {'id': record['job_id']}
                 record.setdefault('diagnostic_history', []).append(record.get('triage') or {})
                 record.update(status='blocked', reason='Waiting for the source task operator decision',
@@ -75,13 +77,9 @@ def transfer(directory, owner):
             fcntl.flock(service, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError('Stop the dispatcher before handing over the queue') from error
-        with ownership(directory) as state, locked(directory / 'agents.json', []) as active:
-            agents_path = directory / 'agents.json'
-            if agents_path.exists():
-                saved = json.loads(agents_path.read_text())
-                if not isinstance(saved, list) or any(not isinstance(row, dict) for row in saved):
-                    raise ValueError('Invalid active worker state')
-            if any(not row.get('done') for row in active):
+        import board_ledger
+        with ownership(directory) as state, board_ledger.snapshot(directory) as view:
+            if board_ledger.running(view):
                 raise ValueError('Finish or reconcile active workers before handing over the queue')
             if owner not in ('dispatcher', 'agent'):
                 raise ValueError('Invalid queue owner')

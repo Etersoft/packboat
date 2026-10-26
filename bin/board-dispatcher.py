@@ -12,13 +12,13 @@ import signal
 import stat
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 import settings
 import host_env
 import package_checkout
 import package_worker_context
+import board_ledger
 import board_queue
 import board_queue_health
 from jsonstore import locked
@@ -50,17 +50,6 @@ def write(path, value):
 
 def read(path):
     return json.loads(path.read_text())
-
-
-@contextmanager
-def board_rows(path):
-    """Unlike optional caches, malformed accounting must fail closed, never create free slots."""
-    with locked(path, []) as rows:
-        if path.exists():
-            saved = read(path)
-            if not isinstance(saved, list) or any(not isinstance(row, dict) or 'id' not in row for row in saved):
-                raise ValueError(f'malformed board accounting: {path}')
-        yield rows
 
 
 def identifier(value):
@@ -297,10 +286,11 @@ def enqueue(directory, spec):
            'kind': 'cli', 'model': spec['model'], 'executor': EXECUTOR, 'queued': agents.now(),
            'contract': spec, 'role_text': Path(spec['role_file']).read_text()}
     snapshots = snapshot_inputs(spec) if spec.get('input_mode') == 'snapshot' else None
-    with board_rows(directory / 'agents.json') as active, board_rows(directory / 'agent-queue.json') as queue:
+    with board_ledger.ledger(directory) as tx:
         evidence = snapshot_path(directory, job['id'])
-        if (any(row['id'] == job['id'] for row in active + queue)
-                or job_dir(directory, job['id']).exists() or evidence.exists()):
+        old = tx.job(job['id'])
+        # A job dropped while it waited for a decision is queued again under its ID.
+        if (old and old['state'] != 'dropped') or job_dir(directory, job['id']).exists() or evidence.exists():
             raise ValueError('job id already exists; create an explicit new job, never auto-retry')
         if snapshots is not None:
             payload = (json.dumps(snapshots, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
@@ -309,20 +299,21 @@ def enqueue(directory, spec):
                 output.write(payload)
             evidence.chmod(0o444)
             job['snapshot_sha256'] = hashlib.sha256(payload).hexdigest()
-        queue.append(job)
+        board_ledger.enqueue(tx, job)
     return {'id': job['id'], 'status': 'queued'}
 
 
 def claim(directory, ident=None):
     """Both board writers use the same lock order. Persist reservation before removing queue row."""
-    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'dispatcher'), board_rows(directory / 'agents.json') as active, board_rows(directory / 'agent-queue.json') as queue:
-        if len(agents.running(active)) >= agents.limit() or agents.busy_host():
+    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'dispatcher'), board_ledger.ledger(directory) as tx:
+        if len(agents.running(board_ledger.agents_view(tx))) >= agents.limit() or agents.busy_host():
             return None
-        occupied = {p for row in active if not row.get('done') for p in row.get('packages', [])}
-        job = next((j for j in queue if (not ident or j['id'] == ident)
+        occupied = board_ledger.busy_packages(tx)
+        row = next((j for j in board_ledger.queued(tx) if (not ident or j['id'] == ident)
                     and not occupied.intersection(j.get('packages', [])) and board_queue.ready(j)), None)
-        if not job:
+        if not row:
             return None
+        job = board_ledger.legacy_queue_row(row)
         if not board_queue_health.admit(health, job):
             return None
         if 'contract' not in job:
@@ -341,22 +332,15 @@ def claim(directory, ident=None):
             if hashlib.sha256(payload).hexdigest() != job.get('snapshot_sha256'):
                 raise ValueError('snapshot evidence hash mismatch; refusing dispatch')
             job['input_snapshots'] = json.loads(payload)
-        if any(a['id'] == job['id'] for a in active):
-            raise ValueError('job already reserved; inspect and recover, do not retry')
         path = job_dir(directory, job['id'])
         path.mkdir(parents=True, exist_ok=False)
         write(path / 'job.json', job)
         (path / 'prompt.txt').write_text(prompt_for(job))
         write(path / 'schema.json', SCHEMA)
         write(path / 'state.json', {'id': job['id'], 'status': 'claimed', 'started': agents.now()})
-        active.append({key: job[key] for key in ('id', 'description', 'packages', 'kind', 'executor', 'model', 'decision') if key in job}
-                      | {'started': agents.now(), 'cli_directory': str(path)})
-        # jsonstore nested contexts commit queue first. Write active now as well, under its held lock,
-        # so a crash cannot lose the slot after removing a job from the queue.
-        tmp = directory / 'agents.json.tmp'
-        tmp.write_text(json.dumps(active, ensure_ascii=False, indent=2) + '\n')
-        tmp.replace(directory / 'agents.json')
-        queue.remove(job)
+        # One ledger transaction: the job leaves the queue and holds its slot together.
+        board_ledger.transition(tx, job['id'], 'queued', 'claimed', executor=EXECUTOR, cli_directory=str(path),
+                                model=job.get('model'), contract=job['contract'], role_text=job['role_text'])
     return path
 
 
@@ -589,13 +573,14 @@ def finish(directory, path):
                  **usage_from(path / 'events.jsonl'))
     write(path / 'state.json', state)
     board_queue_health.report(directory, path, result)
-    with board_rows(directory / 'agents.json') as active, board_rows(directory / 'agent-queue.json') as queue:
-        owner = next((a for a in active if a['id'] == state['id'] and a.get('executor') == EXECUTOR), None)
-        if not owner:
+    with board_ledger.ledger(directory) as tx:
+        owner = tx.job(state['id'])
+        if not owner or owner.get('executor') != EXECUTOR:
             raise ValueError('missing CLI reservation; inspect state manually')
-        owner.update(done=state['finished'], outcome=state['status'], note=state['summary'])
-        # A crash between the two claim writes may leave the already-executed row queued.
-        queue[:] = [j for j in queue if not (j['id'] == state['id'] and j.get('executor') == EXECUTOR)]
+        if owner['state'] == 'claimed':  # the receipt proves the worker ran
+            board_ledger.transition(tx, state['id'], 'claimed', 'running')
+        board_ledger.transition(tx, state['id'], 'running', state['status'], finished_at=state['finished'],
+                                result={k: state.get(k) for k in ('status', 'summary', 'next_action', 'exit_code')})
     return state
 
 
@@ -628,6 +613,8 @@ def run(directory, ident, executable, recover=False):
             state = read(path / 'state.json')
             state.update(status='running', dispatcher_pid=os.getpid())
             write(path / 'state.json', state)
+            with board_ledger.ledger(directory) as tx:
+                board_ledger.transition(tx, path.name, 'claimed', 'running')
             command = [sys.executable, str(Path(__file__).resolve()), '_worker', str(path),
                        str(job_lock.fileno()), executable]
             child = None

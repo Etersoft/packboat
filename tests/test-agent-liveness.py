@@ -51,7 +51,18 @@ class AgentLivenessTest(unittest.TestCase):
         self.save()
 
     def save(self, rows=None):
-        (self.directory / 'agents.json').write_text(json.dumps([self.row] if rows is None else rows) + '\n')
+        """The registrations as the ledger holds them (it publishes agents.json for the readers)."""
+        import board_ledger
+        for name in ('jobs.json', 'agents.json', 'agent-queue.json'):
+            (self.directory / name).unlink(missing_ok=True)
+        with board_ledger.ledger(self.directory) as tx:
+            for row in [self.row] if rows is None else rows:
+                job = {k: v for k, v in row.items() if k not in ('started', 'done')}
+                job.update(executor='claude-session', state='done' if row.get('done') else 'running',
+                           started_at=row.get('started'), packages=row.get('packages', []))
+                if row.get('done'):
+                    job['finished_at'] = row['done']
+                tx.put_job(job)
 
     def touch_work(self):
         for path in (self.history / 'pkg.md', self.checkout / '.git/index',
@@ -79,11 +90,10 @@ class AgentLivenessTest(unittest.TestCase):
     def test_read_only_check_does_not_touch_registration_or_markers(self):
         self.row['stale'] = {'since': 'previous', 'reported': 'previous'}
         self.save()
-        path = self.directory / 'agents.json'
-        before = path.read_bytes(), path.stat().st_mtime_ns
+        paths = [self.directory / 'agents.json', self.directory / 'jobs.json']
+        before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths]
         self.assertEqual(len(agents.stale(self.directory)), 1)
-        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
-        self.assertFalse((self.directory / 'agents.json.lock').exists())
+        self.assertEqual([(path.read_bytes(), path.stat().st_mtime_ns) for path in paths], before)
 
     def test_missing_and_malformed_timestamps_still_require_confirmation(self):
         self.save([dict(id='missing'), dict(id='broken', started='invalid', noted=None)])

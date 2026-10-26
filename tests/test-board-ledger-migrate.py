@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import settings
@@ -105,6 +106,36 @@ class MigrateTest(unittest.TestCase):
                     self.assertNotIn('done', agents['running'])
                     self.assertEqual([r['id'] for r in ledger.queue_view(view)], ['next'])
                     self.assertEqual(ledger.busy_packages(view), {'libts', 'xdg-utils'})
+
+    def test_switch_moves_the_live_queue_once(self):
+        migration, built = self.build()
+        with unittest.mock.patch('sys.stdout'):
+            migrate.switch(self.queue, migration, built)
+        self.assertTrue((self.queue / 'agents.json.before-ledger').exists())
+        with ledger.snapshot(self.queue) as view:
+            self.assertEqual(sorted(r['id'] for r in ledger.running(view)), ['running', 'session-pr'])
+            self.assertEqual([r['id'] for r in ledger.queued(view)], ['next'])
+            self.assertIsNone(view.job(f'event-diagnose-{"a" * 24}-x-1'))  # finished long ago: archived
+        self.assertIn(f'event-diagnose-{"a" * 24}-x-1', [r['id'] for r in ledger.archived(self.queue)])
+        published = json.loads((self.queue / 'agent-queue.json').read_text())
+        self.assertEqual([r['id'] for r in published], ['next'])
+        with self.assertRaisesRegex(SystemExit, 'already on the ledger'):
+            migrate.switch(self.queue, migration, built)
+
+    def test_switch_refuses_discrepancies_and_a_running_dispatcher(self):
+        import fcntl
+        migration, built = self.build()
+        migration.problems.append('something disagrees')
+        with self.assertRaisesRegex(SystemExit, 'discrepancies'):
+            migrate.switch(self.queue, migration, built)
+        migration.problems.clear()
+        service = self.queue / 'evidence/dispatcher-service'
+        service.mkdir(parents=True)
+        with (service / 'service.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, 'stop the dispatcher'):
+                migrate.switch(self.queue, migration, built)
+        self.assertFalse((self.queue / 'jobs.json').exists())
 
 
 if __name__ == '__main__':

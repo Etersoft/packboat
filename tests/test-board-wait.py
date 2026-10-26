@@ -41,8 +41,10 @@ class BoardWaitTest(unittest.TestCase):
             patcher = patch.object(target, name, replacement)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.write('agent-queue.json', [{'id': 'review', 'kind': 'review'}, {'id': 'build', 'kind': 'update'}])
-        self.write('agents.json', [])
+        import board_ledger
+        with board_ledger.ledger(self.directory) as tx:  # also publishes agent-queue.json and agents.json
+            board_ledger.enqueue(tx, {'id': 'review', 'kind': 'review'})
+            board_ledger.enqueue(tx, {'id': 'build', 'kind': 'update'})
 
     def write(self, name, data):
         (self.directory / name).write_text(json.dumps(data) + '\n')

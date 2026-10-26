@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline durable event execution tests, using the real supervisor and fake CLI."""
 import settings
+import board_ledger
 import argparse
 import fcntl
 import json
@@ -542,11 +543,17 @@ class ExecutionTest(unittest.TestCase):
                                                    'finished': 'finish', 'thread_id': None, 'turn_usage': []})
         (directory / 'stderr.log').write_text(execution.ARG0_WARNING + '\n' + execution.TRUST_FAILURE + '\n')
         (directory / 'events.jsonl').write_bytes(b'')
-        execution.atomic(self.queue / 'agents.json', [{'id': ident, 'executor': dispatcher.EXECUTOR,
-                                                      'packages': ['sample'], 'done': 'finish', 'outcome': 'failed'}])
-        execution.atomic(self.queue / 'agent-queue.json', [])
+        self.worker_finished(ident, 'failed', directory)
         execution.tick(self.queue)
         return execution.records(self.queue)[record['sha256']], directory
+
+    def worker_finished(self, ident, status, directory=None, finished='finish'):
+        """The dispatcher claimed IDENT and its worker finished, as the ledger records it."""
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.transition(tx, ident, 'queued', 'claimed', executor='codex-cli',
+                                    cli_directory=str(directory or self.queue / 'evidence/cli-jobs' / ident))
+            board_ledger.transition(tx, ident, 'claimed', 'running')
+            board_ledger.transition(tx, ident, 'running', status, finished_at=finished, result={'status': status})
 
     def test_startup_recovery_audit_and_dedup(self):
         record, directory = self.startup_fixture()
@@ -600,7 +607,7 @@ class ExecutionTest(unittest.TestCase):
         execution.tick(self.queue)
         self.assertEqual(execution.records(self.queue)[waiting['sha256']]['status'], 'blocked')
         self.assertEqual(len(json.loads((self.queue / 'agent-queue.json').read_text())), 1)
-        execution.atomic(self.queue / 'agent-queue.json', [])
+        self.worker_finished(retry['job_id'], 'done')
         execution.atomic(self.queue / 'evidence/cli-jobs' / retry['job_id'] / 'state.json',
                          {'finished': 'later', 'status': 'done'})
         execution.tick(self.queue)
@@ -616,10 +623,12 @@ class ExecutionTest(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.assertRaisesRegex(ValueError, 'busy'):
                 execution.recover_startup(self.queue, [ident], apply=True)
-        execution.atomic(self.queue / 'agent-queue.json', [{'id': 'other', 'packages': ['sample']}])
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'other', 'packages': ['sample']})
         with self.assertRaisesRegex(ValueError, 'reserved'):
             execution.recover_startup(self.queue, [ident], apply=True)
-        execution.atomic(self.queue / 'agent-queue.json', [])
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.transition(tx, 'other', 'queued', 'dropped')
         (self.queue / 'evidence/ftbfs-fix.json').write_text('{}')
         with self.assertRaisesRegex(ValueError, 'superseded'):
             execution.recover_startup(self.queue, [ident], apply=True)

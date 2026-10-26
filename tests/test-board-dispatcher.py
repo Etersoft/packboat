@@ -334,8 +334,8 @@ class DispatcherTest(unittest.TestCase):
 
     def test_batch_bound_includes_ordinary_jobs(self):
         self.batch_jobs(['done', 'done', 'done'])
-        with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue.insert(0, {'id': 'legacy', 'description': 'legacy', 'prompt': 'legacy'})
+        with dispatcher.board_ledger.ledger(self.queue) as tx:
+            dispatcher.board_ledger.enqueue(tx, {'id': 'legacy', 'description': 'legacy', 'prompt': 'legacy'}, first=True)
         process = self.batch_cli(2)
         self.assertEqual(process.returncode, 0, process.stderr)
         result = json.loads(process.stdout)
@@ -390,8 +390,10 @@ class DispatcherTest(unittest.TestCase):
 
     def test_batch_later_invalid_contract_preserves_results(self):
         self.batch_jobs(['done', 'done', 'done'])
-        with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue[1]['contract']['cwd'] = str(self.root / 'absent')
+        with dispatcher.board_ledger.ledger(self.queue) as tx:
+            job = tx.job('job-1')
+            job['contract']['cwd'] = str(self.root / 'absent')
+            tx.put_job(job)
         process = self.batch_cli(3)
         self.assertEqual(process.returncode, 1)
         result = json.loads(process.stdout)
@@ -591,9 +593,9 @@ class DispatcherTest(unittest.TestCase):
 
     def test_claim_normalizes_ordinary_jobs_and_preserves_decision(self):
         decision = {'id': 'operator-answer', 'answer': 'Build it'}
-        with dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue.append({'id': 'ordinary', 'description': 'ordinary', 'prompt': 'Inspect inputs',
-                          'queued': 'now', 'decision': decision})
+        with dispatcher.board_ledger.ledger(self.queue) as tx:
+            dispatcher.board_ledger.enqueue(tx, {'id': 'ordinary', 'description': 'ordinary', 'prompt': 'Inspect inputs',
+                                                 'decision': decision})
         path = dispatcher.claim(self.queue)
         job = dispatcher.read(path / 'job.json')
         self.assertEqual(job['contract']['prompt'], 'Inspect inputs')
@@ -609,7 +611,7 @@ class DispatcherTest(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.assertRaisesRegex(ValueError, 'Stop the dispatcher'):
                 dispatcher.board_queue.transfer(self.queue, 'agent')
-        (self.queue / 'agents.json').write_text('broken JSON')
+        (self.queue / 'jobs.json').write_text('broken JSON')
         with self.assertRaises(ValueError):
             dispatcher.board_queue.transfer(self.queue, 'agent')
         (self.queue / 'queue-owner.json').write_text('broken JSON')
@@ -618,10 +620,10 @@ class DispatcherTest(unittest.TestCase):
 
     def test_corrupt_accounting_does_not_create_free_slots(self):
         self.enqueue()
-        (self.queue / 'agents.json').write_text('broken JSON\n')
+        (self.queue / 'jobs.json').write_text('broken JSON\n')
         with self.assertRaises(ValueError):
             dispatcher.claim(self.queue)
-        self.assertEqual((self.queue / 'agents.json').read_text(), 'broken JSON\n')
+        self.assertEqual((self.queue / 'jobs.json').read_text(), 'broken JSON\n')
         self.assertEqual(len(dispatcher.read(self.queue / 'agent-queue.json')), 1)
 
     def test_duplicate_enqueue_claim_and_legacy_mutations(self):

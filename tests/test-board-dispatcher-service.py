@@ -105,8 +105,8 @@ class ServiceTest(unittest.TestCase):
     def test_sequence_failure_and_invalid_row(self):
         a = self.enqueue('a', 'nonzero', ['pkg'])
         b = self.enqueue('b', packages=['one', 'two'])
-        with fixtures.dispatcher.locked(self.queue / 'agent-queue.json', []) as queue:
-            queue.append({'id': 'legacy', 'description': 'legacy'})
+        with fixtures.dispatcher.board_ledger.ledger(self.queue) as tx:
+            fixtures.dispatcher.board_ledger.enqueue(tx, {'id': 'legacy', 'description': 'legacy'})
         self.assertEqual(self.cli('start').returncode, 0)
         fixtures.wait_for(lambda: service.read(b / 'state.json', {}).get('status') == 'done'
                           and service.read(a / 'state.json', {}).get('status') == 'failed')

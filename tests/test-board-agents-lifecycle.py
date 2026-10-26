@@ -76,9 +76,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual({k: agent[k] for k in original}, original)
         self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['other'])
         with patch.object(board, 'now', return_value='2099-01-01T00:00:00+00:00'):
-            # Repeating completion does not rewrite evidence; use today's prune cutoff.
-            with patch.object(board, 'prune', side_effect=lambda rows: rows):
-                self.assertEqual(self.command('done', 'job'), 0)
+            self.assertEqual(self.command('done', 'job'), 0)  # repeating completion rewrites nothing
         self.assertEqual(self.rows('agents.json')[0], agent)
 
     def test_start_consumes_queue_preserves_metadata_and_done_does_not_relaunch(self):
@@ -114,14 +112,20 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.rows('agent-queue.json'), before)
         self.assertEqual(self.rows('agents.json'), [])
 
+    def test_stale_queue_copy_is_never_launched_twice(self):
+        self.command('start', 'job', '--description', 'working')
+        self.enqueue()
+        self.assertEqual(self.rows('agent-queue.json'), [])
+        self.assertEqual([a['id'] for a in self.rows('agents.json')], ['job'])
+
     def test_cli_ownership_in_either_file_blocks_start_and_done(self):
-        for filename in ('agents.json', 'agent-queue.json'):
+        for filename, state in (('agents.json', 'running'), ('agent-queue.json', 'queued')):
             for command in ('start', 'done'):
                 with self.subTest(filename=filename, command=command):
-                    # Fixtures use the same locked store as the dispatcher reservation.
-                    for name in ('agents.json', 'agent-queue.json'):
-                        with board.locked(self.directory / name, []) as rows:
-                            rows[:] = [{'id': 'cli', 'executor': 'codex-cli'}] if name == filename else []
+                    # The dispatcher's reservation, written the way the dispatcher writes it.
+                    with board.board_ledger.ledger(self.directory) as tx:
+                        tx.put_job({'id': 'cli', 'executor': 'codex-cli', 'state': state, 'packages': [],
+                                    'queued_at': '2026-10-26T00:00:00+00:00', 'started_at': '2026-10-26T00:00:00+00:00'})
                     before = {name: self.rows(name) for name in ('agents.json', 'agent-queue.json')}
                     args = ['--description', 'working'] if command == 'start' else []
                     with self.assertRaisesRegex(SystemExit, 'board-dispatcher.py'):

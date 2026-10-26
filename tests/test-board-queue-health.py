@@ -56,9 +56,8 @@ class HealthTest(unittest.TestCase):
         original_path = dispatcher.claim(self.queue)
         self.assertIsNotNone(original_path)
         original = health.read(original_path / 'job.json', {})
-        active = health.read(self.queue / 'agents.json', [])
-        active[0]['done'] = health.now()
-        write(self.queue / 'agents.json', active)
+        with health.board_ledger.ledger(self.queue) as tx:  # the original worker has finished
+            health.board_ledger.transition(tx, original['id'], 'claimed', 'failed', result={'status': 'failed'})
         state = {'paused': True, 'decision_id': health.PREFIX + 'test',
                  'jobs': {original['id']: original}}
         health.continuations(self.queue, state, 'Installation check passed for the existing RPM; continue tests.')
@@ -197,11 +196,11 @@ class HealthTest(unittest.TestCase):
         self.completed('SYSTEM_BLOCKER[disk]: full')
         health.tick(self.queue)
         self.answer()
-        (self.queue / 'agent-queue.json').write_text('{broken\n')
+        (self.queue / 'jobs.json').write_text('{broken\n')
         with patch.object(health, 'disk_problem', return_value=''), self.assertRaises(ValueError):
             health.tick(self.queue)
         self.assertTrue(health.status(self.queue)['paused'])
-        self.assertEqual((self.queue / 'agent-queue.json').read_text(), '{broken\n')
+        self.assertEqual((self.queue / 'jobs.json').read_text(), '{broken\n')
 
     def test_failed_recheck_asks_again_without_requeue_or_answer_reuse(self):
         self.completed('SYSTEM_BLOCKER[disk]: ENOSPC')

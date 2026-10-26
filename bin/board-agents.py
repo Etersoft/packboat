@@ -27,26 +27,25 @@ Usage:
 start refuses (exit code 4) when AGENT_CONCURRENCY agents already run, unless --kind review|research
 (no hasher builds) or --force. Agents are not processes the board can see, so the session registers them
 here and marks them done when the report arrives (done --next hands out the next queued jobs).
-State: UPDATE_QUEUE/agents.json (running, today's finished) and UPDATE_QUEUE/agent-queue.json (waiting),
-both written under jsonstore locks.
+State: the job ledger (scripts/board_ledger.py); UPDATE_QUEUE/agents.json (running, the last day's
+finished) and UPDATE_QUEUE/agent-queue.json (waiting) are its published views for readers.
 """
 
 import argparse
 import json
 import re
 import sys
-from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import board_ledger  # noqa: E402
 import hostload  # noqa: E402
 import settings  # noqa: E402
 import board_queue  # noqa: E402
 import board_queue_health  # noqa: E402
 import board_store  # noqa: E402
-from jsonstore import locked  # noqa: E402
 
 FREE_KINDS = ('review', 'research')  # no hasher builds: not counted against AGENT_CONCURRENCY
 
@@ -117,21 +116,14 @@ def stale(directory, report=False):
     """Unconfirmed registrations, not proven dead executors; report: mark them, one event each."""
     found, events = [], []
     limit_s, clock = stale_minutes() * 60, datetime.now(timezone.utc).timestamp()
-    if report:
-        records = locked(directory / 'agents.json', [])
-    else:
-        try:
-            records = nullcontext(json.loads((directory / 'agents.json').read_text()))
-        except (OSError, ValueError):
-            records = nullcontext([])
-    with records as agents:
-        for agent in agents:
+    with (board_ledger.ledger if report else board_ledger.snapshot)(directory) as tx:
+        for agent in board_ledger.agents_view(tx):
             if agent.get('done'):
                 continue
             last = last_confirmation(agent)
             if clock - last < limit_s:
-                if report:
-                    agent.pop('stale', None)
+                if report and agent.get('stale'):
+                    board_ledger.update_job(tx, agent['id'], stale=None)
                 continue
             since = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec='seconds')
             work = datetime.fromtimestamp(last_activity(agent, directory), timezone.utc).isoformat(timespec='seconds')
@@ -140,17 +132,12 @@ def stale(directory, report=False):
                    'reason': 'executor-unconfirmed', 'work_last_activity': work}
             found.append(row)
             if report and (agent.get('stale') or {}).get('since') != since:
-                agent['stale'] = {'since': since, 'reported': now()}
+                board_ledger.update_job(tx, agent['id'], stale={'since': since, 'reported': now()})
                 events.append(row)
     for row in events:
         with open(directory / 'review-events.jsonl', 'a') as stream:
             stream.write(json.dumps({'at': now(), 'kind': 'agent-stale', 'task': None, **row}, ensure_ascii=False) + '\n')
     return found
-
-
-def prune(agents):
-    today = now()[:10]
-    return [a for a in agents if not a.get('done') or a['done'] >= today]  # keep today's finished ones
 
 
 def decision_ref(directory, ident):
@@ -171,7 +158,8 @@ def decision_ref(directory, ident):
 def take(directory, max_start=None):
     """Move queued jobs that fit into the free places into agents.json; return them."""
     taken = []
-    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'agent'), locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
+    with board_queue_health.guard(directory) as health, board_queue.ownership(directory, 'agent'), board_ledger.ledger(directory) as tx:
+        agents = board_ledger.agents_view(tx)
         free = limit() - len(running(agents))
         reason = busy_host()
         if reason and free > 0:  # building agents wait for the host to calm down; review/research still go
@@ -179,24 +167,17 @@ def take(directory, max_start=None):
             free = 0
         elif free > 1:
             free = 1  # one new building agent at a time: its builds raise the load before the next one is judged
-        rest = []
-        occupied = {p for row in agents if not row.get('done') for p in row.get('packages', [])}
-        for job in queue:
-            if not board_queue.ready(job):
-                rest.append(job)
+        occupied = board_ledger.busy_packages(tx)
+        for job in board_ledger.queue_view(tx):
+            if not board_queue.ready(job) or not board_queue_health.admit(health, job):
                 continue
-            if not board_queue_health.admit(health, job):
-                rest.append(job)
-                continue
-            if any(a['id'] == job['id'] and not a.get('done') for a in agents) or occupied.intersection(job.get('packages', [])):
-                rest.append(job)
+            if occupied.intersection(job.get('packages', [])):
                 continue
             if (max_start is None or len(taken) < max_start) and (job.get('kind') in FREE_KINDS or free > 0):
                 if job.get('kind') not in FREE_KINDS:
                     free -= 1
-                agents[:] = [a for a in agents if a['id'] != job['id']]
-                agents.append({k: job.get(k) for k in ('id', 'description', 'packages', 'kind', 'decision') if k in job}
-                              | {'started': now()})
+                board_ledger.transition(tx, job['id'], 'queued', 'claimed', executor='claude-session')
+                board_ledger.transition(tx, job['id'], 'claimed', 'running')
                 if 'contract' in job:
                     import importlib.util
                     spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
@@ -212,10 +193,6 @@ def take(directory, max_start=None):
                     job = dict(job, prompt=dispatcher.prompt_for(job), model=job['contract']['model'])
                 taken.append(job)
                 occupied.update(job.get('packages', []))
-            else:
-                rest.append(job)
-        queue[:] = rest
-        agents[:] = prune(agents)
     return taken
 
 
@@ -313,13 +290,23 @@ def main():
         spec.loader.exec_module(dispatcher)
         contract = dispatcher.contract(board_queue.execution_contract(job))
         job.update(contract=contract, role_text=Path(contract['role_file']).read_text())
-        with locked(directory / 'agents.json', []) as agents, locked(directory / 'agent-queue.json', []) as queue:
-            if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
+        with board_ledger.ledger(directory) as tx:
+            old = tx.job(args.id)
+            if old and old.get('executor') == 'codex-cli' and old['state'] not in ('dropped',):
                 sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py')
-            queue[:] = [job for job in queue if job['id'] != args.id]
-            queue.insert(0 if args.first else len(queue), job
-                         | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}))
-            print(f'{args.id} queued ({len(queue)} waiting)')
+            if old and old['state'] == 'queued':
+                board_ledger.transition(tx, args.id, 'queued', 'dropped')  # replaced by the new request
+            elif old and old['state'] in board_ledger.ACTIVE:
+                # A stale queue copy of a running session agent: its evidence joins the running record.
+                old.update({k: v for k, v in job.items() if k not in old and k != 'queued'})
+                tx.put_job(old)
+                print(f'{args.id}: already running; queued request kept with it')
+                return 0
+            elif old and old['state'] != 'dropped':
+                board_ledger.reuse(tx, directory, args.id)
+            board_ledger.enqueue(tx, job | ({'decision': decision_ref(directory, args.decision)} if args.decision else {}),
+                                 first=args.first)
+            print(f'{args.id} queued ({len(board_ledger.queued(tx))} waiting)')
         return 0
     if args.command == 'next':
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
@@ -332,100 +319,84 @@ def main():
             print(f"{row['id']}: executor unconfirmed for {row['minutes']} min "
                   f"(since {row['last_activity']}): {row['description']}")
         return 0
-    if args.command == 'bump':
-        with locked(directory / 'agent-queue.json', []) as queue:
-            job = next((j for j in queue if j['id'] == args.id), None)
-            if job is None:
+    if args.command in ('bump', 'drop'):
+        with board_ledger.ledger(directory) as tx:
+            job = tx.job(args.id)
+            if not job or job['state'] != 'queued':
                 sys.exit(f'{args.id}: not in the queue')
-            queue.remove(job)
-            job['bumped'] = now()
-            queue.insert(0, job)
-        print(f"{args.id}: first in the queue")
-        return 0
-    if args.command == 'drop':
-        with locked(directory / 'agent-queue.json', []) as queue:
-            job = next((j for j in queue if j['id'] == args.id), None)
-            if job is None:
-                sys.exit(f'{args.id}: not in the queue')
-            queue.remove(job)
-        print(f"{args.id}: removed from the queue")
+            if args.command == 'bump':
+                board_ledger.update_job(tx, args.id, priority=board_ledger.top_priority(tx) + 1, bumped=now())
+            else:
+                board_ledger.transition(tx, args.id, 'queued', 'dropped')
+        print(f"{args.id}: first in the queue" if args.command == 'bump' else f"{args.id}: removed from the queue")
         return 0
     if args.command == 'queue':
-        try:
-            queue = json.loads((directory / 'agent-queue.json').read_text())
-        except (OSError, ValueError):
-            queue = []
+        with board_ledger.snapshot(directory) as view:
+            queue = board_ledger.queue_view(view)
         for job in queue:
             print(f"{job['id']}: {job['description']} (queued {job['queued']}, {job.get('model') or '-'})")
         return 0
 
-    # Serialize queued manual starts with ownership changes and dispatcher claims.
-    with board_queue.ownership(directory) as ownership, locked(directory / 'agents.json', []) as agents:
+    if args.command in ('list', 'slots'):
+        with board_ledger.snapshot(directory) as view:
+            agents = board_ledger.agents_view(view)
         if args.command == 'list':
             for agent in agents:
                 if not agent.get('done'):
                     print(f"{agent['id']}: {agent['description']} ({agent['started']})")
             return 0
-        if args.command == 'slots':
-            reason = busy_host()
-            print(0 if reason else max(0, limit() - len(running(agents))))
-            if reason:
-                print(f'host busy: {reason}', file=sys.stderr)
-            return 0
-        if args.command in ('start', 'done'):
-            # Match take()/enqueue()/dispatcher lock order and hold both locks until
-            # the transition is complete: no launcher may take a stale queued copy.
-            with locked(directory / 'agent-queue.json', []) as queue:
-                if any(a['id'] == args.id and a.get('executor') == 'codex-cli' for a in agents + queue):
-                    sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py; use recover to confirm completion')
-                job = next((j for j in queue if j['id'] == args.id), {})
-                if job and ownership['owner'] != 'agent':
-                    sys.exit('Queue is managed by dispatcher; explicit handover required')
-                if args.command == 'start':
-                    kind = args.kind or job.get('kind', '')
-                    if (
-                        kind not in FREE_KINDS
-                        and not args.force
-                        and args.id not in {a['id'] for a in running(agents)}
-                        and (len(running(agents)) >= limit() or busy_host())
-                    ):
-                        print(
-                            f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running) or host busy '
-                            f'({busy_host() or "no"}): enqueue {args.id} (board-agents.py enqueue) instead',
-                            file=sys.stderr,
-                        )
-                        return 4
-                    agent = dict(job) | {
-                        'id': args.id,
-                        'description': args.description,
-                        'packages': args.package or job.get('packages', []),
-                        'kind': kind,
-                        'started': now(),
-                    }
-                    if args.decision:
-                        agent['decision'] = decision_ref(directory, args.decision)
-                    agents[:] = [a for a in agents if a['id'] != args.id]
-                    agents.append(agent)
-                else:
-                    agent = next((a for a in agents if a['id'] == args.id), None)
-                    if not agent:
-                        if not job:
-                            sys.exit(f'no agent {args.id}')
-                        # An external worker can complete without a start registration.
-                        # Keep its queued evidence, without inventing a start time.
-                        agent = dict(job)
-                        agents.append(agent)
-                    for key, value in job.items():
-                        agent.setdefault(key, value)
-                    if not agent.get('done'):
-                        agent['done'] = now()
-                queue[:] = [j for j in queue if j['id'] != args.id]
-        else:
-            agent = next((a for a in agents if a['id'] == args.id), None)
-            if not agent:
+        reason = busy_host()
+        print(0 if reason else max(0, limit() - len(running(agents))))
+        if reason:
+            print(f'host busy: {reason}', file=sys.stderr)
+        return 0
+
+    # Serialize queued manual starts with ownership changes and dispatcher claims.
+    with board_queue.ownership(directory) as ownership, board_ledger.ledger(directory) as tx:
+        row = tx.job(args.id)
+        if row and row.get('executor') == 'codex-cli' and row['state'] != 'dropped':
+            sys.exit(f'{args.id}: CLI job is owned by board-dispatcher.py; use recover to confirm completion')
+        queued = row if row and row['state'] == 'queued' else None
+        if queued and args.command in ('start', 'done') and ownership['owner'] != 'agent':
+            sys.exit('Queue is managed by dispatcher; explicit handover required')
+        if args.command == 'start':
+            agents = board_ledger.agents_view(tx)
+            kind = args.kind or (queued or {}).get('kind', '')
+            if (
+                kind not in FREE_KINDS
+                and not args.force
+                and args.id not in {a['id'] for a in running(agents)}
+                and (len(running(agents)) >= limit() or busy_host())
+            ):
+                print(
+                    f'limit AGENT_CONCURRENCY={limit()} reached ({len(running(agents))} running) or host busy '
+                    f'({busy_host() or "no"}): enqueue {args.id} (board-agents.py enqueue) instead',
+                    file=sys.stderr,
+                )
+                return 4
+            fields = {'description': args.description, 'packages': args.package or (queued or {}).get('packages', []),
+                      'kind': kind}
+            if args.decision:
+                fields['decision'] = decision_ref(directory, args.decision)
+            if queued:
+                board_ledger.transition(tx, args.id, 'queued', 'claimed', executor='claude-session')
+                board_ledger.transition(tx, args.id, 'claimed', 'running', **fields)
+            else:
+                board_ledger.reuse(tx, directory, args.id)  # a finished or lost registration of the same ID
+                board_ledger.register(tx, {'id': args.id, **fields})
+        elif args.command == 'done':
+            if not row or row['state'] == 'dropped':
                 sys.exit(f'no agent {args.id}')
-            agent['note'], agent['noted'] = args.text, now()
-        agents[:] = prune(agents)
+            if queued:
+                # An external worker can complete without a start registration: no start time is invented.
+                board_ledger.transition(tx, args.id, 'queued', 'claimed', executor='claude-session', claimed_at=None)
+                row = board_ledger.transition(tx, args.id, 'claimed', 'running', started_at=None)
+            if row['state'] == 'running':
+                board_ledger.transition(tx, args.id, 'running', 'done', result={'summary': row.get('note', '')})
+        else:
+            if not row or row['state'] in ('queued', 'dropped'):
+                sys.exit(f'no agent {args.id}')
+            board_ledger.update_job(tx, args.id, note=args.text, noted=now())
     if args.command == 'done' and args.next:
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
     return 0

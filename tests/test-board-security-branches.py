@@ -74,19 +74,25 @@ class BranchTest(unittest.TestCase):
         self.assertEqual(record['status'], 'done')
 
     def test_source_question_removes_dependent_job_until_answered(self):
-        from contextlib import nullcontext
-        question = {'id': 'node', 'task': 123}
-        row = {'id': 'backport', 'contract': {'prerequisite_task': 123}}
-        record = dict(row, job_id='backport', status='queued')
-        jobs = [row]
-        api = SimpleNamespace(journal_json=lambda *a: {'decisions': [question]}, save=Mock())
-        with patch.object(board_queue, 'locked', side_effect=lambda *a: nullcontext(jobs)):
-            board_queue.reconcile_decision_waits(Path('/queue'), {'event': record}, api)
-            self.assertEqual(jobs, [])
+        import tempfile
+        import board_ledger
+        import settings
+        with tempfile.TemporaryDirectory(dir=settings.tmp_dir()) as name:
+            queue = Path(name)
+            question = {'id': 'node', 'task': 123}
+            row = {'id': 'backport', 'contract': {'prerequisite_task': 123}}
+            record = dict(row, job_id='backport', status='queued')
+            with board_ledger.ledger(queue) as tx:
+                board_ledger.enqueue(tx, row)
+            api = SimpleNamespace(journal_json=lambda *a: {'decisions': [question]}, save=Mock())
+            board_queue.reconcile_decision_waits(queue, {'event': record}, api)
+            with board_ledger.snapshot(queue) as view:
+                self.assertEqual(board_ledger.queued(view), [])
+            self.assertEqual(record['decision_wait_job']['id'], 'backport')
             self.assertEqual(record['triage']['decision_id'], 'node')
             self.assertEqual(record['triage']['status'], 'question')
             question['answer'] = 'Wait for the source build'
-            board_queue.reconcile_decision_waits(Path('/queue'), {'event': record}, api)
+            board_queue.reconcile_decision_waits(queue, {'event': record}, api)
             self.assertEqual(record['status'], 'intent')
             self.assertNotIn('triage', record)
 
