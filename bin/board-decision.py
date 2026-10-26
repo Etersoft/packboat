@@ -32,6 +32,18 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import settings  # noqa: E402
 
 
+def answered_ids(queue, source_event):
+    """Question ids of the event SOURCE_EVENT whose answers the job ledger has already taken."""
+    if not source_event:
+        return set()
+    try:
+        import board_ledger
+        with board_ledger.snapshot(queue) as view:
+            row = view.event(source_event)
+    except Exception:  # no ledger for this queue: nothing taken
+        return set()
+    return set((row or {}).get('answers') or [])
+
 def board_path(directory):
     directory = directory or settings.require_queue()
     return Path(directory) / 'review-board.json'
@@ -114,6 +126,13 @@ def main():
             return 0
         if any(d['id'] == ident and not d.get('answer') for d in decisions):
             sys.exit(f'open question {ident} already exists')
+        # An id once answered names that answer: the executor adopts every answer once (board_ledger.grant)
+        # and finds its worker's question by an id not answered yet, so a new question takes a new id.
+        used = {d['id'] for d in decisions if d.get('answer')} | answered_ids(path.parent, args.source_event)
+        base, n = ident, 1
+        while ident in used:
+            n += 1
+            ident = f'{base}-{n}'
         decisions[:] = [d for d in decisions if d['id'] != ident]
         decisions.append({'id': ident, 'title': args.title, 'text': args.text, 'options': args.option,
                           'packages': args.package, 'task': args.task, 'branch': args.branch,
