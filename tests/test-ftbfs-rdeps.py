@@ -124,6 +124,9 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
  global.fetch=async()=>({ok:false,status:502,json:async()=>({error:evil})});
  await toggleFtbfsRdeps(btn);assert(panel.textContent.includes(evil));
  assert(ftbfsRdepsHtml({branch:'p11',build:[],runtime:[]}).includes('Не найдены'));
+ const linked=ftbfsRdepsHtml({branch:'p11',build:['pacemaker'],runtime:['lib+x']});
+ assert(linked.includes('href="https://packages.altlinux.org/ru/p11/srpms/pacemaker/"'));
+ assert(linked.includes('href="https://packages.altlinux.org/ru/p11/srpms/lib%2Bx/"'));
  assert(ftbfsRdepsHtml({branch:'p11',stale:true}).includes('устаревшие'));
 })().catch(e=>{console.error(e);process.exit(1)});
 """

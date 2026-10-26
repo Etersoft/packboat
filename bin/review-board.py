@@ -4617,7 +4617,10 @@ function setMode(m){MODE=m;try{localStorage.setItem('rbFtbfsMode',m)}catch(e){}r
 function inMode(r){return MODE==='all'||(MODE==='mine'?r.mine===DATA.me:MODE==='also'?r.mine&&r.mine!==DATA.me:true)}
 function ftbfsRdepsButton(r){const branch=r.branch||DATA.branch||'sisyphus';
  return `<div class="rdeps"><button class="sm" type="button" aria-expanded="false" data-package="${esc(r.name)}" data-branch="${esc(branch)}" onclick="toggleFtbfsRdeps(this)">Кто зависит</button><div hidden role="status" aria-live="polite"></div></div>`}
-function ftbfsRdepsHtml(d){const part=(title,items)=>`<h4>${title} · ${items.length}</h4>${items.length?'<ul>'+items.map(n=>`<li>${esc(n)}</li>`).join('')+'</ul>':'<p>Не найдены в RDB.</p>'}`;
+function ftbfsRdepsHtml(d){const repo=encodeURIComponent(d.branch||'sisyphus');
+ // each source package links to its page in the branch the list was built for
+ const link=n=>`<a href="https://packages.altlinux.org/ru/${repo}/srpms/${encodeURIComponent(n)}/" target="_blank" title="${esc(n)} на packages.altlinux.org">${esc(n)}</a>`;
+ const part=(title,items)=>`<h4>${title} · ${items.length}</h4>${items.length?'<ul>'+items.map(n=>`<li>${link(n)}</li>`).join('')+'</ul>':'<p>Не найдены в RDB.</p>'}`;
  return `<p>Ветка: <b>${esc(d.branch)}</b>. Все архитектуры RDB; прямые зависимости, сгруппированные по исходным пакетам. Кэш: 12 часов. Проверено: ${esc(d.checked_at||'—')}.</p>${d.stale?'<p class="warn">RDB недоступен: показаны устаревшие данные из кэша.</p>':''}${part('Сборочные (BuildRequires)',d.build||[])}${part('Бинарные (Requires)',d.runtime||[])}<p class="mute">Бинарные: исходные пакеты, чьи бинарные подпакеты требуют хотя бы один бинарный подпакет выбранного исходника.</p>`}
 async function toggleFtbfsRdeps(btn){const panel=btn.nextElementSibling,open=btn.getAttribute('aria-expanded')!=='true';btn.setAttribute('aria-expanded',String(open));panel.hidden=!open;if(!open)return;
  panel.innerHTML='<span class="spin"></span> Загрузка зависимых пакетов…';
