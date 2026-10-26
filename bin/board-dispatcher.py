@@ -405,7 +405,7 @@ def supervise(path, lock_fd, executable):
                 checkout = package_checkout.prepare(job['contract'], errors)
                 prepared_spec = str(checkout / package_checkout.resolve_spec(checkout)) if checkout else None
             except Exception as error:
-                message = f'Package checkout preparation failed: {error}'
+                message = f'Package checkout preparation failed: {error}'  # board_event_execution.CHECKOUT_FAILED
                 print(message, file=errors, flush=True)
                 write(path / 'result.json', dict(status='failed', summary=message,
                       artifacts=[str(path / 'stderr.log')], checks=[],

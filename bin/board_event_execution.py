@@ -39,6 +39,7 @@ from board_dispatcher_service import journal_json, journal_usage, now
 from board_worker_evidence import summary as worker_summary
 
 UNHANDLED = 'No authorized deterministic handler for this event kind'
+CHECKOUT_FAILED = 'Package checkout preparation failed'  # board-dispatcher.py: before the worker starts
 # make_contract reasons meaning the request is gone or owned elsewhere: nothing left to do
 SETTLED = ('superseded', 'no longer actionable', 'attached to existing work', 'already has a PR', 'no longer matches')
 CONTINUE = 'Указанное действие выполнено / сведения добавлены — продолжить после проверки'
@@ -490,6 +491,9 @@ def follow(ctx, row):
         else:
             text = f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}\n\n{links(row)}'
             question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, source_job=ident, reason=summary)
+    elif summary.startswith(CHECKOUT_FAILED):
+        # the host could not prepare the checkout, no worker ran: automation to fix, not a question
+        board_ledger.move(row, 'repair', reason=summary)
     else:
         failed(ctx, row, summary or job['state'])
 

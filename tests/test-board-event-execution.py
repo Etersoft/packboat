@@ -227,6 +227,13 @@ class EventTest(unittest.TestCase):
         self.assertFalse(execution.pending(self.events.read_text().strip(), 1, 0, {
             r['sha256']: r for r in execution.projection(self.queue)['records']}))
 
+    def test_checkout_preparation_failure_is_a_repair_not_a_question(self):
+        row = self.started()
+        self.finish(row['jobs'][0], 'failed', execution.CHECKOUT_FAILED + ': Uncommitted tracked changes')
+        row = self.tick()[0]
+        self.assertEqual((row['state'], row['budget']['diagnostics']), ('repair', 0))
+        self.assertEqual(self.decisions(), [])
+
     def test_failure_gets_one_diagnostic_one_resume_then_a_question(self):
         row = self.started()
         self.finish(row['jobs'][0], 'blocked', 'lavtomate refused')
