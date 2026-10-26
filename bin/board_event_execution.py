@@ -491,7 +491,7 @@ def follow(ctx, row):
         else:
             text = f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}\n\n{links(row)}'
             question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, source_job=ident, reason=summary)
-    elif summary.startswith(CHECKOUT_FAILED):
+    elif CHECKOUT_FAILED in summary:  # the ledger summary may carry a "worker exit N: " prefix
         # the host could not prepare the checkout, no worker ran: automation to fix, not a question
         board_ledger.move(row, 'repair', reason=summary)
     else:

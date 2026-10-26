@@ -229,7 +229,7 @@ class EventTest(unittest.TestCase):
 
     def test_checkout_preparation_failure_is_a_repair_not_a_question(self):
         row = self.started()
-        self.finish(row['jobs'][0], 'failed', execution.CHECKOUT_FAILED + ': Uncommitted tracked changes')
+        self.finish(row['jobs'][0], 'failed', 'worker exit 127: ' + execution.CHECKOUT_FAILED + ': Uncommitted')
         row = self.tick()[0]
         self.assertEqual((row['state'], row['budget']['diagnostics']), ('repair', 0))
         self.assertEqual(self.decisions(), [])
