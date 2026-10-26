@@ -10,7 +10,7 @@ Reasons a package is busy:
     the group is built in one task, so the work joins that task/agent.
 
 Separately, foreign tasks: open girar tasks of other users carrying the package in the branch
-(NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM; taskoteka search). They don't make
+(NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM, built within 60 days; taskoteka search). They don't make
 the package busy: the work stops and asks on the board (wait for it, join it, or build ours).
 
   package_busy.py NAME... [--queue UPDATE_QUEUE] [--branch BRANCH] [--skip orders|agents|tasks|queue|foreign]
@@ -33,6 +33,7 @@ import settings  # noqa: E402
 FINAL = ('DONE', 'DELETED')
 FOREIGN_OPEN = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTING', 'FAILING', 'TESTED', 'EPERM')
 STALE_FAILED = timedelta(days=14)  # an older FAILED task is history (cleaner/reminder tasks repeat weekly)
+ABANDONED = timedelta(days=60)  # a foreign task not built for this long is abandoned, not work in progress
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
 ORDER_OPEN = ('requested', 'working', 'attached')
 
@@ -90,7 +91,7 @@ def foreign(names, branch='sisyphus', user=None):
     """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
     and other deletes are left out: they don't build the package)."""
     user = user or settings.gitery_user()
-    result = {}
+    result, old = {}, str(datetime.now() - ABANDONED)
     for name in names:
         try:
             tasks = girar_tasks(name, repo=branch)
@@ -99,7 +100,8 @@ def foreign(names, branch='sisyphus', user=None):
             continue
         reasons = [f"чужая задача #{t['task']} {t['owner']} {t['state']}{' test-only' if t['test_only'] else ''} "
                    f"({t['repo']}, {t['time'][:10]}{', ' + t['message'][:60] if t['message'] else ''})"
-                   for t in tasks if t['owner'] != user and t['state'] in FOREIGN_OPEN and set(t['kinds']) - {'delete'}]
+                   for t in tasks if t['owner'] != user and t['state'] in FOREIGN_OPEN and set(t['kinds']) - {'delete'}
+                   and t['time'] >= old]
         if reasons:
             result[name] = reasons
     return result

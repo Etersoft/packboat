@@ -34,7 +34,8 @@ class PackageQueue(unittest.TestCase):
         self.assertEqual(self.tasks(every=True), [5, 3, 2, 1])
 
     def test_foreign_tasks_are_open_builds_of_other_users(self):
-        tasks = TASKS + [dict(task(6, 'EPERM', 'sample'), owner='me'), task(7, 'NEW', 'sample', kind='delete')]
+        tasks = TASKS + [dict(task(6, 'EPERM', 'sample'), owner='me'), task(7, 'NEW', 'sample', kind='delete'),
+                         task(8, 'TESTED', 'sample', 400)]
         with patch('cache.cached', lambda kind, key, fetch, **kw: fetch()), \
                 patch('altrepo_sync.taskoteka', return_value=tasks):
             found = queue.package_busy.foreign(['sample'], user='me')['sample']
