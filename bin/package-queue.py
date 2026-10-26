@@ -23,6 +23,7 @@ import settings  # noqa: E402
 from altrepo_sync import taskoteka  # noqa: E402
 
 FINAL = ('DONE', 'DELETED')
+BUILD = ('repo', 'srpm', 'build')  # plain builds; delete/copy/rebuild are shown
 STALE = timedelta(days=14)  # a FAILED task older than this is history, not work
 
 
@@ -62,6 +63,14 @@ def queued_jobs(names, directory=None):
     return result
 
 
+def lookup(names, every=False, repo=None, directory=None):
+    """{name: {'girar': [tasks], 'board': [package_busy reasons], 'queued_jobs': [...]}} for NAMES."""
+    ours = package_busy.busy(names, directory, skip=('tasks',))
+    jobs = queued_jobs(names, directory)
+    return {name: {'girar': girar_tasks(name, every, repo), 'board': ours.get(name, []),
+                   'queued_jobs': jobs.get(name, [])} for name in names}
+
+
 def main():
     netlog.enable()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -71,10 +80,7 @@ def main():
     parser.add_argument('--queue', type=Path)
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
-    ours = package_busy.busy(args.names, args.queue, skip=('tasks',))
-    jobs = queued_jobs(args.names, args.queue)
-    result = {name: {'girar': girar_tasks(name, args.all, args.repo), 'board': ours.get(name, []),
-                     'queued_jobs': jobs.get(name, [])} for name in args.names}
+    result = lookup(args.names, args.all, args.repo, args.queue)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return 0
@@ -83,7 +89,8 @@ def main():
         if not any(found.values()):
             print('  ничего нет')
         for t in found['girar']:
-            what = '' if t['kinds'] == ['build'] else f" [{','.join(t['kinds'])}]"
+            other = [k for k in t['kinds'] if k not in BUILD]
+            what = f" [{','.join(other)}]" if other else ''
             test = ' test-only' if t['test_only'] else ''
             print(f"  #{t['task']} {t['state']}{test} {t['repo']} {t['owner']} try {t['try']}, "
                   f"подзадач {t['subtasks']}{what}, {t['time'][:16].replace('T', ' ')}"

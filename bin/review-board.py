@@ -189,6 +189,7 @@ def load_module(name, filename):
 
 RDEPS = load_module('package_rdeps', 'package-rdeps.py')
 EVENTS = load_module('board_events', 'board-events.py')
+PACKAGE_QUEUE = load_module('package_queue', 'package-queue.py')
 # python3-module-repology-client; without it only what distro_sources.py recorded is shown
 REPOLOGY = importlib.import_module('repology') if importlib.util.find_spec('repology_client') else None
 SYNC = load_module('queue_sync_tasks', 'queue-sync-tasks.py')
@@ -3007,6 +3008,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, girar_queue.queue())
             except Exception as error:
                 self.send(200, {'repos': [], 'at': '', 'error': f'{type(error).__name__}: {error}'})
+        elif self.path.startswith('/api/package-queue?'):  # girar tasks of all users and our work for a package
+            query = urllib.parse.parse_qs(route.query)
+            name = query.get('name', [''])[0].strip()
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужно имя пакета'})
+            try:
+                self.send(200, PACKAGE_QUEUE.lookup([name], query.get('all', [''])[0] == '1', directory=self.board.directory)[name])
+            except Exception as error:
+                self.send(200, {'girar': [], 'board': [], 'queued_jobs': [], 'error': f'{type(error).__name__}: {error}'})
         elif self.path == '/api/girar-queue-stats':
             self.send(200, girar_queue.stats())
         elif self.path == '/ftbfs':
@@ -4956,6 +4966,8 @@ QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 в ветке на подзадачу (последние сборки, <a href="#" onclick="showStats();return false">статистика</a>); ветка собирает несколько задач сразу — «слоты».
 «В очереди» — задачи AWAITING/PENDING: готовы и ждут свободного слота сборочницы. «Отложено» — POSTPONED (пунктир): в очередь сборки ещё не встали,
 ждут завершения задач, от которых зависят (gita deps), и на время освобождения ветки не влияют.</p>
+<form id="pkf" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px"><input id="pkn" type="search" placeholder="пакет: что на него стоит…" autocomplete="off" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;width:280px"><button>Найти</button><label class="mute"><input type="checkbox" id="pka"> с историей (DONE, старые FAILED)</label></form>
+<div id="pkr" style="margin:0 0 14px"></div>
 <table class="q"><thead><tr><th>Ветка</th><th>Собирается</th><th>Ход</th><th>Прошло / обычно</th><th>В очереди</th><th>Отложено</th><th>Освободится</th></tr></thead>
 <tbody id="rows"><tr><td colspan="7" class="mute"><span class="spin"></span> очередь girar…</td></tr></tbody></table>
 <dialog id="ask"><form method="dialog"><div class="q" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="display:none"></textarea><menu style="display:flex;gap:8px;justify-content:flex-end;padding:0;margin:0"><button value="cancel" class="no">Закрыть</button><button value="ok" class="primary" style="display:none">OK</button></menu></form></dialog>
@@ -4978,6 +4990,17 @@ function render(){const list=(DATA.repos||[]).filter(r=>ALL||r.active.length||r.
   if(!r.active.length)return `<tr class="bg">${head}<td colspan="3"><span class="idle">свободна</span></td>${tail}</tr>`;
   return r.active.map((t,i)=>`<tr${i?'':' class="bg"'}>${i?'':head}${run(t)}${i?'':tail}</tr>`).join('')}).join('')
   :'<tr><td colspan="7" class="mute">Очередь пуста: ничего не собирается.</td></tr>'}
+async function pkgQueue(e){if(e)e.preventDefault();const n=$('#pkn').value.trim();if(!n){$('#pkr').innerHTML='';history.replaceState(null,'',location.pathname);return}
+ history.replaceState(null,'','#pkg='+encodeURIComponent(n));$('#pkr').innerHTML='<span class="spin"></span> ищу задачи с '+esc(n)+'…';
+ let d;try{const r=await fetch('/api/package-queue?name='+encodeURIComponent(n)+($('#pka').checked?'&all=1':''));d=await r.json()}catch(x){d={error:String(x)}}
+ const g=d.girar||[],b=[...(d.board||[]).map(x=>'доска: '+x),...(d.queued_jobs||[]).map(x=>'в очереди агентов: '+x)];
+ $('#pkr').innerHTML=d.error&&!g.length&&!b.length?'<span class="mute">Ошибка: '+esc(d.error)+'</span>'
+  :(!g.length&&!b.length?'<span class="mute">На '+esc(n)+' ничего не стоит.</span>'
+  :(g.length?'<table class="q"><thead><tr><th>Задача</th><th>Состояние</th><th>Ветка</th><th>Владелец</th><th>Подзадачи</th><th>Время</th><th>Сообщение</th></tr></thead><tbody>'
+   +g.map(t=>`<tr><td><a class="chip${t.owner===ME?' mine':''}" href="${TASKURL}${parseInt(t.task,10)}/" target="_blank">#${parseInt(t.task,10)}</a></td><td>${esc(t.state)}${t.test_only?' <span class="m">test-only</span>':''}<div class="m">try ${esc(String(t.try||''))}</div></td><td class="br">${esc(t.repo)}</td><td>${esc(t.owner||'')}</td><td>${t.subtasks}${(t.kinds||[]).filter(k=>!['repo','srpm','build'].includes(k)).map(k=>' <span class="m">'+esc(k)+'</span>').join('')}</td><td class="tm">${esc((t.time||'').slice(0,16).replace('T',' '))}</td><td class="m">${esc(t.message||'')}</td></tr>`).join('')+'</tbody></table>':'')
+   +(b.length?'<div style="margin-top:6px">'+b.map(x=>'<div>'+esc(x)+'</div>').join('')+'</div>':''))}
+$('#pkf').onsubmit=pkgQueue;$('#pka').onchange=()=>$('#pkn').value.trim()&&pkgQueue();
+if(location.hash.startsWith('#pkg=')){$('#pkn').value=decodeURIComponent(location.hash.slice(5));setTimeout(pkgQueue)}
 async function showStats(){const r=await fetch('/api/girar-queue-stats');const s=await r.json();
  showInfo(Object.entries(s).sort((a,b)=>b[1].builds-a[1].builds).map(([k,v])=>`${k}: ${v.builds} сборок · медиана ${hm(v.median)} · на подзадачу ${hm(v.per_subtask)} · p90 ${hm(v.p90)}${v.median_wait!=null?' · ожидание '+hm(v.median_wait):''}`).join('\n')||'статистики пока нет')}
 async function load(){const r=await fetch('/api/girar-queue');DATA=await r.json();render()}
