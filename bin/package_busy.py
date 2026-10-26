@@ -3,7 +3,7 @@
 
 Reasons a package is busy:
   - our open girar task (not DONE) has it as a subtask (taskoteka, like `gita ls`);
-  - an agent in «В работе» of the board (UPDATE_QUEUE/agents.json, not done) works on it;
+  - an agent in «В работе» of the board (a running job of the job ledger) works on it;
   - the update queue follows a build of it (status in-progress/built/needs-review/tested/pending);
   - an open build order (STATE_DIR/manifests/orders.json: requested/working);
   - a member of its package group (STATE_DIR/manifests/package-groups.json) is busy for one of these reasons:
@@ -79,7 +79,8 @@ def _busy(names, directory=None, skip=(), rows=None):
             for name in task_names(row.get('subtasks', '')) & set(names):
                 reasons[name].append(f"задача #{row['task']} {row['state']} ({row.get('branch', '')})")
     if 'agents' not in skip and directory:
-        for agent in _load(directory / 'agents.json', []):
+        import board_ledger
+        for agent in board_ledger.agent_rows(directory):
             if agent.get('done'):
                 continue
             for name in set(agent.get('packages') or []) & set(names):

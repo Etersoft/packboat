@@ -127,8 +127,7 @@ class QueueDirectoryTest(unittest.TestCase):
         self.queue = Path(self.tmp.name)
 
     def read(self, name):
-        import json
-        return json.loads((self.queue / name).read_text())
+        return ledger.agent_rows(self.queue) if name == 'agents.json' else ledger.queue_rows(self.queue)
 
     def test_every_transaction_publishes_the_old_files(self):
         with ledger.ledger(self.queue) as tx:

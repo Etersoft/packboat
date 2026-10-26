@@ -30,8 +30,7 @@ Usage:
 start refuses (exit code 4) when AGENT_CONCURRENCY agents already run, unless --kind review|research
 (no hasher builds) or --force. Agents are not processes the board can see, so the session registers them
 here and marks them done when the report arrives (done --next hands out the next queued jobs).
-State: the job ledger (scripts/board_ledger.py); UPDATE_QUEUE/agents.json (running, the last day's
-finished) and UPDATE_QUEUE/agent-queue.json (waiting) are its published views for readers.
+State: the job ledger (scripts/board_ledger.py); readers take board_ledger.agent_rows/queue_rows.
 """
 
 import argparse
@@ -159,7 +158,7 @@ def decision_ref(directory, ident):
 
 
 def take(directory, max_start=None):
-    """Move queued jobs that fit into the free places into agents.json; return them."""
+    """Start the queued jobs that fit into the free places (session executor); return them."""
     taken = []
     with board_queue.ownership(directory, 'agent'), board_ledger.ledger(directory) as tx, \
             board_queue_health.guard(directory, tx) as health:

@@ -13,8 +13,7 @@ Exit code 1 when there are discrepancies.
 --switch (stage 2 of docs/design/2026-10-26-job-ledger.md): with the dispatcher stopped and no
 ledger yet, it refuses on any discrepancy, keeps agents.json and agent-queue.json as
 *.before-ledger, writes the jobs into the configured store (events and the queue pause stay in
-their files until stage 3), archives jobs finished more than a day ago, publishes the old files
-and checks that the running and queued jobs are the same as before.
+their files until stage 3), archives jobs finished more than a day ago and checks that the running and queued jobs are the same as before.
 
 --events (stage 3): the receipts of evidence/event-execution/receipts become ledger events in the
 states of board_event_execution, queue-health.json becomes the ledger gate (kept as
@@ -196,7 +195,6 @@ def switch(queue, migration, built):
                 tx.put_job(row)
             tx.set_meta('seq', built['meta']['seq'])
             moved = ledger.archive(tx, queue)
-        ledger.publish(queue, store)
     running = sorted(r['id'] for r in before['agents.json'] if not r.get('done'))
     waiting = [r['id'] for r in before['agent-queue.json']]
     with store.snapshot() as view:

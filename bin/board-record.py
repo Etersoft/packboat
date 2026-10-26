@@ -217,11 +217,10 @@ def main():
                 order = next((o for o in orders if o['id'] == args.id), None)
                 if not order:
                     sys.exit(f'no order {args.id}')
-                for name in ('agents.json', 'agent-queue.json'):
-                    path = directory / name
-                    rows = json.loads(path.read_text()) if path.exists() else []
-                    if any(not r.get('done') and order['package'] in (r.get('packages') or []) for r in rows):
-                        sys.exit('package has an active reservation; finish it before reclassification')
+                import board_ledger
+                rows = board_ledger.agent_rows(directory) + board_ledger.queue_rows(directory)
+                if any(not r.get('done') and order['package'] in (r.get('packages') or []) for r in rows):
+                    sys.exit('package has an active reservation; finish it before reclassification')
                 if order.get('task') or order.get('status') not in ('requested', 'needs-user'):
                     sys.exit('only idle, unsubmitted orders can be reclassified')
                 if not order.get('text', '').strip():

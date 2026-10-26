@@ -57,7 +57,8 @@ class Lifecycle(unittest.TestCase):
         )
 
     def rows(self, name):
-        return json.loads((self.directory / name).read_text())
+        import board_ledger
+        return board_ledger.agent_rows(self.directory) if name == 'agents.json' else board_ledger.queue_rows(self.directory)
 
     def test_queued_only_completion_preserves_evidence_and_other_jobs(self):
         self.enqueue()

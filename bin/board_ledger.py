@@ -11,11 +11,11 @@ every change is one transaction, so a job is never half in the queue and half ru
   gate(tx)                                      the queue gate (board_queue_health owns its changes)
   new_event / move / attach / spend / grant / save_event          events and their budget
   update_job(tx, ident, **fields)               fields other than the state (note, noted, stale, decision)
-  queued(tx), running(tx), busy_packages(tx)    views; agents_view/queue_view give the old files
+  queued(tx), running(tx), busy_packages(tx)    views
+  agent_rows(QUEUE), queue_rows(QUEUE)          readers: started and waiting jobs in the shape of the
+                                                old agents.json and agent-queue.json rows
 
-ledger(QUEUE) also keeps the old files for their readers: after every committed change it
-rewrites QUEUE/agents.json and QUEUE/agent-queue.json from a fresh snapshot under agents.json.lock
-(publish), and hourly moves jobs finished more than a day ago to QUEUE/jobs-archive-YYYY-MM.jsonl.
+ledger(QUEUE) hourly moves jobs finished more than a day ago to QUEUE/jobs-archive-YYYY-MM.jsonl.
 
 Job states: queued -> claimed -> running -> done | needs-input | blocked | failed, plus dropped
 (removed from the queue), lost (no completion receipt) and failed straight from claimed (launch
@@ -24,9 +24,7 @@ question), repair (the main session fixes the automation), deferred, done, linke
 handler: the main session's, by the board-events.py cursor).
 """
 
-import fcntl
 import json
-import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,7 +51,7 @@ ARCHIVE_EVERY = timedelta(hours=1)
 # Launch inputs a finished dispatcher job no longer needs: they stay in its cli-jobs/ID/job.json
 # (a session agent has no such file: its prompt stays in its row).
 HEAVY = ('contract', 'role_text', 'prompt', 'input_snapshots')
-HIDDEN = ('contract', 'role_text', 'input_snapshots')  # not shown in agents.json
+HIDDEN = ('contract', 'role_text', 'input_snapshots')  # not shown in agent rows
 RESULT_TEXT = 600  # the full summary and next action stay in cli-jobs/ID/result.json
 ACTION_TEXT = 4000  # a diagnosis is JSON in next_action; a session job has no result.json
 
@@ -67,8 +65,8 @@ def now():
 
 
 def migrated(directory, store):
-    """Refuse to work on a queue whose old files were never moved into a ledger: an empty ledger
-    published over them would wipe the queue (board-ledger-migrate.py --switch moves them)."""
+    """Refuse to work on a queue whose old files were never moved into a ledger: it would look
+    empty and lose them (board-ledger-migrate.py --switch moves them)."""
     if directory and not store.path.exists() and any(
             (Path(directory) / name).exists() for name in ('agents.json', 'agent-queue.json')):
         raise board_ledger_store.LedgerCorrupt(f'{directory}: queue not migrated to the job ledger yet')
@@ -84,8 +82,6 @@ def ledger(directory, store=None):
         due = directory and tx.dirty and (last is None or last < datetime.now(timezone.utc) - ARCHIVE_EVERY)
         if due:
             archive(tx, Path(directory))
-    if directory and tx.dirty:
-        publish(Path(directory), store)
 
 
 def stamp(value):
@@ -95,24 +91,6 @@ def stamp(value):
     except (TypeError, ValueError):
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-
-
-def write_json(path, value):
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
-    os.replace(tmp, path)
-
-
-def publish(directory, store=None):
-    """The old agents.json and agent-queue.json from a fresh snapshot; the last writer always wins with
-    the newest state, since each one reads the snapshot under the same lock."""
-    store = store or board_ledger_store.open_store(directory)
-    with open(directory / 'agents.json.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        with store.snapshot() as view:
-            agents, queue = agents_view(view), queue_view(view)
-        write_json(directory / 'agents.json', agents)
-        write_json(directory / 'agent-queue.json', queue)
 
 
 def archive_path(directory, row):
@@ -372,30 +350,53 @@ LEDGER_FIELDS = frozenset(('state', 'seq', 'priority', 'queued_at', 'claimed_at'
 
 
 def agents_view(tx):
-    """agents.json as the old readers expect it: every started job in the ledger, oldest first."""
-    rows = []
-    for row in sorted((r for r in tx.jobs() if r['state'] not in ('queued', 'dropped')), key=lambda r: r.get('seq', 0)):
-        hidden = HIDDEN if row.get('cli_directory') else ()  # a session agent's row is its only evidence
-        item = {k: v for k, v in row.items() if k not in LEDGER_FIELDS and k not in hidden}
-        if row.get('queued_at'):
-            item['queued'] = row['queued_at']
-        started = row.get('started_at') or row.get('claimed_at')
-        if started:
-            item['started'] = started
-        if row['state'] in FINISHED:
-            result = row.get('result') or {}
-            item.update(done=row['finished_at'], note=result.get('summary') or row.get('note', ''))
-            if result.get('status'):  # a session agent's completion reports no verified outcome
-                item['outcome'] = result['status']
-        rows.append(item)
-    return rows
+    """Every started job in the ledger as the old agents.json rows, oldest first."""
+    return [agent_row(row) for row in sorted((r for r in tx.jobs() if r['state'] not in ('queued', 'dropped')),
+                                             key=lambda r: r.get('seq', 0))]
+
+
+def agent_row(row):
+    hidden = HIDDEN if row.get('cli_directory') else ()  # a session agent's row is its only evidence
+    item = {k: v for k, v in row.items() if k not in LEDGER_FIELDS and k not in hidden}
+    if row.get('queued_at'):
+        item['queued'] = row['queued_at']
+    started = row.get('started_at') or row.get('claimed_at')
+    if started:
+        item['started'] = started
+    if row['state'] in FINISHED:
+        result = row.get('result') or {}
+        item.update(done=row['finished_at'], note=result.get('summary') or row.get('note', ''))
+        if result.get('status'):  # a session agent's completion reports no verified outcome
+            item['outcome'] = result['status']
+    return item
 
 
 def legacy_queue_row(row):
-    """A queued job as agent-queue.json and the launchers know it (no ledger bookkeeping)."""
+    """A queued job as the launchers know it (no ledger bookkeeping)."""
     return {k: v for k, v in row.items() if k not in LEDGER_FIELDS} | {'queued': row['queued_at']}
 
 
 def queue_view(tx):
-    """agent-queue.json as the old readers expect it."""
+    """Waiting jobs as the old agent-queue.json rows."""
     return [legacy_queue_row(row) for row in queued(tx)]
+
+
+def agent_rows(directory):
+    """Started jobs (running, and finished within a day) as the old agents.json rows."""
+    with snapshot(directory) as view:
+        return agents_view(view)
+
+
+def history_rows(directory):
+    """Every started job ever, the archived ones too, as agent rows (the agent history page)."""
+    with snapshot(directory) as view:
+        live = agents_view(view)
+    ids = {row['id'] for row in live}
+    return [agent_row(row) for row in archived(directory)
+            if row['id'] not in ids and row['state'] not in ('queued', 'dropped')] + live
+
+
+def queue_rows(directory):
+    """Waiting jobs, in the order they are taken, as the old agent-queue.json rows."""
+    with snapshot(directory) as view:
+        return queue_view(view)

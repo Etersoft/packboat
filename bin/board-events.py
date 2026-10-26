@@ -151,14 +151,9 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
         import board_event_execution
         if not agents.board_queue_health.tick(directory):
             board_event_execution.tick(directory)
-    try:
-        queue = json.loads((directory / 'agent-queue.json').read_text())
-    except (OSError, ValueError):
-        queue = []
-    try:
-        running = json.loads((directory / 'agents.json').read_text())
-    except (OSError, ValueError):
-        running = []
+    import board_ledger
+    queue = board_ledger.queue_rows(directory)
+    running = board_ledger.agent_rows(directory)
     building = [job for job in queue if job.get('kind') not in agents.FREE_KINDS]
     free = 0 if agents.busy_host() else agents.limit() - len(agents.running(running))
     woke = data.get('slot_woke') or ''

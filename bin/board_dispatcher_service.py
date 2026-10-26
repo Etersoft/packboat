@@ -15,6 +15,7 @@ import time
 import threading
 import uuid
 
+import board_ledger
 import host_env
 import settings
 import board_queue_health
@@ -72,11 +73,6 @@ def alive(state, queue=None):
         return str(SCRIPT).encode() in args and (not state.get('token') or state['token'].encode() in args)
     except OSError:
         return False
-
-
-def rows(queue, name):
-    value = read(Path(queue) / name, [])
-    return [r for r in value if isinstance(r, dict)] if isinstance(value, list) else []
 
 
 def event(path, kind, **fields):
@@ -180,10 +176,10 @@ def get_dashboard(queue_directory):
                          'usage': sum_usage(members)})
     events = list(lines(root(queue) / 'lifecycle.jsonl'))[-30:]
     events = [{k: e[k] for k in ('time', 'event', 'job_id', 'status', 'exit_code') if k in e} for e in events]
-    active = [r.get('id') for r in rows(queue, 'agents.json') if r.get('executor') == 'codex-cli' and not r.get('done')]
+    active = [r.get('id') for r in board_ledger.agent_rows(queue) if r.get('executor') == 'codex-cli' and not r.get('done')]
     measured = sum(j['usage_source'] != 'unknown' for j in jobs)
     return {'schema_version': 1, **runtime, 'active_job': active[0] if active else None, 'active_jobs': active,
-            'queued_cli_count': len(rows(queue, 'agent-queue.json')),
+            'queued_cli_count': len(board_ledger.queue_rows(queue)),
             'events': events, 'jobs': jobs[:30], 'packages': packages[:100],
             'coverage': {'jobs': len(jobs), 'measured_jobs': measured, 'missing_jobs': len(jobs) - measured},
             'usage': sum_usage(jobs)}
@@ -216,7 +212,7 @@ def journal_json(queue, path, default):
 
     try:
         return json.loads(journal_bytes(queue, path, limit=32 * LIMIT if path.name in
-                                       {'review-board.json', 'agents.json', 'agent-queue.json'} else LIMIT))
+                                       {'review-board.json'} else LIMIT))
     except (TypeError, ValueError):
         return default
 
@@ -310,8 +306,8 @@ def get_agent_history(queue_directory, offset=0, limit=50):
             record = journal_record(ident, metadata, state, True)
             records.append((record, path, state))
             cli_ids.add(ident)
-    legacy = journal_json(queue, queue / 'agents.json', [])
-    for row in legacy if isinstance(legacy, list) else []:
+    legacy = board_ledger.history_rows(queue)
+    for row in legacy:
         if not isinstance(row, dict):
             continue
         ident = row.get('id')
@@ -448,12 +444,12 @@ def serve(args, queue):
                         if failure != execution_error:
                             event(path, 'execution_error', status=failure[0])
                         execution_error = failure
-                    active = rows(queue, 'agents.json')
+                    active = board_ledger.agent_rows(queue)
                     from board_event_preview import module
                     agents = module('service_agents', 'board-agents.py')
                     recoveries = [r for r in active if r.get('executor') == 'codex-cli' and not r.get('done')
                                   and (queue / 'evidence/cli-jobs' / str(r.get('id')) / 'receipt.json').is_file()]
-                    queued = [] if paused else rows(queue, 'agent-queue.json')
+                    queued = [] if paused else board_ledger.queue_rows(queue)
                     occupied = {p for r in active if not r.get('done') for p in r.get('packages', [])}
                     free = max(0, agents.limit() - len(agents.running(active)))
                     for selected in recoveries + queued:

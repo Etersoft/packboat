@@ -188,8 +188,10 @@ def tick(queue):
                 record['status'] = 'running'
             elif record['status'] == 'submitting':
                 # A previous process may have enqueued before dying. Never enqueue twice.
-                queued = journal_json(queue, queue / 'agent-queue.json', [])
-                if any(row.get('id') == job for row in queued):
+                import board_ledger
+                with board_ledger.snapshot(queue) as view:
+                    found = view.job(job)
+                if found and found['state'] != 'dropped':
                     record['status'] = 'queued'
                 else:
                     record.update(status='failed', reason='Interrupted enqueue; manual inspection required, no retry')

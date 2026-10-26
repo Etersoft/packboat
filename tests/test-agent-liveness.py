@@ -3,6 +3,8 @@
 import settings
 import importlib.util
 import json
+
+import board_ledger
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -51,10 +53,9 @@ class AgentLivenessTest(unittest.TestCase):
         self.save()
 
     def save(self, rows=None):
-        """The registrations as the ledger holds them (it publishes agents.json for the readers)."""
+        """The registrations as the ledger holds them."""
         import board_ledger
-        for name in ('jobs.json', 'agents.json', 'agent-queue.json'):
-            (self.directory / name).unlink(missing_ok=True)
+        (self.directory / 'jobs.json').unlink(missing_ok=True)
         with board_ledger.ledger(self.directory) as tx:
             for row in [self.row] if rows is None else rows:
                 job = {k: v for k, v in row.items() if k not in ('started', 'done')}
@@ -79,7 +80,7 @@ class AgentLivenessTest(unittest.TestCase):
         agents.stale(self.directory, report=True)
         events = (self.directory / 'review-events.jsonl').read_text().splitlines()
         self.assertEqual(len(events), 1)
-        self.assertFalse(json.loads((self.directory / 'agents.json').read_text())[0].get('done'))
+        self.assertFalse(board_ledger.agent_rows(self.directory)[0].get('done'))
 
     def test_start_or_note_is_a_grace_period_and_done_is_excluded(self):
         fresh = datetime.now(timezone.utc).isoformat()
@@ -90,7 +91,7 @@ class AgentLivenessTest(unittest.TestCase):
     def test_read_only_check_does_not_touch_registration_or_markers(self):
         self.row['stale'] = {'since': 'previous', 'reported': 'previous'}
         self.save()
-        paths = [self.directory / 'agents.json', self.directory / 'jobs.json']
+        paths = [self.directory / 'jobs.json']
         before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths]
         self.assertEqual(len(agents.stale(self.directory)), 1)
         self.assertEqual([(path.read_bytes(), path.stat().st_mtime_ns) for path in paths], before)
@@ -112,11 +113,11 @@ class AgentLivenessTest(unittest.TestCase):
 
     def test_report_clears_marker_after_confirmation_then_reports_new_silence(self):
         agents.stale(self.directory, report=True)
-        self.row = json.loads((self.directory / 'agents.json').read_text())[0]
+        self.row = board_ledger.agent_rows(self.directory)[0]
         self.row['noted'] = datetime.now(timezone.utc).isoformat()
         self.save()
         self.assertEqual(agents.stale(self.directory, report=True), [])
-        self.assertNotIn('stale', json.loads((self.directory / 'agents.json').read_text())[0])
+        self.assertNotIn('stale', board_ledger.agent_rows(self.directory)[0])
         self.row['noted'] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         self.save()
         agents.stale(self.directory, report=True)

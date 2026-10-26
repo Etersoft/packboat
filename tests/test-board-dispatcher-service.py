@@ -75,14 +75,14 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.cli('start').returncode, 0)
         path = self.queue / 'evidence/cli-jobs/ordinary'
         fixtures.wait_for(lambda: service.read(path / 'state.json', {}).get('status') == 'done')
-        self.assertEqual(service.rows(self.queue, 'agent-queue.json'), [])
+        self.assertEqual(service.board_ledger.queue_rows(self.queue), [])
         self.assertIn('Inspect this bounded fixture.', service.read(path / 'captured.json')['prompt'])
 
     def test_service_refuses_agent_owned_queue(self):
         fixtures.dispatcher.board_queue.transfer(self.queue, 'agent')
         self.enqueue('queued')
         self.assertNotEqual(self.cli('start').returncode, 0)
-        self.assertEqual(len(service.rows(self.queue, 'agent-queue.json')), 1)
+        self.assertEqual(len(service.board_ledger.queue_rows(self.queue)), 1)
 
     def test_environment_pause_survives_service_restart_until_operator_answer(self):
         health = service.board_queue_health
@@ -116,7 +116,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(dashboard['usage']['input_tokens'], 34)
         self.assertIsNone(dashboard['usage']['cached_input_tokens'])
         self.assertTrue(any(p['packages'] == ['one', 'two'] and p['attribution'] == 'shared' for p in dashboard['packages']))
-        self.assertEqual(len(service.rows(self.queue, 'agent-queue.json')), 1)
+        self.assertEqual(len(service.board_ledger.queue_rows(self.queue)), 1)
         self.assertNotIn('prompt', json.dumps(dashboard))
 
     def test_stop_preserves_worker_and_restart_recovers(self):
@@ -127,23 +127,24 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.cli('start').returncode, 0)
         self.assertEqual(service.read(service.root(self.queue) / 'state.json')['pid'], first['pid'])
         self.assertEqual(self.cli('stop').returncode, 0)
-        self.assertFalse(service.rows(self.queue, 'agents.json')[0].get('done'))
+        self.assertFalse(service.board_ledger.agent_rows(self.queue)[0].get('done'))
         self.assertFalse((path / 'receipt.json').exists())
         (path / 'release').touch()
         fixtures.wait_for(lambda: (path / 'receipt.json').exists())
         self.assertEqual(self.cli('start').returncode, 0)
-        fixtures.wait_for(lambda: service.rows(self.queue, 'agents.json')[0].get('done'))
+        fixtures.wait_for(lambda: service.board_ledger.agent_rows(self.queue)[0].get('done'))
 
     def test_busy_capacity_eventually_dispatches(self):
         path = self.enqueue('capacity')
-        with fixtures.dispatcher.locked(self.queue / 'agents.json', []) as active:
-            active.extend([{'id': 'slot1', 'started': fixtures.dispatcher.agents.now()},
-                           {'id': 'slot2', 'started': fixtures.dispatcher.agents.now()}])
+        from ledger_fixture import seed
+        seed(self.queue, [{'id': 'slot1', 'started': fixtures.dispatcher.agents.now()},
+                          {'id': 'slot2', 'started': fixtures.dispatcher.agents.now()}])
         self.assertEqual(self.cli('start').returncode, 0)
         time.sleep(0.7)
         self.assertFalse(path.exists())
-        with fixtures.dispatcher.locked(self.queue / 'agents.json', []) as active:
-            active.clear()
+        with service.board_ledger.ledger(self.queue) as tx:
+            for ident in ('slot1', 'slot2'):
+                service.board_ledger.transition(tx, ident, 'running', 'done', result={'summary': 'freed'})
         fixtures.wait_for(lambda: service.read(path / 'state.json', {}).get('status') == 'done')
 
     def test_interrupted_dispatcher_receipt_recovery(self):
@@ -156,9 +157,9 @@ class ServiceTest(unittest.TestCase):
         process.wait(timeout=5)
         (path / 'release').touch()
         fixtures.wait_for(lambda: (path / 'receipt.json').exists())
-        self.assertFalse(service.rows(self.queue, 'agents.json')[0].get('done'))
+        self.assertFalse(service.board_ledger.agent_rows(self.queue)[0].get('done'))
         self.assertEqual(self.cli('start').returncode, 0)
-        fixtures.wait_for(lambda: service.rows(self.queue, 'agents.json')[0].get('done'))
+        fixtures.wait_for(lambda: service.board_ledger.agent_rows(self.queue)[0].get('done'))
         self.assertEqual(service.read(path / 'state.json')['status'], 'done')
 
     def test_capture_is_bounded(self):
@@ -247,11 +248,13 @@ class JournalTest(unittest.TestCase):
 
     def test_legacy_only_known_metadata_and_no_success_inference(self):
         self.evidence('cli')
-        service.atomic(self.queue / 'agents.json', [
+        from ledger_fixture import seed
+        seed(self.queue, [
             {'id': 'cli', 'executor': 'codex-cli'},
             {'id': 'legacy', 'description': 'Known task', 'started': '2026-10-21T10:00:00Z',
              'done': '2026-10-21T10:00:02Z'},
-            {'id': 'known', 'agent': 'Recorded Agent', 'model': 'Recorded Model', 'outcome': 'failed'}])
+            {'id': 'known', 'agent': 'Recorded Agent', 'model': 'Recorded Model', 'outcome': 'failed',
+             'done': '2026-10-21T11:00:00Z'}])
         records = {r['id']: r for r in service.get_agent_history(self.queue)['jobs']}
         self.assertEqual(len(records), 3)
         self.assertEqual(records['legacy']['status'], 'completed')

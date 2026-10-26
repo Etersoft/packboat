@@ -74,7 +74,7 @@ class HealthTest(unittest.TestCase):
         self.enqueue(build=True)
         with patch.object(health, 'disk_problem', return_value='only 9 GiB, need 20'):
             self.assertIsNone(dispatcher.claim(self.queue))
-        self.assertEqual(len(health.read(self.queue / 'agent-queue.json', [])), 1)
+        self.assertEqual(len(health.board_ledger.queue_rows(self.queue)), 1)
         self.assertFalse((self.queue / 'evidence/cli-jobs/work').exists())
         self.assertTrue(health.tick(self.queue))
         self.assertTrue(health.tick(self.queue))  # not due: no new probe, no repeated question
@@ -104,7 +104,7 @@ class HealthTest(unittest.TestCase):
         self.assertTrue(health.tick(self.queue))  # the next probe is not due yet
         with patch.object(health.time, 'time', return_value=10**12), patch.object(health, 'disk_problem', return_value=''):
             self.assertFalse(health.tick(self.queue))
-        rows = health.read(self.queue / 'agent-queue.json', [])
+        rows = health.board_ledger.queue_rows(self.queue)
         self.assertEqual([r['resumed_from'] for r in rows], ['first'])
         self.assertIn('Проверки окружения пройдены: network', rows[0]['contract']['prompt'])
         self.assertEqual(health.read(self.queue / 'review-board.json', {})['decisions'], [])
@@ -127,7 +127,7 @@ class HealthTest(unittest.TestCase):
         with patch.object(health, 'disk_problem', return_value=''):
             self.assertFalse(health.tick(self.queue))
             self.assertFalse(health.tick(self.queue))
-        rows = health.read(self.queue / 'agent-queue.json', [])
+        rows = health.board_ledger.queue_rows(self.queue)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1]['resumed_from'], 'first')
         self.assertNotEqual(rows[1]['id'], 'first')
@@ -156,7 +156,7 @@ class HealthTest(unittest.TestCase):
         with patch.object(health, 'disk_problem', return_value=''):
             health.resume(self.queue, ident, 'User removed interactive installation; test in Docker')
         self.assertFalse(health.status(self.queue)['paused'])
-        rows = health.read(self.queue / 'agent-queue.json', [])
+        rows = health.board_ledger.queue_rows(self.queue)
         self.assertEqual(len(rows), 1)
         self.assertIn('test in Docker', rows[0]['contract']['prompt'])
         self.assertEqual(health.read(self.queue / 'review-board.json', {})['decisions'], [])
@@ -187,7 +187,7 @@ class HealthTest(unittest.TestCase):
         self.answer()
         with patch.object(health, 'disk_problem', return_value=''):
             health.tick(self.queue)
-        job = health.read(self.queue / 'agent-queue.json', [])[0]
+        job = health.board_ledger.queue_rows(self.queue)[0]
         self.assertEqual(dispatcher.snapshot_path(self.queue, job['id']).read_bytes(), original)
         self.assertIsNotNone(dispatcher.claim(self.queue))
         health.report(self.queue, path, health.read(path / 'state.json', {}))
@@ -213,7 +213,7 @@ class HealthTest(unittest.TestCase):
             self.assertTrue(health.tick(self.queue))
         self.assertNotEqual(health.status(self.queue)['decision_id'], old)
         self.assertEqual(len(health.read(self.queue / 'review-board.json', {})['decisions']), 2)
-        self.assertEqual(health.read(self.queue / 'agent-queue.json', []), [])
+        self.assertEqual(health.board_ledger.queue_rows(self.queue), [])
 
     def test_negative_answer_preserves_pause(self):
         self.completed('SYSTEM_BLOCKER[hasher]: hasher cannot start')
@@ -227,7 +227,7 @@ class HealthTest(unittest.TestCase):
             tx.set_meta('gate', {'paused': 'yes'})
         with self.assertRaises(ValueError):
             dispatcher.claim(self.queue)
-        self.assertEqual(len(health.read(self.queue / 'agent-queue.json', [])), 1)
+        self.assertEqual(len(health.board_ledger.queue_rows(self.queue)), 1)
 
     def test_unconfirmed_worker_cannot_be_retried(self):
         self.enqueue()

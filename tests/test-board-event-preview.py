@@ -3,6 +3,8 @@
 import settings
 import argparse
 import json
+
+import board_ledger as preview_ledger
 import os
 from pathlib import Path
 import subprocess
@@ -90,7 +92,7 @@ class PreviewTest(unittest.TestCase):
         preview.tick(self.queue)
         row = preview.read_state(self.queue)['records'][job]
         self.assertEqual(row['status'], 'failed')
-        self.assertFalse((self.queue / 'agent-queue.json').exists())
+        self.assertEqual(preview_ledger.queue_rows(self.queue), [])
         self.assertEqual(len(preview.read_state(self.queue)['records']), 1)
         self.events.write_text('')
         self.assertTrue(preview.get_previews(self.queue)['records'][0]['stale'])
@@ -158,7 +160,7 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(row['status'], 'invalidated')
         self.assertEqual(row['reason'], 'Original erroneous reason')
         self.assertIn('podofo', row['invalidation_reason'])
-        self.assertFalse((self.queue / 'agent-queue.json').exists())
+        self.assertEqual(preview_ledger.queue_rows(self.queue), [])
 
 
 if __name__ == '__main__':

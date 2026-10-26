@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+import board_ledger
 from board_agent_logs import open_log
 from board_dispatcher_service import journal_json, journal_usage, KEYS
 
@@ -137,8 +138,8 @@ def snapshot(directory):
                     jobs.append(cached['records'][path.name][1])
                     seen.add(path.name)
             # Session work has no measured token receipt; keep it in coverage, never invent zero.
-            legacy = journal_json(queue, queue / 'agents.json', [])
-            for row in legacy if isinstance(legacy, list) else []:
+            legacy = board_ledger.agent_rows(queue)
+            for row in legacy:
                 if (not isinstance(row, dict) or not isinstance(row.get('id'), str)
                         or row['id'] in seen):
                     continue
@@ -150,7 +151,7 @@ def snapshot(directory):
                                  'usage_source': 'unknown', 'status': 'done' if row.get('done') else 'running'})
             cached.update(at=time.monotonic(), jobs=jobs)
         jobs = list(cached['jobs'])
-    active = journal_json(queue, queue / 'agents.json', [])
+    active = board_ledger.agent_rows(queue)
     live = {r['id']: activity(queue, r['id']) for r in active
             if isinstance(r, dict) and isinstance(r.get('id'), str) and not r.get('done')
             and r.get('executor') == 'codex-cli'}

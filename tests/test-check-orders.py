@@ -102,7 +102,8 @@ class CheckOrders(unittest.TestCase):
 
     def test_active_reservation_prevents_reclassification(self):
         _, order = self.add(kind='build-order')
-        (self.root / 'agent-queue.json').write_text(json.dumps([{'id': 'active', 'packages': ['sample']}]))
+        from ledger_fixture import seed
+        seed(self.root, queue=[{'id': 'active', 'packages': ['sample']}])
         with patch('sys.argv', ['board-record.py', '--queue', str(self.root), 'order-check', str(order['id']), '--note', 'Research']), self.assertRaises(SystemExit):
             record_cli.main()
         self.assertEqual(json.loads(self.orders.read_text())[0]['kind'], 'build-order')

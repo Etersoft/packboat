@@ -15,7 +15,6 @@ class ActivityTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=root, prefix='board-activity-')
         self.addCleanup(self.tmp.cleanup)
         self.queue = Path(self.tmp.name).resolve()
-        self.write(self.queue / 'agents.json', [])
         self.addCleanup(activity._CACHE.clear)
 
     def write(self, path, value):
@@ -70,9 +69,9 @@ class ActivityTest(unittest.TestCase):
         path = self.job('review', {'input_tokens': 200, 'cached_input_tokens': 70, 'output_tokens': 20})
         self.events(path, {'type': 'turn.completed', 'usage': {'input_tokens': 9999}})
         self.job('retry', status='running')
-        self.write(self.queue / 'agents.json', [
-            {'id': 'build', 'packages': ['example'], 'done': 'today'},
-            {'id': 'retry', 'packages': ['example'], 'executor': 'codex-cli'}])
+        from ledger_fixture import seed
+        seed(self.queue, [{'id': 'build', 'packages': ['example'], 'done': 'today'},
+                          {'id': 'retry', 'packages': ['example'], 'executor': 'codex-cli'}])
         first = activity.snapshot(self.queue)
         second = activity.snapshot(self.queue)
         self.assertEqual(len(first['jobs']), 3)

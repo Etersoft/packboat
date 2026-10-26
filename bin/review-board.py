@@ -914,11 +914,9 @@ class Board:
                 for row in view.events():
                     if row['state'] in ('waiting-human', 'repair'):
                         failed.add(json.dumps(row['event'], sort_keys=True))
-            for filename in ('agents.json', 'agent-queue.json'):
-                path = self.directory / filename
-                for agent in json.loads(path.read_text()) if path.exists() else []:
-                    if not agent.get('done'):
-                        busy.update(agent.get('packages') or [])
+            with board_ledger.snapshot(self.directory) as view:
+                busy.update(board_ledger.busy_packages(view))
+                busy.update(p for row in board_ledger.queued(view) for p in row.get('packages', []))
         except (OSError, ValueError, TypeError):
             return {'error': True, 'cards': cards}
         return {'cards': cards, 'requests': requests, 'failed': failed, 'busy': busy}
@@ -3110,13 +3108,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, snapshot(self.board.directory))
         elif self.path.startswith('/api/agents'):
             try:
-                agents = json.loads((self.board.directory / 'agents.json').read_text())
+                agents = board_ledger.agent_rows(self.board.directory)
+                queued = board_ledger.queue_rows(self.board.directory)
             except (OSError, ValueError):
-                agents = []
-            try:
-                queued = json.loads((self.board.directory / 'agent-queue.json').read_text())
-            except (OSError, ValueError):
-                queued = []
+                agents, queued = [], []
             limit = int(settings.get('AGENT_CONCURRENCY') or 4)
             rows = ([a for a in agents if not a.get('done')]
                     + [{k: q.get(k) for k in ('id', 'description', 'packages', 'kind', 'model', 'queued', 'decision', 'executor')} | {'waiting': True,

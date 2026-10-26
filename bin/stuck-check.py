@@ -13,8 +13,8 @@ Sources (each with the time of the request):
   ftbfs       ftbfs-fix.json: requested / working («Исправить» on /ftbfs)
   pr-rework   pr-reworks.json: requested / working («Переделать» on /prs)
   mentee      mentee-reviews/TASK.json: requested («Проверить» on /mentees)
-  agent-queue agent-queue.json: a job waiting in the agent queue
-  agent       agents.json: a registration without a recent explicit start/note
+  agent-queue a job waiting in the agent queue (the job ledger)
+  agent       a registration without a recent explicit start/note
   event       review-events.jsonl lines the session has not marked seen
 
 An item is stuck when its request and every later sign of life of its packages (history/PKG.md, the git of
@@ -147,7 +147,8 @@ def collect(directory):
         if entry.get('status') == 'requested':
             items.append({'kind': 'mentee', 'title': f'ревью задачи подопечного #{path.stem}', 'task': int(path.stem),
                           'packages': entry.get('packages') or [], 'since': entry.get('at', '')})
-    for job in load(directory / 'agent-queue.json', []):
+    import board_ledger
+    for job in board_ledger.queue_rows(directory):
         items.append({'kind': 'agent-queue', 'title': f"в очереди агентов: {job.get('description', job.get('id'))}",
                       'job': job.get('id'), 'packages': job.get('packages') or [],
                       'since': job.get('queued') or job.get('at', '')})
@@ -171,7 +172,8 @@ def collect(directory):
 def stuck(directory, hours):
     """Stalled work without a confirmed agent, plus unconfirmed agent registrations."""
     agents = agents_module()
-    running = [a for a in load(directory / 'agents.json', []) if not a.get('done')]
+    import board_ledger
+    running = [a for a in board_ledger.agent_rows(directory) if not a.get('done')]
     confirmed_after = time.time() - agents.stale_minutes() * 60
     busy = {p for a in running if agents.last_confirmation(a) > confirmed_after
             for p in agents.agent_packages(a)}

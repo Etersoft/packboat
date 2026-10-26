@@ -88,16 +88,17 @@ class TaskReturnSnapshot(unittest.TestCase):
             (root / 'review-board.json').write_text('{"tasks": []}\n')
             (root / 'review-events.jsonl').write_text('')
             import board_ledger
-            with board_ledger.ledger(root) as tx:  # publishes empty agents.json and agent-queue.json
+            with board_ledger.ledger(root) as tx:  # an empty job ledger
                 tx.set_meta('seq', 0)
             instance = board.Board(root)
             row = dict(task=42, state='FAILED', subtasks='sample=1')
             snapshot = instance.task_return_context()
             self.assertEqual(instance.task_return_options(row, snapshot)['reason'], '')
-            (root / 'agent-queue.json').write_text(json.dumps([{'id': 'new', 'packages': ['sample']}]) + '\n')
+            from ledger_fixture import seed
+            seed(root, queue=[{'id': 'new', 'packages': ['sample']}])
             self.assertEqual(instance.task_return_options(row, snapshot)['reason'], '')
             self.assertIn('уже находится', instance.task_return_options(row)['reason'])
-            (root / 'agent-queue.json').write_text('{bad\n')
+            (root / 'jobs.json').write_text('{bad\n')
             self.assertEqual(instance.task_return_options(row)['reason'], 'Не удалось проверить текущую обработку')
 
 

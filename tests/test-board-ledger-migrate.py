@@ -106,7 +106,7 @@ class MigrateTest(unittest.TestCase):
             self.assertEqual([r['id'] for r in ledger.queued(view)], ['next'])
             self.assertIsNone(view.job(f'event-diagnose-{"a" * 24}-x-1'))  # finished long ago: archived
         self.assertIn(f'event-diagnose-{"a" * 24}-x-1', [r['id'] for r in ledger.archived(self.queue)])
-        published = json.loads((self.queue / 'agent-queue.json').read_text())
+        published = ledger.queue_rows(self.queue)
         self.assertEqual([r['id'] for r in published], ['next'])
         with self.assertRaisesRegex(SystemExit, 'already on the ledger'):
             migrate.switch(self.queue, migration, built)

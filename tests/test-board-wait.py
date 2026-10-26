@@ -42,7 +42,7 @@ class BoardWaitTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         import board_ledger
-        with board_ledger.ledger(self.directory) as tx:  # also publishes agent-queue.json and agents.json
+        with board_ledger.ledger(self.directory) as tx:
             board_ledger.enqueue(tx, {'id': 'review', 'kind': 'review'})
             board_ledger.enqueue(tx, {'id': 'build', 'kind': 'update'})
 
@@ -57,13 +57,14 @@ class BoardWaitTest(unittest.TestCase):
         self.assertFalse(self.wake(queue_slots=4))
 
     def test_zero_capacity_keeps_queue_and_urgent_notifications(self):
-        queued = (self.directory / 'agent-queue.json').read_bytes()
+        import board_ledger
+        queued = board_ledger.queue_rows(self.directory)
         stale = [{'id': 'worker', 'last_activity': 'yesterday', 'minutes': 100, 'description': 'build'}]
         failed = [{'id': 123, 'try': 1, 'iter': 1, 'repo': 'sisyphus'}]
         with patch.object(agents, 'stale', return_value=stale), patch.object(watch, 'failed_tasks', return_value=failed):
             lines = self.wake(queue_slots=0, slot_backoff=True)
         self.assertEqual([line.split(':')[0] for line in lines], ['failed', 'stale'])
-        self.assertEqual((self.directory / 'agent-queue.json').read_bytes(), queued)
+        self.assertEqual(board_ledger.queue_rows(self.directory), queued)
         self.assertTrue(self.wake(queue_slots=1)[0].startswith('slot:'))
 
     def test_backoff_survives_restart_resets_on_change_and_is_bounded(self):
@@ -73,7 +74,8 @@ class BoardWaitTest(unittest.TestCase):
             self.assertFalse(self.wake(slot_backoff=True))
             self.clock += 1
             self.assertTrue(self.wake(slot_backoff=True))
-        self.write('agents.json', [{'id': 'finished', 'done': 'now'}])
+        from ledger_fixture import seed
+        seed(self.directory, [{'id': 'finished', 'done': '2026-10-26T00:00:00+00:00'}])
         self.assertTrue(self.wake(slot_backoff=True))
         self.clock += 600
         self.assertTrue(self.wake(slot_backoff=True))
@@ -120,7 +122,8 @@ class BoardWaitTest(unittest.TestCase):
         self.assertEqual(agents.take(self.directory, max_start=0), [])
         first = agents.take(self.directory, max_start=1)
         self.assertEqual([job['id'] for job in first], ['review'])
-        self.assertEqual([job['id'] for job in json.loads((self.directory / 'agent-queue.json').read_text())], ['build'])
+        import board_ledger
+        self.assertEqual([job['id'] for job in board_ledger.queue_rows(self.directory)], ['build'])
         self.assertEqual([job['id'] for job in agents.take(self.directory, max_start=1)], ['build'])
 
     def test_session_capacity_does_not_override_busy_host(self):

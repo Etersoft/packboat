@@ -127,7 +127,7 @@ class DispatcherTest(unittest.TestCase):
         with patch('girar_tasks.task_info', return_value={'repo': 'sisyphus', 'state': 'FAILED'}):
             selected = dispatcher.claim(self.queue)
         self.assertEqual(dispatcher.read(selected / 'job.json')['id'], self.spec['id'])
-        self.assertEqual([j['id'] for j in dispatcher.read(self.queue / 'agent-queue.json')], ['waiting-branch'])
+        self.assertEqual([j['id'] for j in dispatcher.board_ledger.queue_rows(self.queue)], ['waiting-branch'])
 
     def run_job(self, mode='done'):
         (Path(self.spec['cwd']) / 'mode').write_text(mode + '\n')
@@ -166,7 +166,7 @@ class DispatcherTest(unittest.TestCase):
         self.assertIn(self.spec['prompt'], captured['prompt'])
         self.assertIn(self.spec['allowed_scope'][0], captured['prompt'])
         self.assertFalse((Path(self.spec['cwd']) / 'INJECTED').exists())
-        self.assertTrue(dispatcher.read(self.queue / 'agents.json')[0]['done'])
+        self.assertTrue(dispatcher.board_ledger.agent_rows(self.queue)[0]['done'])
 
     def test_package_root_launch_skips_only_git_presence_check(self):
         spec = dict(self.spec, sandbox='workspace-write', authorized_actions=['package-build'])
@@ -330,7 +330,7 @@ class DispatcherTest(unittest.TestCase):
         return self.cli('batch', '--max-jobs', str(bound), '--codex', str(self.fake))
 
     def queued_ids(self):
-        return [job['id'] for job in dispatcher.read(self.queue / 'agent-queue.json')]
+        return [job['id'] for job in dispatcher.board_ledger.queue_rows(self.queue)]
 
     def test_batch_bound_includes_ordinary_jobs(self):
         self.batch_jobs(['done', 'done', 'done'])
@@ -409,7 +409,7 @@ class DispatcherTest(unittest.TestCase):
             result, code = dispatcher.batch(self.queue, 2, str(self.fake))
         self.assertEqual((result['stop_reason'], code), ('unconfirmed', 4))
         self.assertEqual(result['results'][0]['id'], 'job-0')
-        self.assertFalse(dispatcher.read(self.queue / 'agents.json')[0].get('done'))
+        self.assertFalse(dispatcher.board_ledger.agent_rows(self.queue)[0].get('done'))
         self.assertEqual(self.queued_ids(), ['job-1'])
 
     def test_batch_compact_usage_and_interruption(self):
@@ -501,7 +501,7 @@ class DispatcherTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exceed'):
             self.enqueue()
         self.assertFalse(dispatcher.snapshot_path(self.queue, self.spec['id']).exists())
-        self.assertFalse((self.queue / 'agent-queue.json').exists())
+        self.assertEqual(dispatcher.board_ledger.queue_rows(self.queue), [])
 
     def test_snapshot_rejects_binary_nonregular_and_missing_inputs(self):
         self.spec['input_mode'] = 'snapshot'
@@ -535,7 +535,7 @@ class DispatcherTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hash mismatch'):
             dispatcher.claim(self.queue)
         self.assertFalse(self.path.exists())
-        self.assertEqual(len(dispatcher.read(self.queue / 'agent-queue.json')), 1)
+        self.assertEqual(len(dispatcher.board_ledger.queue_rows(self.queue)), 1)
 
     def test_snapshot_requires_opt_in_and_read_only(self):
         for change in ({'input_mode': True}, {'input_mode': 'unknown'},
@@ -543,7 +543,7 @@ class DispatcherTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 dispatcher.contract(dict(self.spec, **change))
         self.enqueue()
-        queued = dispatcher.read(self.queue / 'agent-queue.json')[0]
+        queued = dispatcher.board_ledger.queue_rows(self.queue)[0]
         self.assertNotIn('snapshot_sha256', queued)
         self.assertFalse(dispatcher.snapshot_path(self.queue, self.spec['id']).exists())
         Path(self.spec['input_artifacts'][0]).unlink()
@@ -600,7 +600,7 @@ class DispatcherTest(unittest.TestCase):
         job = dispatcher.read(path / 'job.json')
         self.assertEqual(job['contract']['prompt'], 'Inspect inputs')
         self.assertEqual(job['decision'], decision)
-        self.assertEqual(dispatcher.read(self.queue / 'agents.json')[0]['decision'], decision)
+        self.assertEqual(dispatcher.board_ledger.agent_rows(self.queue)[0]['decision'], decision)
         self.assertEqual(self.queued_ids(), [])
 
     def test_owner_handover_refuses_live_service_and_corrupt_state(self):
@@ -624,7 +624,8 @@ class DispatcherTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             dispatcher.claim(self.queue)
         self.assertEqual((self.queue / 'jobs.json').read_text(), 'broken JSON\n')
-        self.assertEqual(len(dispatcher.read(self.queue / 'agent-queue.json')), 1)
+        with self.assertRaises(ValueError):  # readers fail closed too: never an empty queue
+            dispatcher.board_ledger.queue_rows(self.queue)
 
     def test_duplicate_enqueue_claim_and_legacy_mutations(self):
         self.enqueue()
@@ -638,7 +639,7 @@ class DispatcherTest(unittest.TestCase):
         for args in [('done', 'fake-pilot'), ('start', 'fake-pilot', '--description', 'overwrite'),
                      ('enqueue', 'fake-pilot', '--description', 'overwrite', '--prompt-file', self.spec['role_file'])]:
             self.assertNotEqual(self.cli(*args, script=BOARD).returncode, 0)
-        self.assertFalse(dispatcher.read(self.queue / 'agents.json')[0].get('done'))
+        self.assertFalse(dispatcher.board_ledger.agent_rows(self.queue)[0].get('done'))
         result = self.cli('recover', 'fake-pilot')
         self.assertEqual(result.returncode, 4)
 
@@ -665,7 +666,7 @@ class DispatcherTest(unittest.TestCase):
             self.assertEqual(json.loads(batch.stdout)['stop_reason'], 'idle')
             process.kill()  # abrupt dispatcher death, not just the graceful handler
             process.communicate(timeout=5)
-            self.assertFalse(dispatcher.read(self.queue / 'agents.json')[0].get('done'))
+            self.assertFalse(dispatcher.board_ledger.agent_rows(self.queue)[0].get('done'))
             self.assertEqual(self.cli('recover', 'fake-pilot').returncode, 4)
         finally:
             (self.path / 'release').touch()
@@ -684,7 +685,7 @@ class DispatcherTest(unittest.TestCase):
 
         wait_for(recover)
         self.assertEqual(recovered[0].returncode, 0, recovered[0].stdout + recovered[0].stderr)
-        self.assertTrue(dispatcher.read(self.queue / 'agents.json')[0]['done'])
+        self.assertTrue(dispatcher.board_ledger.agent_rows(self.queue)[0]['done'])
 
 
 def pilot(directory):

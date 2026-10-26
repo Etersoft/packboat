@@ -72,11 +72,12 @@ class TaskReturnTest(unittest.TestCase):
         self.assertEqual(self.board.review('hidden'), [])
 
     def test_reserved_packages_and_uncertain_listing(self):
-        for filename in ('agents.json', 'agent-queue.json'):
-            path = self.directory / filename
-            path.write_text(json.dumps([{'packages': ['sample']}]))
+        from ledger_fixture import seed
+        for reservation in ({'agents': [{'id': 'running', 'packages': ['sample']}]},
+                            {'queue': [{'id': 'waiting', 'packages': ['sample']}]}):
+            seed(self.directory, **reservation)
             self.assertEqual(self.post(task=42)[0], 409)
-            path.unlink()
+            (self.directory / 'jobs.json').unlink()
         self.board.gita_ls = lambda force=False: (self.rows, 'offline')
         self.assertEqual(self.post(task=42)[0], 503)
 
