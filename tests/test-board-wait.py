@@ -118,6 +118,14 @@ class BoardWaitTest(unittest.TestCase):
         watch.update(self.directory, seen=1)
         self.assertEqual(original(self.directory, 1)[0][1]['text'], 'second')
 
+    def test_an_old_repair_line_does_not_move_the_acknowledgement_back(self):
+        output = io.StringIO()
+        old = (3, {'kind': 'ftbfs-fix', 'execution': {'state': 'repair'}})
+        with patch.object(watch, 'events', return_value=[(12, {'kind': 'order'}), old]), \
+                contextlib.redirect_stdout(output):
+            watch.wait(self.directory, 10)
+        self.assertIn('seen 12`', output.getvalue())
+
     def test_max_start_counts_review_and_build_and_preserves_waiting_jobs(self):
         self.assertEqual(agents.take(self.directory, max_start=0), [])
         first = agents.take(self.directory, max_start=1)

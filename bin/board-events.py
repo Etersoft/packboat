@@ -17,7 +17,7 @@
                                       When the session owns the queue (board-agents.py owner agent) the wait
                                       also runs the queue gate and the event executor the dispatcher runs
                                       otherwise.
-  board-events.py seen N              mark the events up to line N as taken
+  board-events.py seen N              mark the events up to line N as taken (never moves the mark back)
   board-events.py status [TEXT]       what the session is busy with (e.g. "переделываю кэш"); no TEXT - clear
   board-events.py pending [--json]    events not taken yet
 
@@ -206,7 +206,8 @@ def wait(directory, start, agent=None, queue_slots=None, slot_backoff=False):
         found = events(directory, start)
         if found:
             # A concurrently appended event must not be acknowledged without being printed.
-            last = found[-1][0]
+            # repair lines come again whatever the cursor (board_event_execution), so they may be older than START
+            last = max([start] + [number for number, _ in found])
             update(directory, slot_woke='', slot_delay=SLOT_WAKE)
             print(f'{len(found)} event(s) to handle, lines {start + 1}..{last} - handle EVERY line '
                   f'below, then `board-events.py seen {last}`')
@@ -251,7 +252,8 @@ def main():
         start = min(args.start, seen) if args.start is not None else seen  # never past an unhandled event
         return wait(directory, start, args.agent, args.queue_slots, args.slot_backoff)
     if args.command == 'seen':
-        update(directory, seen=args.line)
+        # never back: an older number (a repair line shown again) must not re-open handled events
+        update(directory, seen=max(args.line, state(directory).get('seen', 0)))
     elif args.command == 'status':
         update(directory, status=' '.join(args.text), status_at=now())
     else:
