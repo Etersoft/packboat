@@ -47,6 +47,15 @@ class AddTest(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), 'sample-2')
         self.assertEqual([d['id'] for d in self.decisions()], ['sample', 'sample-2'])
 
+    def test_unlinked_repeat_of_an_event_question_is_refused(self):
+        self.assertEqual(self.add('--source-event', SHA), 'sample')
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'board-decision.py'), 'add', '--package', 'sample',
+                                 '--title', 'Q again', '--text', 'T', '--option', 'A', str(self.queue)],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--refresh-unanswered', result.stderr)
+        self.assertEqual([d['id'] for d in self.decisions()], ['sample'])
+
     def test_id_whose_answer_the_ledger_took_is_not_reused(self):
         with board_ledger.ledger(self.queue) as tx:
             row = board_ledger.new_event(SHA, line=1, kind='ftbfs-fix')

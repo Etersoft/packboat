@@ -127,6 +127,12 @@ def main():
         same = next((d for d in decisions if d['id'] == ident and not d.get('answer')), None)
         if same and same.get('title') == args.title:
             sys.exit(f'open question {ident} already exists')
+        # a worker asking again in other words and without its event (mpage / mpage-2): the answer would miss
+        # the event; a really different question about the package names its own --id
+        if same and same.get('source_event') and not args.source_event and not args.id:
+            sys.exit(f'open question {ident} about {", ".join(args.package) or "this"} is already waiting for the user '
+                     f'({same["title"]}): update it with --id {ident} --if-absent --refresh-unanswered, '
+                     f'or give a different question its own --id')
         # An id once answered names that answer: the executor adopts every answer once (board_ledger.grant)
         # and finds its worker's question by an id not answered yet, so a new question takes a new id;
         # so does another question about the same package while the first one is open (the id printed is the real one).
