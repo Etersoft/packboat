@@ -281,6 +281,14 @@ def prepare(spec, log):
         target = root / category_for(name) / name
         if cwd != root and cwd != target:
             raise CheckoutError(f'Contract cwd differs from destination: {cwd} != {target}')
+        if target.is_dir() and not target.is_symlink() and (target / '.git').exists():
+            # a checkout made by hand (rpmgp -g) and never indexed: it is the package's, adopt it
+            path = validate(target, name, roots)
+            import project_index
+            project_index.update(root, [path], True)
+            print(f'[checkout] adopt unindexed {path}', file=log, flush=True)
+            synchronize(path, name, log)
+            return path
         if target.exists() or target.is_symlink():
             raise CheckoutError(f'Refusing to overwrite existing path: {target}')
         if target.parent.resolve() != target.parent:

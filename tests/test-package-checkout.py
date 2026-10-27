@@ -314,6 +314,15 @@ class CheckoutTests(unittest.TestCase):
         self.assertTrue((target / 'keep').exists())
         self.source_mock.assert_not_called()
 
+    def test_unindexed_checkout_at_destination_is_adopted(self):
+        target = self.repo(self.root / 'main/sample')
+        (target / 'user-file').write_text('keep\n')
+        with patch('project_index.update') as index:
+            self.assertEqual(checkout.prepare(self.spec, self.log), target)
+        index.assert_called_once_with(self.root, [target], True)
+        self.source_mock.assert_not_called()
+        self.assertEqual((target / 'user-file').read_text(), 'keep\n')
+
     def test_readonly_has_no_side_effects(self):
         self.spec['sandbox'] = 'read-only'
         self.assertIsNone(checkout.prepare(self.spec, self.log))
