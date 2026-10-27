@@ -9,7 +9,8 @@ reconcile() fills the gaps that agents leave:
   - the PR URL is written once to history/PKG.md of the card's packages.
 Our PRs come from the public GitHub search API (author GITHUB_USER of config.local.md, cached CACHE_TTL
 seconds; without GITHUB_USER nothing is looked up);
-non-GitHub projects (gitlab.xfce.org/...) are left as they are.
+a GitLab merge request on a card (https://HOST/GROUP/PROJECT/-/merge_requests/N) gets its pr_state from
+the public GitLab API of that host (cached an hour); other non-GitHub projects are left as they are.
 
 Dependencies between PRs (one PR needs another one merged first) live in STATE_DIR/manifests/pr-deps.json
 {PR URL: {"depends_on": [URL, ...], "note": text}}: set_dep(), and pr_list() shows "depends_on" (with the
@@ -22,6 +23,7 @@ import json
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -196,6 +198,28 @@ def note_history(names, line):
             stream.write(line + '\n')
 
 
+GITLAB_MR = re.compile(r'https://([^/]+)/(.+?)/-/merge_requests/(\d+)')
+
+
+def gitlab_mr_state(url):
+    """open | merged | closed of a GitLab merge request URL (anonymous API of its host), None when unknown."""
+    match = GITLAB_MR.match(url or '')
+    if not match:
+        return None
+    host, project, iid = match.groups()
+
+    def fetch():
+        api = f'https://{host}/api/v4/projects/{urllib.parse.quote(project, safe="")}/merge_requests/{iid}'
+        request = urllib.request.Request(api, headers={'User-Agent': 'alt-packaging-agents'})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            state = json.load(response)['state']
+        return {'opened': 'open', 'locked': 'open'}.get(state, state)
+    try:
+        return cache.cached('gitlab-mr', url, fetch)
+    except cache.Unavailable:
+        return None
+
+
 def github_repo(project):
     """owner/repo of a GitHub project ("owner/repo", "github.com/owner/repo", URL), else None."""
     project = re.sub(r'^(https?://)?(www\.)?github\.com/', '', (project or '').strip()).rstrip('/')
@@ -224,6 +248,16 @@ def _reconcile(board, prs, by_url, changes, dry_run):
     for card in board.get('tasks', []):
         fixes = card.get('upstream') or []
         for fix in fixes:
+            if GITLAB_MR.match(fix.get('pr') or ''):
+                state = gitlab_mr_state(fix['pr'])
+                if state and fix.get('pr_state') != state:
+                    fix['pr_state'] = state
+                    changes.append(f"#{card['task']} {fix['pr']}: {state}")
+                    if not dry_run:  # note_history skips a known URL: every new state is its own line
+                        for name in card_names(card):
+                            with open(HISTORY / f'{name}.md', 'a') as stream:
+                                stream.write(f"- upstream PR «{fix['title']}» {fix['pr']}: {state}\n")
+                continue
             repo = github_repo(fix.get('project'))
             if not repo:
                 continue
