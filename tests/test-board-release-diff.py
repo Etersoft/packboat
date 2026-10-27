@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
 board = importlib.util.module_from_spec(spec)
@@ -79,6 +80,14 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertIn('все изменения ALT относительно v2', text)
         self.assertIn('+alt change', text)
         self.assertNotIn('+Release:', text.split('относительно v2')[1])
+
+    def test_huge_upstream_delta_shows_only_statistics(self):
+        self.test_merged_upstream_release_shows_all_alt_changes()
+        with mock.patch.object(board.Board, 'DIFF_MAX_LINES', 0):
+            text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt4', '1-alt4'))
+        delta = text.split('относительно v2')[1]
+        self.assertIn('показана только статистика', delta)
+        self.assertNotIn('+alt change', delta)
 
     def test_missing_tag_reports_missing_commit(self):
         text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', 'missing', 'missing'))

@@ -2112,9 +2112,12 @@ class Board:
         if upstream:  # all patches of the package: the sources at the release against the merged upstream tag
             others = [':(exclude)' + x[len(':(glob)'):] if x.startswith(':(glob)') else ':(exclude)' + x for x in paths]
             others += [':(exclude).gear-rules', ':(exclude,glob).gear/**']
-            delta = git('diff', '--stat', '--patch', upstream, head, '--', '.', *others, *self.VENDORED)
-            if delta.count('\n') > self.DIFF_MAX_LINES:
-                delta = git('diff', '--stat', upstream, head, '--', '.', *others, *self.VENDORED) \
+            spec = (upstream, head, '--', '.', *others, *self.VENDORED)
+            # size first: a package dropping bundled data deletes millions of lines, a full patch would time out
+            size = sum(int(n) for n in re.findall(r'(\d+) (?:insertion|deletion)', git('diff', '--shortstat', *spec)))
+            delta = git('diff', '--stat', '--patch', *spec) if size <= self.DIFF_MAX_LINES else ''
+            if size > self.DIFF_MAX_LINES or delta.count('\n') > self.DIFF_MAX_LINES:
+                delta = git('diff', '--stat', *spec) \
                     + f'\n\n[изменения больше {self.DIFF_MAX_LINES} строк: показана только статистика]'
             if delta:
                 parts.insert(0, f'### {name}: все изменения ALT относительно {upstream} (без spec и .gear)\n{delta}')
