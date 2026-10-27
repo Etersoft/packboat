@@ -3614,7 +3614,7 @@ button:disabled{opacity:.5;cursor:default}
 .task{font-weight:650;font-size:16px;font-variant-numeric:tabular-nums}
 .pkgs{font-weight:600}
 .badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
-.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--line);color:var(--ink)}.lv-test{background:transparent;color:var(--mute);border:1px dashed var(--mute)}
+.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--bad);color:#fff;font-weight:700;text-transform:uppercase;letter-spacing:.03em}.pkdel{color:var(--bad);font-weight:700}.lv-test{background:transparent;color:var(--mute);border:1px dashed var(--mute)}
 .st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
 .st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED{color:var(--bad);border-color:var(--bad)}.st.EPERM{color:var(--perm);border-color:var(--perm)}
 .st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
@@ -3629,7 +3629,7 @@ dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);co
 dialog::backdrop{background:rgba(0,0,0,.35)}textarea{width:100%;min-height:140px;font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 pre{white-space:pre-wrap;font-size:13px;background:var(--bg);padding:10px;border-radius:8px;max-height:50vh;overflow:auto}
 button.sm{padding:3px 9px;font-size:13px;margin:0 3px 3px 0}button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad)}
-.acts{white-space:nowrap}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
+.acts{white-space:nowrap}td.acts>button{display:block;width:100%;margin:0 0 5px}td.acts>button:last-child{margin-bottom:0}.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.file{font-weight:700}
 dialog#hist{width:min(1180px,96vw)}
 .hmd{font-size:14px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word}.hmd p{margin:4px 0}
 .hbar{position:sticky;top:-18px;z-index:3;background:var(--card);padding:10px 0 8px;margin:-4px 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)}
@@ -3898,7 +3898,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=(s.committed||[]).filter(tok),oth=s.other.filter(tok);if(TBR||tq){$('#ncommitted').textContent=' · '+cm.length+' из '+(s.committed||[]).length;$('#nother').textContent=' · '+oth.length+' из '+s.other.length}
  if(TPLAIN){$('#committed').innerHTML='';$('#other').innerHTML='';TPLAIN=false}
  $('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${esc((t.packages||[]).join(', '))}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
+ patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${pkgsDel(t.packages)}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
  patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
 // taskoteka row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
@@ -4212,7 +4212,9 @@ async function bugDep(task,bug,remove){let note='';
   const n=await askPrompt('Чего ждём от бага #'+bug.replace(/\D+/g,' ').trim().split(' ').pop()+' (необязательно):','');if(n===null)return;note=n.trim()}
  const r=await fetch('/api/bug-dep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task,bug,note,remove})});const j=await r.json();
  toast(r.ok?(remove?'Зависимость от бага снята':'#'+task+' ждёт решения бага'):'Ошибка: '+(j.error||''));load()}
-function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:esc(p.join(', '))}
+function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:pkgsDel(p)}
+// a removal stands out: «NAME (delete)» in red
+function pkgsDel(p){return (p||[]).map(x=>/\(delete\)/.test(x)?`<span class="pkdel" title="пакет удаляется из репозитория">${esc(x)}</span>`:esc(x)).join(', ')}
 // test stands (board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
 function standLine(x){const ago=Math.round((Date.now()-Date.parse(x.created))/3600000);
  return `<b>${esc({vm:'ВМ',ct:'контейнер',docker:'docker'}[x.kind]||x.kind)} ${esc(x.name)}</b>${x.vmid?' · VMID '+x.vmid:''}${x.ip?' · '+esc(x.ip):''}`+
@@ -4866,7 +4868,7 @@ table.pr{width:100%;table-layout:fixed}.pr col.c-st{width:130px}.pr col.c-dt{wid
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 """ + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
-                       'function pkgEntry', 'function pkgsHead')) + r"""
+                       'function pkgEntry', 'function pkgsHead', 'function pkgsDel')) + r"""
 // the unsent fixes: the package the fix is about (its name in the title), where the task is now, the open question
 // status of a fix → [label, tone]; a status «word: reason» (written by the session) shows the word as the badge, the reason under it
 const UST={proposed:['предлагается PR','info'],'pr-requested':['PR готовится','info'],prepared:['готов, ждёт решения','warn'],
@@ -5114,7 +5116,7 @@ dialog#ask{width:min(760px,96vw)}
 <script>
 """ + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
 """ + js_blocks(PAGE, ('const LV=', 'function branchBadge', 'function upstreamHtml', 'async function upstreamAct', 'function plural',
-                       'function taskA', 'function pkgEntry', 'function pkgsHead', 'const HX=', 'async function showHist')) + r"""
+                       'function taskA', 'function pkgEntry', 'function pkgsHead', 'function pkgsDel', 'const HX=', 'async function showHist')) + r"""
 const GIRAR='https://git.altlinux.org/tasks/';
 let DATA=null,AF='',LIMIT=100,JUMPED=false,TIMER=null;try{AF=localStorage.getItem('rbArchFilter')||''}catch(e){}
 const target=()=>location.hash.startsWith('#card-')?parseInt(location.hash.slice(6),10):0;
