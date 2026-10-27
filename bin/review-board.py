@@ -2109,7 +2109,10 @@ class Board:
                     show = git('show', '--first-parent', '--stat', '--format=%h %an %ad%n%n%B', full, '--', *paths) \
                         + f'\n\n[изменения больше {self.DIFF_MAX_LINES} строк: показана только статистика]'
                 parts.append(f'### {name}: {short} {subject}\n{show}')
-        if upstream:  # all patches of the package: the sources at the release against the merged upstream tag
+        # sources archived from another ref (`tar: @version@:.`): the branch keeps only spec and patches,
+        # the merged upstream tag is just history and a tree diff against it is no patch at all
+        from_ref = re.search(r'^(?:tar|zip)[.\w]*:\s*(?!\.:)[^\s:]+:', rules, re.M)
+        if upstream and not from_ref:  # all patches of the package: the sources at the release against the merged upstream tag
             others = [':(exclude)' + x[len(':(glob)'):] if x.startswith(':(glob)') else ':(exclude)' + x for x in paths]
             others += [':(exclude).gear-rules', ':(exclude,glob).gear/**']
             spec = (upstream, head, '--', '.', *others, *self.VENDORED)

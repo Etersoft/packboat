@@ -81,6 +81,16 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertIn('+alt change', text)
         self.assertNotIn('+Release:', text.split('относительно v2')[1])
 
+    def test_sources_from_upstream_ref_skip_tree_delta(self):
+        self.test_merged_upstream_release_shows_all_alt_changes()
+        (self.directory / '.gear').mkdir(exist_ok=True)
+        (self.directory / '.gear/rules').write_text('tar: @version@:.\n')
+        self.git('add', '.gear/rules')
+        self.git('commit', '-qm', 'Sources from the upstream tag')
+        self.git('tag', '-f', '1-alt4')
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt4', '1-alt4'))
+        self.assertNotIn('все изменения ALT относительно', text)
+
     def test_huge_upstream_delta_shows_only_statistics(self):
         self.test_merged_upstream_release_shows_all_alt_changes()
         with mock.patch.object(board.Board, 'DIFF_MAX_LINES', 0):
