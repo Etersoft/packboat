@@ -1184,7 +1184,7 @@ class Board:
                     and not (request and request.get('source') == 'tasks-return'
                              and (item.get('rework') or {}).get('status') != 'done')):
                 committed.append({**item, 'live': live, 'bugs': {'handled': self.bugs(item).get('handled', [])},
-                                  'docker': self.docker_tests(item)})  # sent to commit: girar builds it for Sisyphus
+                                  'docker': self.docker_tests(item), 'cves': self.card_cves(item)})  # sent to commit: girar builds it for Sisyphus
                 continue
             item['subtask_ids'] = self.subtask_ids(int(item['task']))
             item['rdeps'] = self.rdeps(card_packages(item))
@@ -1194,6 +1194,8 @@ class Board:
             item['distros'] = self.distros(item)
             item['branch_copies'] = self.branch_copies(item)
             item['security_missing'] = self.security_missing(item, live, rows)
+            item['cves'] = self.card_cves(item)
+            item['security_absent'] = self.security_absent(item) if item['cves'] else []
             # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
             item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
             item['bugs'] = self.bugs(item)
@@ -1496,6 +1498,21 @@ class Board:
                                      if self.release_is_security(name, new) else (),
                                      'security-branches', 'security-branches-sent.json')
 
+    def card_cves(self, item):
+        """CVE ids (or 'security') the card's releases fix, by their new changelog entries."""
+        return list(dict.fromkeys(i for name, new in card_releases(item) for i in self.release_security_ids(name, new)))
+
+    def security_absent(self, item):
+        """[package@branch] of the security branches the card's packages are not in: nothing to send there."""
+        try:
+            from altrepo_sync import versions
+            names = [name for name, _ in card_releases(item)]
+            found = versions(names, 3600) or {}
+        except Exception:
+            return []
+        return [f'{name}@{branch}' for name in names for branch in self.SECURITY_BRANCHES
+                if branch not in {v['branch'] for v in (found.get(name) or {}).get('versions', [])}]
+
     def branch_bugs_missing(self, item, live, rows):
         """A Sisyphus card of a package with an open bug filed for a branch («Branch p11»: a request for the new
         version or a fix): the branch and its twin (p11 + c11f1, p10 + c10f2) need the new release too - [{package,
@@ -1564,9 +1581,14 @@ class Board:
     @staticmethod
     def release_is_security(name, new):
         """The %changelog entry of release NEW (tag in the local checkout) mentions security fixes or CVE ids."""
+        return bool(Board.release_security_ids(name, new))
+
+    @staticmethod
+    def release_security_ids(name, new):
+        """CVE ids of the %changelog entry of release NEW, or ['security'] for security fixes without ids."""
         directory = settings.package_dir(name)
         if not directory:
-            return False
+            return []
         spec = subprocess.run(['git', '-C', str(directory), 'show', f'{new}:{name}.spec'], capture_output=True, text=True)
         text = spec.stdout if spec.returncode == 0 else ''
         if not text:
@@ -1574,7 +1596,8 @@ class Board:
             text = files[0].read_text(errors='replace') if files else ''
         body = text.split('\n%changelog', 1)[1] if '\n%changelog' in text else ''
         first = re.split(r'\n(?=\* )', body.strip(), maxsplit=1)[0] if body.strip() else ''
-        return bool(re.search(r'security|CVE-\d', first, re.I))
+        ids = list(dict.fromkeys(re.findall(r'CVE-\d{4}-\d+', first)))
+        return ids or (['security'] if re.search(r'security', first, re.I) else [])
 
     def branch_bugs(self, task):
         """Branch bugs (scripts/branch-bugs.py) waiting for this task to be DONE: answered and closed then."""
@@ -3617,7 +3640,7 @@ button:disabled{opacity:.5;cursor:default}
 .task{font-weight:650;font-size:16px;font-variant-numeric:tabular-nums}
 .pkgs{font-weight:600}
 .badge{font-size:12px;padding:2px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
-.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--bad);color:#fff;font-weight:700;text-transform:uppercase;letter-spacing:.03em}.pkdel{color:var(--bad);font-weight:700}.lv-test{background:transparent;color:var(--mute);border:1px dashed var(--mute)}
+.lv-version{background:var(--l1);color:var(--l1i)}.lv-spec{background:var(--l2);color:var(--l2i)}.lv-rework{background:var(--l3);color:var(--l3i)}.lv-new{background:var(--l4);color:var(--l4i)}.lv-removal{background:var(--bad);color:#fff;font-weight:700;text-transform:uppercase;letter-spacing:.03em}.pkdel{color:var(--bad);font-weight:700}.cveb{background:var(--bad);color:#fff;font-weight:700}.lv-test{background:transparent;color:var(--mute);border:1px dashed var(--mute)}
 .st{font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);padding:1px 8px;border-radius:6px}
 .st.TESTED{color:var(--ok);border-color:var(--ok)}.st.FAILED{color:var(--bad);border-color:var(--bad)}.st.EPERM{color:var(--perm);border-color:var(--perm)}
 .st.BUILDING,.st.AWAITING,.st.PENDING,.st.COMMITTING{color:var(--warn);border-color:var(--warn)}
@@ -3901,7 +3924,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const cm=(s.committed||[]).filter(tok),oth=s.other.filter(tok);if(TBR||tq){$('#ncommitted').textContent=' · '+cm.length+' из '+(s.committed||[]).length;$('#nother').textContent=' · '+oth.length+' из '+s.other.length}
  if(TPLAIN){$('#committed').innerHTML='';$('#other').innerHTML='';TPLAIN=false}
  $('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
- patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${pkgsDel(t.packages)}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
+ patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${pkgsDel(t.packages)}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${cveBadge(t)}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
  patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
 // taskoteka row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
@@ -3923,7 +3946,8 @@ async function upstreamAct(task,index,action,btn){if(!await askConfirm(action===
 function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
  return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
 function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
-function securityMissingHtml(t){const m=t.security_missing||[];return m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:''}
+function cveBadge(t){const c=t.cves||[];return c.length?` <span class="badge cveb" title="Сборка исправляет уязвимости: ${esc(c.join(', '))}. Правило: сразу сборки в p11, c11f1 и c10f2 (где пакет есть), задачами, зависящими от этой">${c[0]==='security'?'SECURITY':esc(c.length>2?c.slice(0,2).join(', ')+' +'+(c.length-2):c.join(', '))}</span>`:''}
+function securityMissingHtml(t){const m=t.security_missing||[],a=t.security_absent||[];return (a.length?`<div class="mute" title="security-сборки в ветки отправляются только туда, где пакет уже есть">Security: в ветках пакета нет — ${esc(a.join(', '))}</div>`:'')+(m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:'')}
 function branchBugMissingHtml(t){const m=t.branch_bug_missing||[];return m.length?`<div class="rework rw-requested" title="У пакета открыт баг на ветку: новая версия нужна и там, вместе с парной веткой (p11 + c11f1, p10 + c10f2); scripts/branch-watch.py send, gita deps на эту задачу"><b>Баг ветки: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)}${(x.bugs||[]).length?'; '+x.bugs.map(b=>'#'+b).join(', '):''})`).join(', ')}</div>`:''}
 function bugsHtml(t,withDrafts=true){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsList(t,withDrafts)+branchBugsHtml(t)+handledHtml(t)}
 function bugsList(t,withDrafts=true){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
@@ -4230,7 +4254,7 @@ function renderStands(){const el=document.getElementById('stands');if(!el)return
  el.innerHTML=st.length?`<header><h1>Стенды в работе · ${st.length}</h1></header><div class="card quotacard"><span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
-  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
+  <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
