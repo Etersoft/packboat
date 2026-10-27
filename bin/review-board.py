@@ -2068,8 +2068,11 @@ class Board:
         SINCE - the release a branch has now), then the diff of every commit that changes packaging (spec,
         .gear, patches) or, in a small commit, the sources themselves; source imports are only listed."""
         def git(*args):
-            result = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True, timeout=120)
+            result = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True,
+                                    errors='replace', timeout=120)
             return result.stdout.strip() if not result.returncode else ''
+        def changed_lines(*args):
+            return sum(int(n) for n in re.findall(r'(\d+) (?:insertion|deletion)', git(args[0], '--shortstat', *args[1:])))
         head = git('rev-parse', tag + '^{commit}')
         if not head:
             return [f'### {name} {label}\nнет коммита {tag}']
@@ -2093,7 +2096,8 @@ class Board:
             merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
             packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *paths)
             if not merge and not packaging:  # a change of the sources themselves (upstream git): that is the patch
-                show = git('show', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', '.', *self.VENDORED)
+                small = changed_lines('show', '--format=', full, '--', '.', *self.VENDORED) <= self.DIFF_MAX_LINES
+                show = small and git('show', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', '.', *self.VENDORED)
                 small = show and show.count('\n') <= self.DIFF_MAX_LINES
                 listing.append(f"{short} {subject} ({author})" + ('  [исходники, diff ниже]' if small else
                                f"  [импорт исходников или вендоринг ({git('show', '--format=', '--shortstat', full)}), diff не показан]"))
@@ -2117,7 +2121,7 @@ class Board:
             others += [':(exclude).gear-rules', ':(exclude,glob).gear/**']
             spec = (upstream, head, '--', '.', *others, *self.VENDORED)
             # size first: a package dropping bundled data deletes millions of lines, a full patch would time out
-            size = sum(int(n) for n in re.findall(r'(\d+) (?:insertion|deletion)', git('diff', '--shortstat', *spec)))
+            size = changed_lines('diff', *spec)
             delta = git('diff', '--stat', '--patch', *spec) if size <= self.DIFF_MAX_LINES else ''
             if size > self.DIFF_MAX_LINES or delta.count('\n') > self.DIFF_MAX_LINES:
                 delta = git('diff', '--stat', *spec) \

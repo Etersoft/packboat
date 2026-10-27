@@ -61,6 +61,15 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertIn('Fix the sources directly (Test)  [исходники, diff ниже]', text)
         self.assertIn('+int main(void)', text)
 
+    def test_source_commit_in_another_encoding_is_shown(self):
+        (self.directory / 'source.c').write_bytes(b'/* \xce\xf2 koi8 */\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Legacy encoding')
+        self.commit_spec('alt3')
+        self.git('tag', '1-alt3')
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt3', '1-alt3'))
+        self.assertIn('koi8 */', text)
+
     def test_merged_upstream_release_shows_all_alt_changes(self):
         branch = self.git('branch', '--show-current')
         self.git('checkout', '-q', '--orphan', 'upstream')
