@@ -2085,6 +2085,8 @@ class Board:
     DIFF_MAX_LINES = 3000  # a bigger packaging change of one commit: --stat only
     # a source commit outside these is shown in full when small (a patch kept as a commit); an import is listed
     VENDORED = [':(exclude,glob).gear/predownloaded*/**', ':(exclude,glob)**/vendor/**', ':(exclude,glob)**/node_modules/**']
+    # a new upstream tarball put in by the utils (rpmgs/rpmrb): an import however small, never a patch
+    SOURCE_IMPORT = re.compile(r'just import .* with rpmgs script', re.I)
 
     def release_diff(self, directory, name, label, tag, since=None):
         """Parts for one package: the list of the release's commits (since the Sisyphus base, or since the tag
@@ -2119,7 +2121,8 @@ class Board:
             merge = len(git('rev-list', '--parents', '-n1', full).split()) > 2
             packaging = '' if merge else git('show', '--format=', '--name-only', full, '--', *paths)
             if not merge and not packaging:  # a change of the sources themselves (upstream git): that is the patch
-                small = changed_lines('show', '--format=', full, '--', '.', *self.VENDORED) <= self.DIFF_MAX_LINES
+                small = not self.SOURCE_IMPORT.match(subject) and \
+                    changed_lines('show', '--format=', full, '--', '.', *self.VENDORED) <= self.DIFF_MAX_LINES
                 show = small and git('show', '--stat', '--patch', '--format=%h %an %ad%n%n%B', full, '--', '.', *self.VENDORED)
                 small = show and show.count('\n') <= self.DIFF_MAX_LINES
                 listing.append(f"{short} {subject} ({author})" + ('  [исходники, diff ниже]' if small else

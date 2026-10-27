@@ -61,6 +61,16 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertIn('Fix the sources directly (Test)  [исходники, diff ниже]', text)
         self.assertIn('+int main(void)', text)
 
+    def test_small_tarball_import_is_only_listed(self):
+        (self.directory / 'source.c').write_text('int main(void) { return 1; }\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'just import https://example.org/p-2.tar.gz to package subdir with rpmgs script')
+        self.commit_spec('alt3')
+        self.git('tag', '1-alt3')
+        text = '\n'.join(board.Board(Path(self.temp.name)).release_diff(str(self.directory), 'package', '1-alt3', '1-alt3'))
+        self.assertIn('[импорт исходников или вендоринг', text)
+        self.assertNotIn('+int main(void)', text)
+
     def test_source_commit_in_another_encoding_is_shown(self):
         (self.directory / 'source.c').write_bytes(b'/* \xce\xf2 koi8 */\n')
         self.git('add', '.')
