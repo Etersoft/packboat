@@ -75,6 +75,22 @@ class ContextTest(unittest.TestCase):
             self.assertIsNone(context.prepare(self.root, job)[1])
             run.assert_not_called()
 
+    def test_revise_answer_lets_the_worker_start_with_the_removal_context(self):
+        self.write('evidence/bugs/prelink.json', {'bugs': [
+            {'id': 56280, 'status': 'NEW', 'summary': 'Удалить prelink из Sisyphus и P11'}]})
+        job = {'id': 'test', 'packages': ['prelink'], 'authorized_actions': ['package-build']}
+        with patch.object(context.subprocess, 'run') as run:
+            context.prepare(self.root, job)
+            command = run.call_args.args[0]
+            ident = command[command.index('--id') + 1]
+        self.write('review-board.json', {'decisions': [{'id': ident, 'packages': ['prelink'],
+            'answer': 'Пересмотреть задание с учётом удаления пакета', 'answer_text': ''}]})
+        with patch.object(context.subprocess, 'run') as run:
+            data, outcome = context.prepare(self.root, job)
+            run.assert_not_called()
+        self.assertIsNone(outcome)
+        self.assertEqual(data['removal_scope']['answer'], 'Пересмотреть задание с учётом удаления пакета')
+
     def test_investigation_does_not_require_build_decision(self):
         self.write('evidence/bugs/prelink.json', {'bugs': [
             {'id': 1, 'summary': 'Удалить prelink'}]})

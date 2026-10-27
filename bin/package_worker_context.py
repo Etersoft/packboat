@@ -94,6 +94,10 @@ def prepare(queue, spec):
     proceed = 'Продолжить сборочную работу несмотря на багу об удалении'
     if question.get('answer') == proceed and not question.get('answer_text'):
         return context, None
+    if question.get('answer'):  # «Пересмотреть…» or a free answer: the worker goes on, with the removal bug as context
+        context['removal_scope'] = {'bugs': [f'{pkg}: #{bug} — {title}' for pkg, bug, title in conflicts],
+                                    'answer': question['answer'], 'answer_text': question.get('answer_text', '')}
+        return context, None
     details = '\n'.join(f'{pkg}: #{bug} — {title}' for pkg, bug, title in conflicts)
     command = [sys.executable, str(Path(__file__).with_name('board-decision.py')), 'add',
                '--id', ident, '--if-absent', '--title', 'Проверить цель работы: есть бага об удалении',
