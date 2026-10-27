@@ -496,6 +496,7 @@ def serve(args, queue):
 
 
 UNIT = 'packboat-dispatcher.service'
+FOREIGN_HOST = 3  # not the board host: the units keep systemd from restarting it (RestartPreventExitStatus)
 
 
 def main():
@@ -510,6 +511,10 @@ def main():
         parser.error('--interval must be between 0.1 and 60 seconds')
     queue = (args.queue or settings.require_queue()).resolve()
     path = root(queue)
+    foreign = settings.foreign_board_host() if args.command in ('run', 'start') else None
+    if foreign:
+        print(f'board-dispatcher-service: {foreign}', file=sys.stderr)
+        return FOREIGN_HOST
     if args.command == 'status':
         print(json.dumps(get_dashboard(queue)))
         return 0

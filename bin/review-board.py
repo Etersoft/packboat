@@ -5548,6 +5548,10 @@ def main():
     parser.add_argument('--port', type=int, default=default_port(),
                         help='default: REVIEW_BOARD_PORT, else 30000 + uid %% 30000')
     args = parser.parse_args()
+    foreign = settings.foreign_board_host()
+    if foreign:  # $HOME is shared over NFS: a board elsewhere would serve and write the same queue
+        print(f'review-board: {foreign}', file=sys.stderr)
+        sys.exit(3)
     if args.directory is None:
         args.directory = settings.latest_queue()
         if not args.directory:

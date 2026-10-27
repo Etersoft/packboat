@@ -12,6 +12,8 @@ ExecStart=/usr/bin/python3 @REPO@/scripts/board-dispatcher-service.py run
 # their package reservations and completion receipts.
 KillMode=process
 Restart=on-failure
+# 3: started on a host that is not BOARD_SERVICE_HOST - no restart loop there
+RestartPreventExitStatus=3
 RestartSec=10
 
 [Install]

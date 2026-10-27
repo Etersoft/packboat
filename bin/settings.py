@@ -124,6 +124,24 @@ class Settings:
             return value
         return 'kerberos' if self.flag('REVIEW_BOARD_KERBEROS') else 'none'
 
+    def board_service_host(self):
+        """The only host the board and its dispatcher may run on (BOARD_SERVICE_HOST, else REVIEW_BOARD_FQDN);
+        '' - any host. $HOME is shared by many hosts over NFS: a copy elsewhere would take the service lock."""
+        return self.get('BOARD_SERVICE_HOST') or self.get('REVIEW_BOARD_FQDN')
+
+    def foreign_board_host(self):
+        """None on the board host (or with no host set), else a message why the board must not run here."""
+        import socket
+        wanted = self.board_service_host().strip().lower()
+        if not wanted:
+            return None
+        names = {socket.gethostname().lower(), socket.getfqdn().lower()}
+        names |= {name.split('.')[0] for name in names}
+        if wanted in names or wanted.split('.')[0] in names:  # builder64 = builder64.office.etersoft.ru
+            return None
+        return (f'this is {socket.getfqdn()}, the board runs only on {wanted} '
+                '(BOARD_SERVICE_HOST / REVIEW_BOARD_FQDN of config.local.md)')
+
     def board_hosts(self):
         """Addresses the web page listens on (REVIEW_BOARD_HOSTS, default localhost)."""
         return self.get_list('REVIEW_BOARD_HOSTS') or ['localhost']
@@ -244,7 +262,7 @@ SETTINGS = Settings.load()
 
 # module-level shortcuts: `from settings import SETTINGS` or `import settings; settings.nick()`
 get, get_list, get_map, flag, path = SETTINGS.get, SETTINGS.get_list, SETTINGS.get_map, SETTINGS.flag, SETTINGS.path
-board_auth, board_hosts = SETTINGS.board_auth, SETTINGS.board_hosts
+board_auth, board_hosts, foreign_board_host = SETTINGS.board_auth, SETTINGS.board_hosts, SETTINGS.foreign_board_host
 maintainer, nick, gitery_user, girar_host = SETTINGS.maintainer, SETTINGS.nick, SETTINGS.gitery_user, SETTINGS.girar_host
 gitery_host, github_user, update_also_for = SETTINGS.gitery_host, SETTINGS.github_user, SETTINGS.update_also_for
 state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS.queues_dir, SETTINGS.history_dir,
