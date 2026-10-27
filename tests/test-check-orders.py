@@ -133,6 +133,17 @@ class CheckOrders(unittest.TestCase):
         self.assertEqual(json.loads(self.events.read_text())['kind'], 'order-orphaned')
         self.assertEqual(self.instance.orphaned_orders(), [])
 
+    def test_order_of_a_group_member_is_covered_by_the_group_job(self):
+        _, order = self.add(kind='build-order', text='')
+        order['at'] = '2026-01-01T00:00:00+00:00'
+        self.orders.write_text(json.dumps([order]))
+        self.events.write_text('')
+        from ledger_fixture import seed
+        seed(self.root, queue=[{'id': 'group-job', 'packages': ['leader']}])
+        import package_groups
+        with patch.object(package_groups, 'partners', lambda name, required=True: {'leader'}):
+            self.assertEqual(self.instance.orphaned_orders(), [])
+
     def test_active_reservation_prevents_reclassification(self):
         _, order = self.add(kind='build-order')
         from ledger_fixture import seed

@@ -2509,13 +2509,16 @@ class Board:
                       if row['state'] in live and (row['event'].get('kind') or '').endswith('order')}
             busy = set(board_ledger.busy_packages(view)) | {p for r in board_ledger.queued(view) for p in r.get('packages', [])}
         asked = {p for d in self.review('decisions') if not d.get('answer') for p in d.get('packages') or []}
+        import package_groups  # a group is built by one job reserved on one member (matrix-synapse for MAS)
+        worked = busy | asked
         old = (datetime.now(timezone.utc) - self.ORPHAN_GRACE).isoformat(timespec='seconds')
         found = []
         with locked(self.ORDERS, []) as orders:
             for order in orders:
                 if (order.get('status') in self.ORDER_OPEN and not order.get('orphaned')
                         and (order.get('updated') or order.get('at', '')) < old and order['id'] not in events
-                        and order['package'] not in busy | asked):
+                        and order['package'] not in worked
+                        and not package_groups.partners(order['package'], required=False) & worked):
                     order['orphaned'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
                     found.append(dict(order))
         for order in found:
