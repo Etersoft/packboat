@@ -25,7 +25,7 @@ class PrCache(unittest.TestCase):
             path = cache.path_of('github-prs', 'demo')
             os.utime(path, (1000, 1000))
             with patch.object(cache.time, 'time', return_value=1010):
-                self.assertEqual(upstream_prs.cache_info(), {'expires_at': 1017, 'server_time': 1010})
+                self.assertEqual(upstream_prs.cache_info(), {'updated_at': 1000, 'expires_at': 1017, 'server_time': 1010})
                 upstream_prs.our_prs()
                 self.assertEqual(search.call_count, 1)
             search.side_effect = RuntimeError('offline')

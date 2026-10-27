@@ -4958,10 +4958,11 @@ const ABOUT={unsent:'Исправления для апстрима из кар�
 let cacheReceivedAt=0;
 function updatePrCache(){const node=$('#prcache'),c=DATA.cache;node.hidden=MODE==='unsent'||!DATA.user;
  if(!c){node.textContent='Кэш GitHub недоступен.';return}
- if(c.expires_at===null){node.textContent='Кэш GitHub без срока действия.';return}
+ const upd=c.updated_at?'Данные GitHub обновлены '+new Date(c.updated_at*1000).toLocaleString('ru-RU')+'. ':'';
+ if(c.expires_at===null){node.textContent=upd+'Кэш GitHub без срока действия.';return}
  const seconds=Math.max(0,Math.ceil(c.expires_at-c.server_time-(performance.now()-cacheReceivedAt)/1000));
- node.textContent=seconds?'Кэш GitHub истечёт через '+Math.floor(seconds/3600)+':'+String(Math.floor(seconds%3600/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')+'.'
-  :'Кэш GitHub истёк; обновление при следующем запросе.'}
+ node.textContent=upd+(seconds?'Кэш GitHub истечёт через '+Math.floor(seconds/3600)+':'+String(Math.floor(seconds%3600/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')+'.'
+  :'Кэш GitHub истёк; обновление при следующем запросе.')}
 function render(){const all=DATA.prs||[],f=PF.trim().toLowerCase(),un=DATA.unsent||[];
  const cnt=k=>all.filter(p=>inMode(p,k)).length,chip=([k,l,n,cls])=>`<button type="button" role="tab" aria-selected="${MODE===k}" class="${MODE===k?'on':''} ${cls||''}" onclick="setMode('${k}')">${l} · <b>${n}</b></button>`;
  $('#chips').innerHTML=chip(['open','Открытые',cnt('open')])+chip(['unsent','Не отправлено',un.length,'unsent'])+'<span class="sep" aria-hidden="true"></span>'

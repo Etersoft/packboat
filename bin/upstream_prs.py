@@ -61,7 +61,7 @@ def cache_info():
     except OSError:
         return None
     ttl = cache.TTL['github-prs']
-    return {'expires_at': updated + ttl if ttl is not None else None,
+    return {'updated_at': updated, 'expires_at': updated + ttl if ttl is not None else None,
             'server_time': time.time()}
 
 
