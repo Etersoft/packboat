@@ -1,6 +1,8 @@
 [Unit]
 Description=Packboat web board
 After=network-online.target
+# ~/.config is shared over NFS by several hosts: run only where it was installed
+ConditionHost=@HOST@
 
 [Service]
 WorkingDirectory=@REPO@

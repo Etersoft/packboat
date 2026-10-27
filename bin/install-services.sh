@@ -5,6 +5,7 @@
 #   install-services.sh [--no-start]
 #
 # PATH of the services is the PATH of the caller (etersoft-build-utils, giter, codex).
+# The units run only on this host (ConditionHost): $HOME may be shared by other hosts.
 # ssh-agent: the services find a live agent with keys themselves (scripts/host_env.py).
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -12,7 +13,7 @@ UNITS=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 SERVICE_PATH=$(printf '%s' "$PATH" | tr ':' '\n' | awk 'length && !seen[$0]++' | paste -sd:)
 mkdir -p "$UNITS"
 for unit in packboat.service packboat-dispatcher.service; do
-	sed -e "s|@REPO@|$REPO|g" -e "s|@PATH@|$SERVICE_PATH|g" "$REPO/systemd/$unit" > "$UNITS/$unit"
+	sed -e "s|@REPO@|$REPO|g" -e "s|@PATH@|$SERVICE_PATH|g" -e "s|@HOST@|$(hostname)|g" "$REPO/systemd/$unit" > "$UNITS/$unit"
 	echo "$UNITS/$unit"
 done
 systemctl --user daemon-reload
