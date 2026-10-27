@@ -695,6 +695,8 @@ def render(directory, watch, specs):
         if carried.get('status') not in GENERATED_STATUSES | {None} and not (
                 carried['status'] == 'done' and not carried.get('execution') and not carried.get('existing_task')):
             row['status'] = carried['status']
+        # the watcher's target before overrides: finished work pins its own target_version there
+        fresh = {key: row[key] for key in ('target_version', 'target_source', 'target_urls')}
         if row.get('manual_override'):
             row.update(row['manual_override'])
         row.update(manual.get(name, {}))
@@ -715,8 +717,9 @@ def render(directory, watch, specs):
                     row[key] = previous[key]
             row['target_version'] = (state.get('execution') or {}).get('target_version', row['target_version'])
         elif (state.get('status') in ('done', 'built', 'blocked', 'failed') and
-              worked_version(state, previous) and row['target_version'] and
-              worked_version(state, previous) != row['target_version']):
+              worked_version(state, previous) and fresh['target_version'] and
+              worked_version(state, previous) != fresh['target_version']):
+            row.update(fresh)  # a newer upstream version: a new cycle, not the finished work's target
             history = list(previous.get('history', []))
             history.append({key: state.get(key) for key in
                             ('target_version', 'status', 'execution', 'build', 'review', 'existing_task')})
@@ -725,7 +728,7 @@ def render(directory, watch, specs):
                 row[key] = None
             row['status'] = 'ready' if compare_target(row['target_version'], version, row.get('ecosystem')) == 1 else 'up-to-date'
             patch = manual.setdefault(name, {})
-            for key in ('status', 'execution', 'build', 'review', 'existing_task'):
+            for key in ('status', 'execution', 'build', 'review', 'existing_task', 'target_version', 'reason'):
                 patch.pop(key, None)
             patch['history'] = history
             manual_changed = True
