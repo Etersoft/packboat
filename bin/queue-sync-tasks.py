@@ -108,6 +108,8 @@ def sync(directory, dry_run=False):
         row = overrides.setdefault(name, {})
         if row.get('status') == 'done' and str(row.get('existing_task')) == str(task):
             continue  # already recorded as done: nothing to ask
+        if any(str(old.get('existing_task')) == str(task) for old in inventory[name].get('history') or []):
+            continue  # its work was archived when a newer upstream release opened a new cycle
         state = task_state(task)
         # a release-only build (bug fix, NMU: 6.0.2-alt1 -> 6.0.2-alt2) is in Sisyphus only with its release
         in_sisyphus = (sisyphus_version(name, release=True) == evr if '-alt' in evr
