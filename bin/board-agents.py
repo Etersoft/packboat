@@ -301,6 +301,13 @@ def main():
         return 0
 
     if args.command == 'enqueue':
+        with board_queue.ownership(directory) as state:
+            owner = state['owner']
+        if args.model in ('sonnet', 'opus', 'haiku') and owner == 'dispatcher':
+            # the dispatcher runs Codex: a Claude model name fails the worker at once (cef-new-package, 2026-10-27)
+            print(f'{args.id}: --model {args.model} is for session agents; the dispatcher picks its own model',
+                  file=sys.stderr)
+            args.model = ''
         job = {'id': args.id, 'description': args.description, 'packages': args.package,
                'kind': args.kind, 'model': args.model, 'type': args.type,
                'prompt': args.prompt_file.read_text(), 'queued': now()}
