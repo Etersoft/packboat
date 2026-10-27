@@ -2305,13 +2305,16 @@ class Board:
 
     def ftbfs_fix(self, name, evr, text, user):
         """«Исправить»: send an FTBFS package to the normal update/fix path (event ftbfs-fix)."""
+        # the worker has no network to beehive: the failing build logs go with the request, from the local cache
+        logs = {arch: str(path) for arch in self.FTBFS_ARCHES
+                if (path := self.ftbfs_log_path(arch, f'{name}-{evr}')) and Path(path).is_file()}
         with locked(self.directory / 'evidence/ftbfs-fix.json', {}) as requests:
-            requests[name] = {'evr': evr, 'status': 'requested', 'text': text, 'user': user,
+            requests[name] = {'evr': evr, 'status': 'requested', 'text': text, 'user': user, 'logs': logs,
                               'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Исправить FTBFS {evr} (пользователь{' ' + user if user else ''}, "
                          f"{requests[name]['at'][:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + '\n')
-        return self.event('ftbfs-fix', None, package=name, evr=evr, text=text, user=user)
+        return self.event('ftbfs-fix', None, package=name, evr=evr, text=text, user=user, logs=logs)
 
     MENTEES = settings.mentees_file()
 

@@ -214,7 +214,8 @@ def make_contract(queue, record, *, check_reservations=True, busy=None):
     role = 'build' if kind == 'build-order' and not checkout else 'update'
     if kind == 'ftbfs-fix':
         request = journal_json(queue, queue / 'evidence/ftbfs-fix.json', {}).get(package, {})
-        if request.get('status') not in ('requested', 'working') or any(
+        # held: the worker stopped for the user's answer, the request itself still stands
+        if request.get('status') not in ('requested', 'working', 'held') or any(
                 request.get(k) != event.get(k) for k in ('text', 'user', 'evr')):
             raise ValueError('FTBFS request superseded or no longer actionable')
     if kind in {'build-order', 'check-order'}:
