@@ -2753,6 +2753,8 @@ class Board:
                 print(f'diff: {branch} versions: {error}', flush=True)
         parts = []
         for directory in item['dirs']:
+            if Path(directory).resolve() == ROOT:  # the board's own repo slipped onto an old card: not a package
+                continue
             name = Path(directory).name
             tag = tags.get(name)
             if not tag:

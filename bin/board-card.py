@@ -230,6 +230,11 @@ def update_card(board, args):
         args.dir = [str(d) for d in (settings.package_dir(line.split()[0]) for line in args.package) if d]
     # a relative --dir (an agent passes «.» from the package checkout) would point at the board's own directory
     args.dir = [str(Path(d).resolve()) for d in args.dir]
+    # the board's own repository (an agent passes it when it adds a package test there) is not a package:
+    # «Diff коммита» would show the board's last commit
+    for d in [d for d in args.dir if Path(d) == ROOT]:
+        print(f'WARNING: --dir {d} is the board repository, not a package checkout: dropped', file=sys.stderr)
+    args.dir = [d for d in args.dir if Path(d) != ROOT]
     # «Diff коммита» needs package checkouts: a group directory (dotnet/9.0) or a non-git path shows nothing
     for d in [d for d in args.dir if not (Path(d) / '.git').exists()]:
         print(f'WARNING: --dir {d} is not a git checkout of a package: «Diff коммита» will be empty; '
@@ -245,7 +250,7 @@ def update_card(board, args):
         # replaced by the new one), the same for dirs and histories; the strongest level wins
         names = {line.split()[0] for line in card['packages']}
         card['packages'] = [line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
-        card['dirs'] = list(dict.fromkeys(old.get('dirs', []) + card['dirs']))
+        card['dirs'] = [d for d in dict.fromkeys(old.get('dirs', []) + card['dirs']) if Path(d) != ROOT]
         card['history'] = list(dict.fromkeys(old.get('history', []) + card['history']))
         if old.get('comment') and card['comment'] not in old['comment']:  # each package adds its note
             card['comment'] = old['comment'] + '\n\n' + card['comment']
