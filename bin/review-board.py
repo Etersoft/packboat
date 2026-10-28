@@ -487,7 +487,7 @@ class Board:
             bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
                                               'last_changed', 'assignee', 'reporter', 'product')}
                     for bug in data.get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
-            bugs.sort(key=lambda bug: bug.get('last_changed') or '', reverse=True)
+            bugs.sort(key=lambda bug: int(bug.get('id') or 0), reverse=True)  # by number, newest first (the user)
             return {'maintainer': MAINTAINER_NICK, 'bugs': bugs}
         record = dict((cache.refresh_later('rdb-my-bugs', MAINTAINER_NICK, fetch, path=path) if MAINTAINER_NICK
                        else None) or {'bugs': []})
@@ -4521,13 +4521,13 @@ function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDA
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const counts={};all.forEach(b=>{const k=bugBucket(req[b.id]);counts[k]=(counts[k]||0)+1});
  $('#bstate').innerHTML=Object.keys(BSTATES).map(k=>`<button class="badge filt${BSTATE===k?' on':''}" onclick="setBugState('${k}')" title="показать только «${BSTATES[k]}» (ещё раз — все)">${BSTATES[k]} · ${counts[k]||0}</button>`).join('');
- const list=all.filter(b=>(!BSTATE||bugBucket(req[b.id])===BSTATE)&&(!f||(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f)));
+ const list=all.filter(b=>(!BSTATE||bugBucket(req[b.id])===BSTATE)&&(!f||(b.component+' #'+b.id+' '+b.summary+' '+b.status).toLowerCase().includes(f))).sort((a,b)=>b.id-a.id);
  const pk=new Set(all.map(b=>b.component));
  $('#btitle').innerHTML=`Мои баги · ${all.length} · ${pk.size} пакетов <button class="sm" style="float:right" onclick="toggleBugGroup()" title="Переключить вид: плоский список багов или группировка по пакетам («Решить» на группу)">${BGROUP?'плоский список':'по пакетам'}</button>`;
  $('#bmeta').textContent=(BDATA.maintainer?'сопровождающий '+BDATA.maintainer+' (ACL)':'')+(BDATA.at?' · RDB '+BDATA.at:' · загрузка из RDB…');
  let html=(f||BSTATE)&&!list.length?'<div class="mute">ничего не найдено</div>':'';
  if(BGROUP){const g=new Map();for(const b of list){if(!g.has(b.component))g.set(b.component,[]);g.get(b.component).push(b)}
-  const groups=[...g.entries()].sort((a,b)=>(inwork.has(b[0])-inwork.has(a[0]))||(b[1].length-a[1].length)||a[0].localeCompare(b[0]));
+  const groups=[...g.entries()].sort((a,b)=>b[1][0].id-a[1][0].id);  // by the newest bug number of the package
   html+=groups.map(([n,bs])=>{const open=bs.filter(b=>!req[b.id]).map(b=>b.id);return `<details class="bg${inwork.has(n)?' hot':''}"${f?' open':''}><summary><span class="c">${hl(n,f)}</span> · ${bs.length}${revTask(n)}${inwork.has(n)?' <span class="badge" title="пакет в очереди обновлений">в очереди</span>':''}${open.length?` <button class="sm fix" onclick="event.preventDefault();fixBugs('${esc(n)}',[${open.join(',')}],this)" title="Решить все ещё не взятые баги этого пакета одним агентом и одной задачей">Решить${bs.length>1?' '+open.length:''}</button>`:' <span class="badge">решается</span>'}</summary>${bs.map(b=>bugRow(b,f,req,false)).join('')}</details>`}).join('')}
  else html+=list.slice(0,f?500:200).map(b=>bugRow(b,f,req,true).replace('class="bi"',`class="bi${inwork.has(b.component)?' hot':''}"`)).join('')+(!f&&list.length>200?`<div class="mute">ещё ${list.length-200} — используйте поиск</div>`:'');
  patch($('#blist'),html)}
