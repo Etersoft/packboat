@@ -221,6 +221,33 @@ def screenshot_warnings(card, queue):
     return warnings
 
 
+def diff_level(line, dirs):
+    """The level the packaging diff of «NAME OLD -> NEW» needs at least, as update-facts.py decides it:
+    'rework' (big spec diff touching BuildRequires/%files/Patch/Source, or a broken commit structure),
+    'spec' (any spec change besides Version/Release, or commits besides import + spec), else 'version'.
+    None when unknown (no checkout, no tag of OLD). An agent may not call such an update «simple»
+    (python3-module-cliff #438794: three patches dropped, .gear/rules changed, card said «простое обновление»)."""
+    match = re.match(r'(\S+)\s+(\S+)\s*->', line)
+    if not match:
+        return None
+    name, old = match[1], match[2]
+    directory = next((d for d in dirs if Path(d).name == name), None) or settings.package_dir(name)
+    if not directory:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('update_facts', ROOT / 'scripts/update-facts.py')
+    facts = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(facts)
+        diff = facts.spec_diff_facts(facts.spec_at(directory, old, name), facts.spec_at(directory, 'HEAD', name))
+        commits = facts.commits_facts(directory, old, 'HEAD')
+    except Exception:
+        return None
+    if diff.get('heavy') or commits.get('structure_broken'):
+        return 'rework'
+    return 'spec' if diff.get('count') or not commits.get('clean_structure') else 'version'
+
+
 def update_card(board, args):
     # every package new ("NAME -> VER" without an old version, or "(new package)"): the card is a new package
     # («NAME (new) -> VER», «NAME new -> VER», «NAME - -> VER» too)
@@ -239,6 +266,15 @@ def update_card(board, args):
     for d in [d for d in args.dir if not (Path(d) / '.git').exists()]:
         print(f'WARNING: --dir {d} is not a git checkout of a package: «Diff коммита» will be empty; '
               'pass one --dir per package checkout', file=sys.stderr)
+    if args.level in ('version', 'spec'):  # the diff decides the floor, not the agent's word
+        order = ('version', 'spec', 'rework')
+        for line in args.package:
+            floor = diff_level(line, args.dir)
+            if floor and order.index(floor) > order.index(args.level):
+                print(f'WARNING: {line}: level {args.level} -> {floor}: the packaging diff is more than '
+                      f'{"a version bump" if args.level == "version" else "spec fixes"} (scripts/update-facts.py)',
+                      file=sys.stderr)
+                args.level = floor
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
             'comment': args.comment, 'history': args.history or [p.split()[0] for p in args.package]}
     if getattr(args, 'source_warnings', None):
