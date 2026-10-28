@@ -8,7 +8,9 @@ ConditionHost=@HOST@
 WorkingDirectory=@REPO@
 Environment=PATH=@PATH@
 ExecStart=/usr/bin/python3 @REPO@/scripts/review-board.py
-Restart=on-failure
+# always: a SIGTERM from outside (kill PID) exits 0 and must not leave the board down;
+# systemctl stop still stops it for good
+Restart=always
 # 3: started on a host that is not BOARD_SERVICE_HOST - no restart loop there
 RestartPreventExitStatus=3
 RestartSec=10

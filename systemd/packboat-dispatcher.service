@@ -11,7 +11,9 @@ ExecStart=/usr/bin/python3 @REPO@/scripts/board-dispatcher-service.py run
 # Workers and their supervisors outlive a restart of the service: they keep
 # their package reservations and completion receipts.
 KillMode=process
-Restart=on-failure
+# always: a SIGTERM from outside (kill PID) exits 0 and must not leave the board down;
+# systemctl stop still stops it for good
+Restart=always
 # 3: started on a host that is not BOARD_SERVICE_HOST - no restart loop there
 RestartPreventExitStatus=3
 RestartSec=10
