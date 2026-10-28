@@ -315,13 +315,17 @@ def checkout_release(name):
     return f'{version[1]}-{release[1]}'
 
 
-GIRAR_BUSY = ('NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING')
+GIRAR_BUSY = ('AWAITING', 'PENDING', 'BUILDING', 'COMMITTING')  # NEW is not building: it waits for a run
 
 
-def in_work_reason(item):
-    """Why a card is not ready for review: its girar task is building, or its rework is not done ('' = ready)."""
+def in_work_reason(item, busy=(), asked=()):
+    """Why a card is not ready for review ('' = it is): its girar task is building right now, or a running job
+    reworks its packages. A card with an open question to the user always stays on review (the questions are
+    answered there), and a requested rework nobody has taken stays too (the user, 2026-10-28)."""
+    if int(item['task']) in asked:
+        return ''
     rework = item.get('rework') or {}
-    if rework.get('status') in ('requested', 'working'):
+    if rework.get('status') in ('requested', 'working') and set(card_packages(item)) & set(busy):
         return 'переделка'
     state = (item.get('live') or {}).get('state') or ''
     return state if state in GIRAR_BUSY else ''
@@ -1278,10 +1282,18 @@ class Board:
                     item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
         return_context = self.task_return_context()
         # still building in girar or being reworked: nothing to review yet (the user, 2026-10-28); shown under «В работе»
-        in_work = [item for item in review if in_work_reason(item)]
-        review = [item for item in review if not in_work_reason(item)]
+        try:
+            with board_ledger.snapshot(self.directory) as view:
+                busy = board_ledger.busy_packages(view)
+        except (OSError, ValueError):
+            busy = set()
+        asked = {int(d['card']['task']) for d in decisions if (d.get('card') or {}).get('task')} \
+            | {int(d['task']) for d in decisions if str(d.get('task') or '').isdigit()}
+        why = {int(item['task']): in_work_reason(item, busy, asked) for item in review}
+        in_work = [item for item in review if why[int(item['task'])]]
+        review = [item for item in review if not why[int(item['task'])]]
         return {'review': review, 'in_work': [{'task': item['task'], 'packages': card_packages(item) or item.get('packages', []),
-                                               'why': in_work_reason(item)} for item in in_work],
+                                               'why': why[int(item['task'])]} for item in in_work],
                 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'stands': STANDS.load(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
