@@ -140,6 +140,29 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertEqual(len(card['upstream']), 1)
         self.assertEqual(card['upstream'][0]['status'], 'pr')
 
+    def test_rework_moves_unsent_proposal_to_the_new_patch(self):
+        from board_patch_proposals import sync_card, read_patch
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch0: fix.patch\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Declare patch')
+        card = {'task': 123, 'packages': ['package 1-alt1 -> 1-alt2'], 'dirs': [str(self.directory)]}
+        sync_card(card)
+        old = card['upstream'][0]['patch_revision']
+        (self.directory / 'fix.patch').write_text('reworked patch\n')
+        self.specfile.write_text(self.specfile.read_text() + '# reworked\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Rework patch')
+        self.assertTrue(sync_card(card))
+        self.assertNotEqual(card['upstream'][0]['patch_revision'], old)
+        self.assertIn('reworked patch', read_patch(card, 0)[1])
+        card['upstream'][0]['pr'] = 'https://github.com/example/package/pull/1'
+        (self.directory / 'fix.patch').write_text('after the PR\n')
+        self.specfile.write_text(self.specfile.read_text() + '# after the PR\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Change after PR')
+        self.assertFalse(sync_card(card))
+        self.assertIn('reworked patch', read_patch(card, 0)[1])
+
     def test_patch_view_uses_recorded_revision_not_worktree_or_new_head(self):
         from board_patch_proposals import sync_card, read_patch
         self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch0: fix.patch\n')

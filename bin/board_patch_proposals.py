@@ -61,7 +61,8 @@ def sync_card(card):
                         existing['patch'] = path
                         existing.update(patch_revision=revision, patch_directory=directory)
                         changed = True
-                    if not existing.get('patch_revision'):
+                    # a rework rewrites the patch: follow the release until a PR pins what was sent
+                    if not existing.get('pr') and existing.get('patch_revision') != revision:
                         existing.update(patch_revision=revision, patch_directory=directory)
                         changed = True
                     continue
