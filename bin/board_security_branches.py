@@ -3,6 +3,25 @@ import json
 import re
 
 
+PAIRS = {'p11': 'c11f1', 'p10': 'c10f2'}
+LEGACY_PLAN = 'Перенести в p11 и c11f1'  # the fixed option of older questions, whatever branches they listed
+
+
+def branches(missing):
+    """Target branches of MISSING with their certified pairs (p11 -> c11f1, p10 -> c10f2), in order."""
+    result = []
+    for m in missing:
+        for branch in (m.get('branch'), PAIRS.get(m.get('branch'))):
+            if branch and branch not in result:
+                result.append(branch)
+    return result
+
+
+def plan_option(missing):
+    """The answer that approves the transfer: it names the branches the question is about."""
+    return 'Перенести в ' + ' и '.join(branches(missing))
+
+
 def contract(queue, record, api):
     event = record['event']
     task = event.get('task')
@@ -23,13 +42,12 @@ def contract(queue, record, api):
         decisions = api.journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
         choice = next((d for d in decisions if d.get('id') == 'branch-plan-' + record['sha256'][:24]
                        and d.get('source_event') == record['sha256']), {})
-        if (choice.get('answer') != 'Перенести в p11 и c11f1' or choice.get('answer_text')
-                or any(m.get('branch') not in ('p11', 'c11f1') for m in missing)):
+        if choice.get('answer') not in (plan_option(missing), LEGACY_PLAN) or choice.get('answer_text'):
             raise ValueError('Ordinary branch transfer requires the exact operator scope choice')
     targets = {(m['package'], m['branch']) for m in missing}
     for package, branch in list(targets):
-        if branch in ('p11', 'p10'):
-            targets.add((package, {'p11': 'c11f1', 'p10': 'c10f2'}[branch]))
+        if branch in PAIRS:
+            targets.add((package, PAIRS[branch]))
     instruction = (
         f'Продолжи только перенос исправления из задачи Sisyphus #{task} в указанные ветки. '
         'Сначала заново проверь TESTED/DONE исходной задачи и её состав через altrepo-query.py. '

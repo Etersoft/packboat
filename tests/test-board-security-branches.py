@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Security scope and dependency readiness without any external operations
 (event linking and decision waits: test-board-event-execution.py)."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import board_queue
-from board_security_branches import contract
+from board_security_branches import contract, plan_option
 
 
 class BranchTest(unittest.TestCase):
@@ -48,9 +49,17 @@ class BranchTest(unittest.TestCase):
         # the chosen option names c11f1 too: a missing c11f1 is within it (onedrive #438798)
         self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p11'}, {'package': 'sample', 'branch': 'c11f1'}]
         self.assertEqual(contract(Path('/queue'), self.record, self.api)['prerequisite_task'], 123)
+        # p10: the option names p10 and c10f2; the fixed text of older questions is accepted too (matrix-synapse #438801)
         self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p10'}]
+        self.assertEqual(plan_option(self.record['event']['missing']), 'Перенести в p10 и c10f2')
+        for answer in ('Перенести в p10 и c10f2', 'Перенести в p11 и c11f1'):
+            choice['answer'] = answer
+            self.assertIn(['sample', 'c10f2'], [list(t) for t in json.loads(
+                contract(Path('/queue'), self.record, self.api)['prompt'].split('\n', 1)[1])['targets']])
+        choice['answer'] = 'Перенести в p10'
         with self.assertRaises(ValueError):
             contract(Path('/queue'), self.record, self.api)
+        choice['answer'] = 'Перенести в p11 и c11f1'
         self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p11'}]
         for change in ({'source_event': 'b' * 64}, {'answer': 'Продолжить'}, {'answer_text': 'И ещё другой пакет'}):
             original = choice.copy()

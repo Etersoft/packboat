@@ -45,7 +45,7 @@ CHECKOUT_FAILED = 'Package checkout preparation failed'  # board-dispatcher.py: 
 SETTLED = ('superseded', 'no longer actionable', 'attached to existing work', 'already has a PR', 'no longer matches')
 CONTINUE = 'Указанное действие выполнено / сведения добавлены — продолжить после проверки'
 DEFER = 'Отложить это событие'
-BRANCH_PLAN = 'Перенести в p11 и c11f1'
+from board_security_branches import plan_option  # noqa: E402
 SCOPE_DECISION = 'rework-scope-'
 CONTINUATION_DECISIONS = ('blocker-', SCOPE_DECISION, 'package-scope-', 'branch-plan-')
 EXEC, DIAGNOSE, RESUME = 'exec', 'diagnose', 'resume'
@@ -443,8 +443,9 @@ def cannot_start(ctx, row, reason):
     elif 'exact operator scope choice' in reason and event.get('kind') == 'branch-bug-sends':
         targets = ', '.join(f'{m.get("package")} в {m.get("branch")}' for m in event.get('missing', []))
         text = (f'Задача #{event.get("task")} собрана в Sisyphus; в ветках не хватает: {targets}.\n\n'
-                f'«{BRANCH_PLAN}» — перенести исправление (test-only задачи, без коммита).')
-        question(ctx, row, 'branch-plan', f'Перенос #{event.get("task")} в ветки', text, (BRANCH_PLAN, DEFER))
+                f'«{plan_option(event.get("missing") or [])}» — перенести исправление (test-only задачи, без коммита).')
+        question(ctx, row, 'branch-plan', f'Перенос #{event.get("task")} в ветки', text,
+                 (plan_option(event.get('missing') or []), DEFER))
     else:  # an automation gap, not a user decision: the main session sorts it out (and asks plainly if needed)
         board_ledger.move(row, 'session', reason=f'Не удалось начать: {reason}')
 
