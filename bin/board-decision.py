@@ -22,6 +22,7 @@ result is read on the card, not in the history. UPDATE_QUEUE defaults to the new
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -147,6 +148,8 @@ def main():
                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         if args.source_event:
             decisions[-1]['source_event'] = args.source_event
+        if not args.source_job and os.environ.get('PACKBOAT_JOB'):
+            args.source_job = os.environ['PACKBOAT_JOB']  # a dispatcher worker: its answer resumes this job
         for key in ('source_job', 'diagnostic_job'):
             if getattr(args, key):
                 decisions[-1][key] = getattr(args, key)

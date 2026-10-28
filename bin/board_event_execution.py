@@ -148,7 +148,45 @@ def instruction_package(queue, event):
     return packages[0]
 
 
-def make_contract(queue, record, *, check_reservations=True, busy=None):
+def direct_continuation(queue, record, busy, tx=None):
+    """The answer to a question asked by a job the session queued itself (no board event behind it): the same
+    contract once more with the answer, instead of a bare decision event for the session (snort, treq,
+    pacemaker, 2026-10-28). None when the question has no such source job."""
+    event = record['event']
+    from board_store import read as read_board
+    decision = next((d for d in read_board(queue / 'review-board.json').get('decisions', [])
+                     if d.get('id') == event.get('id')), {})
+    source = decision.get('source_job')
+    if not source or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', source):
+        return None
+    if tx is None:  # inside a ledger transaction (tick, retry) a second lock would deadlock
+        with board_ledger.snapshot(queue) as view:
+            job = view.job(source)
+            if busy is None:
+                busy = reserved(view)
+    else:
+        job = tx.job(source)
+        if busy is None:
+            busy = reserved(tx)
+    if not job or job.get('event') or job.get('state') not in ('needs-input', 'blocked'):
+        return None
+    try:
+        contract = json.loads((queue / 'evidence/cli-jobs' / source / 'job.json').read_text())['contract']
+    except (OSError, ValueError, KeyError):
+        return None
+    if any(p in busy for p in contract.get('packages', [])):
+        raise PackageReserved('Package already reserved by existing work; preserve reservation and inspect original job')
+    answer = event.get('answer', '') + (f' — {event["text"]}' if event.get('text') else '')
+    return dict(contract, id=record['job_id'],
+                description=f'{contract.get("description", source)[:150]} — по ответу «{event.get("answer", "")[:60]}»',
+                prompt=contract['prompt'] + (
+                    f'\n\nContinuation of job {source} (its result: {queue}/evidence/cli-jobs/{source}/result.json; '
+                    f'work already done stays — check the checkout and history first). '
+                    f'The user answered its board question {event.get("id")} «{decision.get("title", "")}»: {answer}\n'
+                    'Continue from where it stopped according to this answer.'))
+
+
+def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None):
     """The dispatcher contract of RECORD (see record()); BUSY: packages other jobs hold."""
     event = record['event']
     kind, package = event.get('kind'), event.get('package')
@@ -164,6 +202,9 @@ def make_contract(queue, record, *, check_reservations=True, busy=None):
         from board_security_branches import contract
         return contract(queue, record, sys.modules[__name__])
     if kind == 'decision':
+        resumed = direct_continuation(queue, record, busy if check_reservations else set(), tx)
+        if resumed:
+            return resumed
         package = instruction_package(queue, event)
     elif kind not in {'bug-reply', 'ftbfs-fix', 'rework', 'build-order', 'check-order'}:
         raise ValueError('No authorized deterministic handler for this event kind')
@@ -416,7 +457,7 @@ def start(ctx, row):
         if step == DIAGNOSE:
             spec = diagnostic(ctx, row, ident)
         else:
-            spec = make_contract(ctx.queue, record(row, ident), busy=reserved(ctx.tx))
+            spec = make_contract(ctx.queue, record(row, ident), busy=reserved(ctx.tx), tx=ctx.tx)
             if step == RESUME:
                 spec['prompt'] += continuation(ctx, row)
     except PackageReserved:
@@ -656,7 +697,7 @@ def diagnostic(ctx, row, ident):
                'board_file': str(queue / 'review-board.json'),
                'ftbfs_requests_file': str(queue / 'evidence/ftbfs-fix.json')}
     try:
-        current = make_contract(queue, record(row, previous), check_reservations=False)
+        current = make_contract(queue, record(row, previous), check_reservations=False, tx=ctx.tx)
     except (ValueError, OSError) as error:
         context['current_request_validation'] = {'valid': False, 'reason': str(error)}
     else:
@@ -866,7 +907,7 @@ def retry(queue, ident, package=None, note=None):
             row['note'] = note[:4000]
         try:  # a request that is no longer actionable would be settled silently (linked): say so instead
             make_contract(queue, dict(event=row['event'], sha256=row['sha'], line=row['line'], job_id='retry-check'),
-                          check_reservations=False)
+                          check_reservations=False, tx=tx)
         except ValueError as error:
             if 'superseded' in str(error) or 'no longer actionable' in str(error):
                 raise ValueError(f'event {row["line"]}: {error} — fix the request first (order status, FTBFS request)')

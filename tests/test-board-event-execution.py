@@ -323,6 +323,28 @@ class EventTest(unittest.TestCase):
         row = next(r for r in self.tick() if r['line'] == 1)
         self.assertEqual((row['state'], row['step']), ('running', 'resume'))
 
+    def test_answer_to_a_direct_job_question_resumes_that_job(self):
+        """A job the session queued itself asked on the board: the answer queues its contract again."""
+        execution.enable(self.queue, True)
+        contract = dict(self.spec, id='direct-1', packages=['sample'], prompt='Original task.')
+        directory = self.queue / 'evidence/cli-jobs/direct-1'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({'contract': contract}))
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'direct-1', 'description': 'Direct', 'packages': ['sample']})
+        self.finish('direct-1', 'needs-input', 'Вопрос на доске')
+        self.board([{'id': 'direct-q', 'title': 'Как быть?', 'packages': ['sample'], 'source_job': 'direct-1',
+                     'answer': 'Так'}])
+        self.append(kind='decision', id='direct-q', answer='Так', text='', packages=['sample'], user='lav')
+        row = self.tick()[0]
+        self.assertEqual(row['state'], 'running')
+        job = self.job(row['jobs'][-1])
+        self.assertNotEqual(job['id'], 'direct-1')
+        self.assertIn('по ответу «Так»', job['description'])
+        prompt = json.dumps(job, ensure_ascii=False)
+        self.assertIn('Original task.', prompt)
+        self.assertIn('The user answered its board question direct-q', prompt)
+
     def test_worker_waiting_for_an_existing_card_question_asks_nothing_new(self):
         """The worker names a question another job put on the card: the event waits for it."""
         row = self.started()
