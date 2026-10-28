@@ -9,8 +9,8 @@ a distribution's own numbering). Such a candidate is recorded here once, and
 scripts/package-update-queue.py drops it when choosing a target (all dropped -> held).
 
 Storage: STATE_DIR/manifests/watch-mismatches.json, {package: [record, ...]}, a record is
-{version, url, source, reason, at, user, reported}; VERSION may be a glob (1.23*), an empty URL
-matches any URL. Written only under scripts/jsonstore.py locked().
+{version, url, source, reason, at, user, reported}; VERSION and URL may be globs (1.23*,
+https://tarballs.openstack.org/NAME/*), an empty URL matches any URL. Written only under scripts/jsonstore.py locked().
 
 CLI (scripts/watch-mismatch.py is the same):
   watch-mismatch.py add PKG VERSION [--url URL] --reason TEXT [--source S] [--reported LINK] [--user U]
@@ -62,7 +62,8 @@ def matches(record, candidate):
     version = str(candidate.get('version') or '')
     if not version or not (version == record.get('version') or fnmatchcase(version, record.get('version') or '')):
         return False
-    return not record.get('url') or record['url'] == candidate.get('url')
+    url = candidate.get('url') or ''
+    return not record.get('url') or record['url'] == url or fnmatchcase(url, record['url'])
 
 
 def split(name, candidates, data=None):
@@ -109,7 +110,7 @@ def main(argv=None):
     p = sub.add_parser('add', help='record a false watch candidate')
     p.add_argument('package')
     p.add_argument('version', help='the false version (a glob like 1.23* is allowed)')
-    p.add_argument('--url', default='', help='candidate URL; empty = any URL with this version')
+    p.add_argument('--url', default='', help='candidate URL (a glob is allowed); empty = any URL with this version')
     p.add_argument('--reason', required=True)
     p.add_argument('--source', default='', help='watch source (default: guessed from the URL)')
     p.add_argument('--reported', default='', help='bug/commit link where the mismatch is reported or fixed')
