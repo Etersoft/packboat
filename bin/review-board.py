@@ -4024,6 +4024,8 @@ function commentHtml(c,key){const s=String(c||''),i=s.search(/\n[ \t]*\n/);if(i<
  const rest=s.slice(i).replace(/^\s+/,'');return `<div class="comment">${esc(s.slice(0,i))}<details class="more"${dk(key+':cm')}><summary>ещё ${plural(rest.split(/\n[ \t]*\n/).length,'абзац','абзаца','абзацев')}…</summary>${esc(rest)}</details></div>`}
 // "NAME OLD -> NEW", "NAME -> NEW", "NAME new -> VER", "NAME VER (new package)", "NAME VER"
 function pkgEntry(e){const w=String(e).split(' '),a=w.indexOf('->');
+ // a girar subtask of a task without a card («NAME.git=TAG», «NAME=EVR»): the package NAME at TAG
+ const g=String(e).match(/^([^\s=]+?)(?:\.git)?=(\S+)$/);if(g)return {name:g[1],old:'',nw:g[2]};
  if(w[0]==='delete'&&w[1])return {name:w[1],old:w.slice(2).join(' '),nw:'удаление'};  // «delete NAME [EVR]»: a removal subtask
  const old=a>0?w.slice(1,a).join(' '):'';
  // «NAME new -> V» / «NAME - -> V»: a new package, not in the repository yet (no packages.altlinux.org page)
