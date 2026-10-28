@@ -469,6 +469,23 @@ def worker_question(ctx, row, job):
                  and d.get('source_job') in (None, job)), None)
 
 
+def existing_question(ctx, row, text):
+    """An open board question the worker waits for although another job asked it: named by its id in the
+    worker's text, or the only open question of the event's task or packages. The event waits for it
+    instead of a new «Нужен ответ» question about the same card (paper-plane-lavbook-r1, the user 2026-10-28)."""
+    event = row['event']
+    open_ = [d for d in ctx.decisions if not d.get('answer') and d.get('id') not in row['answers']
+             and d.get('source_event') != row['sha']]
+    named = [d['id'] for d in open_ if re.search(r'(?<![\w-])' + re.escape(d['id']) + r'(?![\w-])', text)]
+    if named:
+        return named[0]
+    task = event.get('task')
+    names = set(event.get('packages') or []) | ({event['package']} if event.get('package') else set())
+    same = [d['id'] for d in open_ if (task and str(d.get('task')) == str(task))
+            or (names and names & set(d.get('packages') or []))]
+    return same[0] if len(same) == 1 else None
+
+
 def follow(ctx, row):
     """A job works on the event: wait for it, then take its result."""
     ident = row['jobs'][-1]
@@ -497,7 +514,8 @@ def follow(ctx, row):
         # an approved step outside the worker's contract (upstream message, PR, bug comment): the session does it
         board_ledger.move(row, 'session', reason=str(result['next_action'])[:TEXT])
     elif job['state'] == 'needs-input':
-        asked = worker_question(ctx, row, ident)
+        asked = worker_question(ctx, row, ident) or existing_question(
+            ctx, row, f'{summary}\n{result.get("next_action") or ""}')
         if asked:
             board_ledger.move(row, 'waiting-human', decision_id=asked, asked_kind='worker', reason=summary)
         else:

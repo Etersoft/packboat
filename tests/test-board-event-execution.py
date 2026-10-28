@@ -318,6 +318,19 @@ class EventTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row()['answers'], ['sample-acl'])
 
+    def test_worker_waiting_for_an_existing_card_question_asks_nothing_new(self):
+        """The worker names a question another job put on the card: the event waits for it."""
+        row = self.started()
+        job = row['jobs'][0]
+        self.board([{'id': 'sample-check-r1', 'title': 'Проверка', 'task': 4242, 'packages': ['sample']}])
+        self.finish(job, 'needs-input', 'Ждёт ручной проверки', 'Ответьте на карточку `sample-check-r1`')
+        row = self.tick()[0]
+        self.assertEqual((row['state'], row['decision_id']), ('waiting-human', 'sample-check-r1'))
+        self.assertEqual(len(self.decisions()), 1)  # no «Нужен ответ» question
+        self.answer('sample-check-r1', 'Проверено')
+        row = self.tick()[0]
+        self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+
     def test_internal_fault_waits_for_the_session_and_retry_resumes(self):
         row = self.started()
         self.finish(row['jobs'][0], 'blocked', 'sandbox denied lavtomate')
