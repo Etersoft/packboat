@@ -73,7 +73,8 @@ def main():
     p.add_argument('--status', required=True)
     p.add_argument('--task', type=int)
     p.add_argument('--note')
-    p.add_argument('--evr')
+    p.add_argument('--evr', help='the release that fixes it (kept as fixed_evr: evr stays the failing one '
+                   'the request is for, the event must still match it)')
     p = sub.add_parser('pr-dep', help='PR URL needs PR --on merged first (STATE_DIR/manifests/pr-deps.json)')
     p.add_argument('url')
     p.add_argument('--on', required=True)
@@ -167,7 +168,7 @@ def main():
             if args.task:
                 entry['task'] = args.task
             if args.evr:
-                entry['evr'] = args.evr
+                entry['fixed_evr'] = args.evr
             if args.note:
                 entry['note'] = text(args.note)
     elif args.command == 'pr-dep':
