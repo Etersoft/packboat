@@ -189,7 +189,9 @@ def main():
             if card is None:
                 sys.exit(f'no card for task {args.task}')
             fixes = card.setdefault('upstream', [])
-            fix = next((f for f in fixes if f['title'] == args.title), None)
+            # a proposal is also named by its patch file alone
+            fix = (next((f for f in fixes if f['title'] == args.title), None)
+                   or next((f for f in fixes if args.title in (f.get('patch'), Path(f.get('patch') or '').name)), None))
             if fix is None:
                 fix = {'title': args.title}
                 fixes.append(fix)
