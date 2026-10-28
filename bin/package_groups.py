@@ -31,7 +31,7 @@ def path():
 
 @lru_cache(maxsize=1)
 def groups():
-    """{group: {mode, order, optional, test, notes, script}}."""
+    """{group: {mode, order, optional, test, notes, script, update}}."""
     try:
         data = json.loads(path().read_text())['groups']
     except FileNotFoundError:
@@ -103,7 +103,7 @@ def main():
         print(f"{group['name']} [{group['mode']}]: "
               + ' -> '.join(m + (' (optional)' if m in group['optional'] else '') for m in group['order']))
         if args.command == 'show':
-            for key in ('script', 'test', 'notes'):
+            for key in ('update', 'script', 'test', 'notes'):
                 if group.get(key):
                     print(f'  {key}: {group[key]}')
     return 0 if selected else 1
