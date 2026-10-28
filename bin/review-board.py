@@ -1251,7 +1251,10 @@ class Board:
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
+        executions = self.rework_executions()
         for item in review:
+            if (item.get('rework') or {}).get('status') in ('requested', 'working'):
+                item['rework']['execution'] = executions.get(int(item['task']))
             item['commit_blockers'] = self.commit_blockers(item, item.get('live'))
             if item.get('bug_deps'):  # cached Bugzilla status; the board loop refreshes it (bug_deps.poll)
                 item['bug_deps'] = [{**bug_deps.info(d['bug']), **d} for d in item['bug_deps']]
@@ -1771,6 +1774,30 @@ class Board:
 
         threading.Thread(target=work, daemon=True).start()
         return 202, {'started': True, 'tasks': tasks}
+
+    def rework_executions(self):
+        """{task: where its latest rework request is}: the card says «в очереди 12-я из 30» instead of a bare
+        «запрошена» while the request waits for a worker (the user, 2026-10-28)."""
+        result = {}
+        try:
+            with board_ledger.snapshot(self.directory) as view:
+                queue = [r['id'] for r in board_ledger.queued(view)]
+                jobs = {r['id']: r for r in view.jobs()}
+                for row in sorted(view.events(), key=lambda r: r['line']):
+                    event = row.get('event') or {}
+                    if event.get('kind') != 'rework' or not str(event.get('task') or '').isdigit():
+                        continue
+                    job = row['jobs'][-1] if row.get('jobs') else None
+                    info = {'state': row['state'], 'reason': row.get('reason'), 'job': job,
+                            'decision': row.get('decision_id'), 'line': row['line']}
+                    if job in queue:
+                        info.update(position=queue.index(job) + 1, total=len(queue))
+                    elif job and (jobs.get(job) or {}).get('state') in board_ledger.ACTIVE and row['state'] == 'running':
+                        info['working'] = True
+                    result[int(event['task'])] = info
+        except (OSError, ValueError, KeyError):
+            pass
+        return result
 
     def answer_decision(self, ident, answer, text, user=None):
         """User's answer to a "decision required" question: stored in review-board.json, logged as an event."""
@@ -3849,6 +3876,11 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space){display:none}
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 let BFILTER='';try{BFILTER=localStorage.getItem('rbBranchFilter')||''}catch(e){}
 function cardBranch(t){return ((t.live||{}).branch||t.branch||'sisyphus').toLowerCase()}
+function rwExec(x){if(!x)return '';const job=x.job?` <a class="mute" href="/agent-logs?job=${encodeURIComponent(x.job)}">задание</a>`:'';
+ const text=x.position?`в очереди агентов: ${x.position}-я из ${x.total}`:x.working?'исполнитель работает':
+  ({open:'ждёт места в очереди',running:'исполнитель запускается','waiting-human':'ждёт ответа на вопрос'+(x.decision?' '+x.decision:''),
+    repair:'остановлено: нужна починка автоматики',session:'ждёт действия основной сессии',deferred:'отложено',done:'исполнитель закончил',linked:'объединено с другим событием'}[x.state]||x.state);
+ return ` · <span class="rwexec" title="${esc(x.reason||'')}">${esc(text)}</span>${job}`}
 function rwLog(t){const l=t.rework_log||[];return l.length?`<details class="rwlog"><summary>Прежние переделки · ${l.length}</summary>${l.map(r=>`<div class="rework rw-${esc(r.status||'done')}"><span class="mute">${esc((r.at||'').replace('T',' ').slice(0,16))}</span><div>${esc(r.text||'')}</div>${r.note?`<div class="rwans"><b>Ответ:</b> ${esc(r.note)}</div>`:'<div class="mute">ответ не записан — см. историю пакета</div>'}</div>`).join('')}</details>`:''}
 function setBranchFilter(b){BFILTER=BFILTER===b?'':b;try{localStorage.setItem('rbBranchFilter',BFILTER)}catch(e){};renderReview(true);load()}
 function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};renderReview(true);load()}  // a filter change redraws from scratch: no greyed «gone» cards
@@ -4329,7 +4361,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
-  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
+  ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}${rwExec(t.rework.execution)}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
   ${q||cardQuestions(t)}<div class="actions">${(t.packages||[]).length>3?`<a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> <span class="mute">· логи сборки и истории пакетов — в таблице пакетов</span>`:`${(t.subtask_ids||[]).map(i=>`<a href="${GIRAR}${t.task}/build/${i}/x86_64/log" target="_blank">лог ${i}</a>`).join(' · ')}${(t.subtask_ids||[]).length?` · <a href="${GIRAR}${t.task}/logs/" target="_blank">события</a> · `:''}${(t.history||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}`}
   <span class="spacer"></span>${(t.dirs||[]).length||(t.packages||[]).length?`${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>`:''}${tr?'':`<button onclick="bugDep(${t.task},'',false)" title="Задача ждёт решения бага в ALT Bugzilla (не своего): баг и его статус видны в карточке, Commit спросит подтверждение, пока баг открыт">Ждёт бага</button>`}${tr?'':`<button onclick="rework(${t.task})" title="Вернуть задачу на переделку: комментарий уйдёт агенту, Commit блокируется до отметки «готово»">Переделать</button>`}
   ${taskRestartButton(t.task,t.live,LASTS||{})}

@@ -202,7 +202,8 @@ const esc=x=>String(x??''),cardFolded=()=>false,pkgsHead=t=>t.packages.join(', '
 const empty=()=>'';
 const aclHtml=empty,dependsHtml=empty,commentHtml=empty,aheadHtml=empty,pkgTableHtml=empty,
  findingsHtml=empty,rdepsTaskHtml=empty,standsHtml=empty,branchLinkHtml=empty,branchCopiesHtml=empty,
- bugsHtml=empty,upstreamHtml=empty,screenshotSlot=empty,rwLog=empty,cardQuestions=empty,taskRestartButton=empty,cardUsageHtml=empty;
+ bugsHtml=empty,upstreamHtml=empty,screenshotSlot=empty,rwLog=empty,cardQuestions=empty,taskRestartButton=empty,cardUsageHtml=empty,
+ cveBadge=empty,rwExec=empty,bugDepsHtml=empty;
 for(const [index,card] of cards.entries()){
  const html=reviewCard(card);
  const commit=html.match(/<button[^>]*onclick="commit\([^>]*>/)[0];
