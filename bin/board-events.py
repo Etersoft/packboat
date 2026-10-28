@@ -12,8 +12,9 @@
                                       So the session never sleeps with work queued: after each wait it handles
                                       the events, takes `board-agents.py next`, checks stale agents, waits again.
                                       Board events the executor owns (board_event_execution) are not shown,
-                                      except those waiting for a repair of the automation (their line has an
-                                      "execution" field; after the fix: board-event-execution.py retry or close).
+                                      except those waiting for a repair of the automation or handed to the
+                                      session (SESSION_ACTION, kinds it owns): their line has an "execution"
+                                      field and comes again until board-event-execution.py retry or close.
                                       When the session owns the queue (board-agents.py owner agent) the wait
                                       also runs the queue gate and the event executor the dispatcher runs
                                       otherwise.
@@ -67,8 +68,8 @@ def events(directory, after=0):
         lines = path.read_text().splitlines()
     except OSError:
         return []
-    from board_event_execution import projection, pending, digest
-    receipts = {r['sha256']: r for r in projection(directory)['records']}
+    from board_event_execution import projection, pending, digest, session_records
+    receipts = {r['sha256']: r for r in projection(directory)['records'] + session_records(directory)}
     for number, line in enumerate(lines, 1):
         if not pending(line, number, after, receipts):
             continue

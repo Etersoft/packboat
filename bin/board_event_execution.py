@@ -772,6 +772,16 @@ def projection(queue):
         return {'enabled': False, 'error': 'Execution ledger unreadable; execution stopped', 'records': []}
 
 
+def session_records(queue):
+    """Events the executor handed to the main session ({sha256, state, reason, jobs}); projection leaves them out."""
+    try:
+        with board_ledger.snapshot(queue) as view:
+            return [{'sha256': r['sha'], 'line': r['line'], 'state': 'session', 'reason': r.get('reason'),
+                     'jobs': r.get('jobs') or []} for r in view.events() if r['state'] == 'session']
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
 STATUS = {'open': 'intent', 'running': 'running', 'waiting-human': 'blocked', 'repair': 'blocked',
           'deferred': 'linked', 'done': 'done', 'linked': 'linked'}
 
@@ -804,10 +814,12 @@ def shown(queue, row, jobs):
 
 
 def pending(raw, number, seen, records):
-    """Whether the main session must handle the line: its own (no event, past the cursor) or a repair."""
+    """Whether the main session must handle the line: its own (no event, past the cursor), a repair, or one
+    the executor handed to the session (state session) - those come again until `close`, whatever the cursor:
+    a SESSION_ACTION set after the cursor passed the line was never shown (mailutils rework, 2026-10-28)."""
     found = records.get(digest(raw))
     if found:
-        return found.get('state') == 'repair'
+        return found.get('state') in ('repair', 'session')
     return number > seen
 
 

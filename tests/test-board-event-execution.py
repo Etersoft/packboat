@@ -397,9 +397,14 @@ class EventTest(unittest.TestCase):
         rows = self.tick()
         self.assertEqual([r['state'] for r in rows], ['deferred', 'linked', 'session', 'linked'])
         self.assertEqual(rows[1]['links'], [{'line': 1}])
-        records = {r['sha256']: r for r in execution.projection(self.queue)['records']}
+        records = {r['sha256']: r for r in execution.projection(self.queue)['records']
+                   + execution.session_records(self.queue)}
         lines = self.events.read_text().splitlines()
-        self.assertTrue(execution.pending(lines[2], 3, 2, records))  # the session's, by the cursor
+        self.assertTrue(execution.pending(lines[2], 3, 2, records))  # the session's
+        self.assertTrue(execution.pending(lines[2], 3, 3, records))  # past the cursor too, until closed
+        execution.close(self.queue, 3, 'handled')
+        records = {r['sha256']: r for r in execution.projection(self.queue)['records']
+                   + execution.session_records(self.queue)}
         self.assertFalse(execution.pending(lines[2], 3, 3, records))
         self.assertFalse(execution.pending(lines[3], 4, 0, records))
 
