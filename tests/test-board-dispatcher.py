@@ -577,6 +577,13 @@ class DispatcherTest(unittest.TestCase):
         state, code = self.run_job('needs-input')
         self.assertEqual((state['status'], code), ('needs-input', 3))
 
+    def test_direct_job_reports_its_result_as_an_event(self):
+        """A job queued without a board event tells the session how it ended (agent-result)."""
+        self.run_job('blocked')
+        events = [json.loads(line) for line in (self.queue / 'review-events.jsonl').read_text().splitlines()]
+        self.assertEqual([(e['kind'], e['job'], e['status']) for e in events],
+                         [('agent-result', self.spec['id'], 'blocked')])
+
     def test_explicit_owner_handover(self):
         self.enqueue()
         with self.assertRaisesRegex(ValueError, 'managed by dispatcher'):

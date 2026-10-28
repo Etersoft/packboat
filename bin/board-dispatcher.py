@@ -402,7 +402,7 @@ def supervise(path, lock_fd, executable):
                 write(path / 'receipt.json', receipt)
                 return 0
         host_env.refresh(max_age=0)
-        env = dict(os.environ)
+        env = dict(os.environ, PACKBOAT_JOB=path.name)  # board-decision.py add links its questions to this job
         with (path / 'prompt.txt').open() as prompt, (path / 'events.jsonl').open('w') as events, \
                 (path / 'stderr.log').open('w') as errors:
             try:
@@ -579,7 +579,21 @@ def finish(directory, path):
             board_ledger.transition(tx, state['id'], 'claimed', 'running')
         board_ledger.transition(tx, state['id'], 'running', state['status'], finished_at=state['finished'],
                                 result={k: state.get(k) for k in ('status', 'summary', 'next_action', 'exit_code')})
+    if not owner.get('event'):
+        report_result(directory, owner, state)
     return state
+
+
+def report_result(directory, job, state):
+    """A job the session queued itself (no board event follows it) reports its outcome as an event: the
+    session relays it (a task number to a kanban card, a blocker to fix) — glibc-57924 and mw-wikihiero
+    ended blocked unseen (2026-10-28). The executor hands the unknown kind to the session until `close`."""
+    record = {'at': agents.now(), 'kind': 'agent-result', 'task': None, 'job': job['id'],
+              'description': job.get('description', ''), 'packages': job.get('packages', []),
+              'status': state['status'], 'summary': (state.get('summary') or '')[:2000],
+              'next_action': (state.get('next_action') or '')[:1000]}
+    with open(directory / 'review-events.jsonl', 'a') as stream:
+        stream.write(json.dumps(record, ensure_ascii=False) + '\n')
 
 
 def run(directory, ident, executable, recover=False):
