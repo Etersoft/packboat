@@ -168,6 +168,24 @@ class ReplyCommit(unittest.TestCase):
                 self.assertEqual(len(reasons), 1)
                 self.assertIn(marker, reasons[0])
 
+    def test_branch_task_needs_a_passed_upgrade_test_in_its_branch(self):
+        item = {'task': 437759, 'packages': ['roundcube 1.4.11-alt2 -> 1.7.5-alt1 (p10)']}
+        live = {**self.live, 'task': 437759, 'branch': 'p10'}
+        tests = self.directory / 'evidence/docker-tests'
+        tests.mkdir()
+        self.assertIn('нет docker-теста обновления в p10', self.instance.commit_blockers(item, live)[0])
+        record = {'branch': 'p10', 'version': '1.7.5-alt1', 'result': 'failed',
+                  'runs': [{'mode': 'upgrade', 'result': 'failed'}], 'details': 'the upgrade removed installed roundcube-apache2'}
+        (tests / 'roundcube@p10.json').write_text(json.dumps(record))
+        self.assertIn('removed installed', self.instance.commit_blockers(item, live)[0])
+        record.update(result='passed', runs=[{'mode': 'clean', 'result': 'passed'}])
+        (tests / 'roundcube@p10.json').write_text(json.dumps(record))
+        self.assertIn('не пройден', self.instance.commit_blockers(item, live)[0])
+        record['runs'].append({'mode': 'upgrade', 'result': 'passed'})
+        (tests / 'roundcube@p10.json').write_text(json.dumps(record))
+        self.assertEqual(self.instance.commit_blockers(item, live), [])
+        self.assertEqual(self.instance.commit_blockers(self.item, self.live), [])
+
     def test_review_card_enables_commit_and_selection_with_undecided_drafts(self):
         self.write({'1': self.draft(), '2': self.draft()})
         cards = []

@@ -1662,6 +1662,23 @@ class Board:
             reasons.append(f'по задаче {task} идёт переделка ({rework.get("status")}): commit заблокирован')
         if not live or live['state'] != 'TESTED':
             reasons.append(f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в taskoteka"})')
+        reasons.extend(self.branch_test_blockers(item, live))
+        return reasons
+
+    def branch_test_blockers(self, item, live):
+        """A branch task is committed only after a passed docker upgrade test of its build there
+        (roundcube p10: apt removed the installed roundcube-apache2 on the upgrade)."""
+        branch = ((live or {}).get('branch') or 'sisyphus').lower()
+        if branch == 'sisyphus' or item.get('test_rebuild') or item.get('level') == 'test':
+            return []
+        reasons = []
+        for name, record in self.docker_tests({**item, 'live': live}).items():
+            runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
+            run = f'BRANCH={branch} TASKS={item["task"]} scripts/package-docker-test.sh {name}'
+            if not record or record.get('branch') != branch or record.get('stale'):
+                reasons.append(f'{name}: нет docker-теста обновления в {branch} ({run})')
+            elif record.get('result') != 'passed' or runs.get('upgrade') not in ('passed', 'skipped'):
+                reasons.append(f'{name}: docker-тест в {branch} не пройден ({record.get("details") or record.get("result")})')
         return reasons
 
     def commit(self, task, user=None, message=''):
