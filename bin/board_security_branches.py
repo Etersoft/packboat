@@ -1,6 +1,7 @@
 """Queue an existing security backport request behind its Sisyphus task."""
 import json
 import re
+from pathlib import Path
 
 
 PAIRS = {'p11': 'c11f1', 'p10': 'c10f2'}
@@ -22,6 +23,21 @@ def plan_option(missing):
     return 'Перенести в ' + ' и '.join(branches(missing))
 
 
+def latest_changelog(card):
+    """The newest %changelog entry of the card's specs: CVEs are listed there (- fixes:), not always in the
+    card comment (libcurl4-openssl #438946 was refused as «lacks security evidence»)."""
+    text = ''
+    for directory in card.get('dirs') or []:
+        for spec in sorted(Path(directory).glob('*.spec'))[:1]:
+            try:
+                log = spec.read_text(errors='replace').split('\n%changelog\n', 1)[1]
+            except (OSError, IndexError):
+                continue
+            entry = log.split('\n\n', 1)[0]
+            text += '\n' + entry
+    return text
+
+
 def contract(queue, record, api):
     event = record['event']
     task = event.get('task')
@@ -36,7 +52,7 @@ def contract(queue, record, api):
         raise ValueError('Branch targets do not match the source task')
     security = event.get('kind') == 'security-branches'
     if security:
-        if not re.search(r'CVE-\d{4}-\d+|GHSA-[\w-]+', card.get('comment', '')):
+        if not re.search(r'CVE-\d{4}-\d+|GHSA-[\w-]+', card.get('comment', '') + latest_changelog(card)):
             raise ValueError('Security request lacks security evidence')
     else:
         decisions = api.journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])
