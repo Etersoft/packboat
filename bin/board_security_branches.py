@@ -24,7 +24,7 @@ def contract(queue, record, api):
         choice = next((d for d in decisions if d.get('id') == 'branch-plan-' + record['sha256'][:24]
                        and d.get('source_event') == record['sha256']), {})
         if (choice.get('answer') != 'Перенести в p11 и c11f1' or choice.get('answer_text')
-                or any(m.get('branch') != 'p11' for m in missing)):
+                or any(m.get('branch') not in ('p11', 'c11f1') for m in missing)):
             raise ValueError('Ordinary branch transfer requires the exact operator scope choice')
     targets = {(m['package'], m['branch']) for m in missing}
     for package, branch in list(targets):

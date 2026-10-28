@@ -45,6 +45,13 @@ class BranchTest(unittest.TestCase):
                   'source_event': self.record['sha256'], 'answer': 'Перенести в p11 и c11f1'}
         self.api.journal_json = lambda *a: {'tasks': [self.card], 'decisions': [choice]}
         self.assertEqual(contract(Path('/queue'), self.record, self.api)['prerequisite_task'], 123)
+        # the chosen option names c11f1 too: a missing c11f1 is within it (onedrive #438798)
+        self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p11'}, {'package': 'sample', 'branch': 'c11f1'}]
+        self.assertEqual(contract(Path('/queue'), self.record, self.api)['prerequisite_task'], 123)
+        self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p10'}]
+        with self.assertRaises(ValueError):
+            contract(Path('/queue'), self.record, self.api)
+        self.record['event']['missing'] = [{'package': 'sample', 'branch': 'p11'}]
         for change in ({'source_event': 'b' * 64}, {'answer': 'Продолжить'}, {'answer_text': 'И ещё другой пакет'}):
             original = choice.copy()
             choice.update(change)
