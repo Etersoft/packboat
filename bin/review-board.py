@@ -315,6 +315,18 @@ def checkout_release(name):
     return f'{version[1]}-{release[1]}'
 
 
+GIRAR_BUSY = ('NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING')
+
+
+def in_work_reason(item):
+    """Why a card is not ready for review: its girar task is building, or its rework is not done ('' = ready)."""
+    rework = item.get('rework') or {}
+    if rework.get('status') in ('requested', 'working'):
+        return 'переделка'
+    state = (item.get('live') or {}).get('state') or ''
+    return state if state in GIRAR_BUSY else ''
+
+
 def card_packages(item):
     """Source package names of a card: first word of each "NAME OLD -> NEW" entry."""
     return [p.split()[0] for p in item.get('packages', []) if p.split()]
@@ -1265,7 +1277,12 @@ class Board:
                 if int(item['task']) in running['tasks']:
                     item['in_group'] = {'new': running.get('new'), 'step': running.get('step')}
         return_context = self.task_return_context()
-        return {'review': review, 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
+        # still building in girar or being reworked: nothing to review yet (the user, 2026-10-28); shown under «В работе»
+        in_work = [item for item in review if in_work_reason(item)]
+        review = [item for item in review if not in_work_reason(item)]
+        return {'review': review, 'in_work': [{'task': item['task'], 'packages': card_packages(item) or item.get('packages', []),
+                                               'why': in_work_reason(item)} for item in in_work],
+                'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
                 'stands': STANDS.load(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
@@ -3906,6 +3923,7 @@ let JUMPED=false,HIDDEN=new Set();function jumpCard(){if(JUMPED||!location.hash.
  const n=parseInt(location.hash.slice(6),10);
  if(!el&&ARCH().has(n)){JUMPED=true;location.replace('/archive'+location.hash);return}
  // a held card (the user postponed the task): say so instead of an empty page
+ if(!el&&((LASTS||{}).in_work||[]).some(t=>parseInt(t.task,10)===n)){JUMPED=true;showInfo(`Задача #${n} ещё собирается в girar или на переделке, поэтому её нет в «Задачах на проверку»: она в разделе «В работе» и вернётся сюда, когда закончится. Задача в girar: ${TASKURL}${n}/`);return}
  if(!el&&HIDDEN.has(n)){JUMPED=true;showInfo(`Карточка #${n} скрыта: задачу отложили («Переделать» с ответом отложить), поэтому её нет в «Задачах на проверку». Задача осталась в girar: ${TASKURL}${n}/\n\nВернуть её в работу — кнопка «Вернуть в работу» у задачи на странице «Задачи girar» (/tasks).`);return}
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 let BUILD0=null;
@@ -4547,6 +4565,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  const internalRepairs=repairs.filter(e=>repairOwner(e)==='internal');
  const unassignedRepairs=repairs.filter(e=>!repairOwner(e));
  const n=live.length+waiting.length+active.length;
+ const inWork=(LASTS||{}).in_work||[];
  const mins=at=>Math.max(0,Math.round((Date.now()-Date.parse(at))/60000));
  const agentRows=agents=>agents.map(a=>`<tr><td><b>${esc((a.packages||[]).join(', ')||a.description)}</b>${(a.packages||[]).length&&a.description&&(a.packages||[]).join(', ')!==a.description?`<div class="mute sub">${esc(a.description)}</div>`:''}${a.agent_identity?`<div class="mute sub agent-identity">${esc(a.agent_identity)}</div>`:''}${a.task_preview&&a.task_preview!==a.description&&a.task_preview!==(a.packages||[]).join(', ')?`<div class="sub agent-task-preview">${esc(a.task_preview)}</div>`:''}${['codex-cli','runtime-preflight-script'].includes(a.executor)?`<div class="sub"><a href="/agent-logs?job=${encodeURIComponent(a.id)}">Полные логи</a></div>`:''}${a.decision?`<div class="sub" title="${esc('Вопрос: '+a.decision.title+'\nОтвет: '+a.decision.answer+(a.decision.text?'\n'+a.decision.text:''))}">по решению: <b>${esc(a.decision.answer.length>60?a.decision.answer.slice(0,58)+'…':a.decision.answer)}</b></div>`:''}${(a.ahead||[]).map(x=>`<div class="bad sub" title="Версия из кэша RDB против спека локального каталога">в Sisyphus уже ${esc(x.have)} (в каталоге ${esc(x.version)})</div>`).join('')}</td><td>${a.waiting?`<span class="st PENDING" title="Ожидает исполнителя; предел одновременной работы — ${a.limit} агентов (AGENT_CONCURRENCY)">В очереди</span>`:(a.stale?`<span class="st FAILED" title="Нет признаков жизни с ${esc((a.stale.since||'').slice(0,16).replace('T',' '))} UTC (история пакета, git каталога, docker-тест): сессия получила событие agent-stale и проверит агента">агент молчит ${mins(a.stale.since)} мин</span>`:`<span class="st BUILDING">${a.kind==='commit'?'commit':'агент'}</span>`)}</td><td class="mute">${esc(a.kind||'')}</td><td class="mute">${mins(a.waiting?a.queued:a.started)} мин</td><td class="mute sub">${esc(a.note||'')}${workActivityHtml(a)}</td><td>${a.waiting?`<button class="sm" onclick="agentBump(${esc(JSON.stringify(a.id))},this)" title="Поставить это задание первым в очереди агентов: его возьмут следующим">↑ приоритет</button>`:''}</td></tr>`).join('');
  const taskLabels={unprocessed:'Ожидает разбора',queued:'В очереди',blocked:'Требует доработки',failed:'Требует доработки',reserved:'Проверка исполнителя',running:'Выполняется'};
@@ -4573,7 +4592,8 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  +group('internal-repair','Ждут внутреннего агента',internalRepairs.length,requestRows(internalRepairs))
  +group('repair','Требуют доработки',unassignedRepairs.length,requestRows(unassignedRepairs))
  +group('dependency','Ждут другую задачу',dependent.length+dependencies.length,requestRows(dependencies,'dependency')+requestRows(dependent.map(a=>({kind:a.description,status:'queued',execution:{prerequisite_task:a.prerequisite_task,packages:a.packages}})),'dependency'))
- +group('decision','Ждут решения',decisions.length,requestRows(decisions,'decision'))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
+ +group('decision','Ждут решения',decisions.length,requestRows(decisions,'decision'))
+ +group('in-work','Собираются в girar или на переделке',inWork.length,inWork.map(t=>`<tr><td><b>${esc((t.packages||[]).map(p=>String(p).split('=')[0].replace(/\.git$/,'')).join(', '))}</b></td><td><span class="st ${t.why==='переделка'?'PENDING':'BUILDING'}">${esc(t.why)}</span></td><td><a href="${TASKURL}${parseInt(t.task,10)}/" target="_blank">#${parseInt(t.task,10)}</a> <span class="mute sub">карточка вернётся в «Задачи на проверку», когда сборка или переделка закончится</span></td></tr>`).join(''))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
 $('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,3000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
