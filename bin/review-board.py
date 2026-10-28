@@ -2500,6 +2500,7 @@ class Board:
     ORDER_MEANING = {'requested': 'принят, ждёт агента', 'attached': 'добавлен к уже идущей работе над пакетом',
                      'working': 'агент работает', 'sent': 'собран и отправлен в girar (задача task)',
                      'done': 'выполнен (в репозитории или ответ дан)', 'needs-user': 'нужен ответ заказчика (note)',
+                     'waiting': 'ждёт внешнего условия — чужой задачи, публикации (note); не брошен',
                      'rejected': 'отклонён (note)', 'planned': 'перенесён в «План на сборку» (plan), работа снята'}
 
     def order_status(self, order, full=False):
@@ -2702,7 +2703,7 @@ class Board:
                    task=order.get('task'), user=user)
         return 200, item
 
-    ORDER_PLANNABLE = ('requested', 'attached', 'working', 'needs-user')
+    ORDER_PLANNABLE = ('requested', 'attached', 'working', 'needs-user', 'waiting')
 
     def mentee_card(self, task):
         return next((card for card in self.mentee_tasks()['tasks'] if card['task'] == task), None)
@@ -5069,7 +5070,7 @@ ORDERS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 .orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
 .orderform input,.orderform textarea,.orderform select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .orderform textarea{min-height:70px}.plan{margin:0 0 22px}.plan h2,main>h2{font-size:18px;margin:10px 0 6px}.orderform .actions{display:flex;gap:10px;align-items:center}
-.st-requested,.st-attached{color:var(--warn)}.st-planned{color:var(--mute)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
+.st-requested,.st-attached{color:var(--warn)}.st-planned,.st-waiting{color:var(--mute)}.st-working{color:var(--accent)}.st-sent,.st-done{color:var(--ok)}.st-needs-user,.st-rejected{color:var(--bad)}
 dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
 </style></head><body><main>
 @@NAV /orders Перечитать список заказов@@
