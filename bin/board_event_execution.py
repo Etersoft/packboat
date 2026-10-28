@@ -755,7 +755,8 @@ def ask(queue, sha):
 
 
 def close_question(queue, ident):
-    board_decision('close', '--if-unanswered', ident, queue)
+    if any(d.get('id') == ident for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])):
+        board_decision('close', '--if-unanswered', ident, queue)
 
 
 def projection(queue):
