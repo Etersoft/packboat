@@ -258,7 +258,7 @@ class EventTest(unittest.TestCase):
         self.assertIn('SourceForge', row['reason'])
         self.assertEqual(self.decisions(), [])
 
-    def test_failure_gets_one_diagnostic_one_resume_then_a_question(self):
+    def test_failure_gets_one_diagnostic_one_resume_then_repair(self):
         row = self.started()
         self.finish(row['jobs'][0], 'blocked', 'lavtomate refused')
         row = self.tick()[0]
@@ -273,18 +273,11 @@ class EventTest(unittest.TestCase):
         self.assertIn('This continues the request', self.job(resume)['contract']['prompt'])
         self.finish(resume, 'failed', 'again')
         row = self.tick()[0]
-        self.assertEqual(row['state'], 'waiting-human')  # no third model run without a human
-        question = self.decisions()[-1]
-        self.assertTrue(question['title'].startswith('Проверка исчерпана'))
-        self.assertEqual(question['source_event'], row['sha'])
+        # no third model run, and no empty «done - continue» question to the user: the main session repairs
+        self.assertEqual(row['state'], 'repair')
+        self.assertIn('again', row['reason'])
+        self.assertEqual(self.decisions(), [])
         self.assertEqual(len(row['jobs']), 3)
-        self.tick()
-        self.assertEqual(len(self.decisions()), 1)
-        self.answer(question['id'], execution.CONTINUE)
-        row = self.tick()[0]
-        self.assertEqual((row['state'], row['step'], len(row['jobs'])), ('running', 'resume', 4))
-        self.assertEqual(row['answers'], [question['id']])
-        self.assertIn(execution.CONTINUE, self.job(row['jobs'][-1])['contract']['prompt'])
 
     def test_free_answer_buys_one_diagnostic_and_its_resume(self):
         row = self.started()

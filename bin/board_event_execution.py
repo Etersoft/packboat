@@ -43,7 +43,8 @@ SESSION_ACTION = 'SESSION_ACTION:'
 CHECKOUT_FAILED = 'Package checkout preparation failed'  # board-dispatcher.py: before the worker starts
 # make_contract reasons meaning the request is gone or owned elsewhere: nothing left to do
 SETTLED = ('superseded', 'no longer actionable', 'attached to existing work', 'already has a PR', 'no longer matches')
-CONTINUE = 'Указанное действие выполнено / сведения добавлены — продолжить после проверки'
+CONTINUE = 'Сделал — продолжить'
+CONTINUE_OLD = 'Указанное действие выполнено / сведения добавлены — продолжить после проверки'  # questions asked before 2026-10-28
 DEFER = 'Отложить это событие'
 from board_security_branches import plan_option  # noqa: E402
 SCOPE_DECISION = 'rework-scope-'
@@ -520,8 +521,11 @@ def follow(ctx, row):
         if asked:
             board_ledger.move(row, 'waiting-human', decision_id=asked, asked_kind='worker', reason=summary)
         else:
-            text = f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}\n\n{links(row)}'
-            question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, source_job=ident, reason=summary)
+            # the worker's own question is in its summary: the user answers it in their words
+            # («Указанное действие выполнено» made no sense there, lav 2026-10-28)
+            text = (f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}'
+                    f'\n\n{links(row)}\nОтветьте своим текстом.')
+            question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, (DEFER,), source_job=ident, reason=summary)
     elif CHECKOUT_FAILED in summary:  # the ledger summary may carry a "worker exit N: " prefix
         # the host could not prepare the checkout, no worker ran: automation to fix, not a question
         board_ledger.move(row, 'repair', reason=summary)
@@ -535,10 +539,8 @@ def failed(ctx, row, reason):
         board_ledger.move(row, 'open', step=DIAGNOSE, reason=reason)
         start(ctx, row)
         return
-    text = (f'Работа по событию не завершилась, а автоматическая проверка уже была. Новых '
-            f'автоматических запусков не будет.\n\nПоследняя причина: {reason}\n\n{links(row)}\n'
-            f'«{CONTINUE}» — продолжить работу; свой ответ — ещё одна проверка с вашим ответом.')
-    question(ctx, row, 'blocker', f'Проверка исчерпана: {label(row)}', text, source_job=attempt(row))
+    # the automatic attempts are spent: the main session repairs, the user is asked only for a real decision
+    board_ledger.move(row, 'repair', reason=f'Автоматические попытки исчерпаны: {reason}'[:TEXT])
 
 
 def diagnosis(state, result):
@@ -561,9 +563,7 @@ def diagnosed(ctx, row, job, result):
     value = diagnosis(job['state'], result)
     authorized = row.pop('authorized', False)
     if value is None:
-        text = (f'Автоматическая проверка не вернула разбора: {str(result.get("summary") or job["state"])[:TEXT]}'
-                f'\n\n{links(row)}\n«{CONTINUE}» — продолжить работу; свой ответ — ещё одна проверка.')
-        question(ctx, row, 'blocker', f'Проверка не удалась: {label(row)}', text, source_job=attempt(row))
+        board_ledger.move(row, 'repair', reason=f'Диагностика не вернула разбора: {str(result.get("summary") or job["state"])}'[:TEXT])
         return
     row['diagnosis'] = {'safe_to_resume': value['safe_to_resume'], 'owner': value.get('intervention_owner', 'internal'),
                         'reason': value['reason'][:TEXT], 'intervention': value['intervention'][:TEXT],
@@ -573,12 +573,12 @@ def diagnosed(ctx, row, job, result):
             board_ledger.spend(row, 'resumes')
         board_ledger.move(row, 'open', step=RESUME, reason=value['reason'][:TEXT])
         start(ctx, row)
-    elif value['safe_to_resume'] or value.get('intervention_owner') == 'user':
-        text = (f'{value["reason"]}\nНужно: {value["intervention"]}\n{links(row)}'
+    elif value.get('intervention_owner') == 'user':
+        # only an action that is the user's own (an approval, an ACL, a choice) becomes a question
+        text = (f'{value["reason"]}\n\nНужно от вас: {value["intervention"]}\n{links(row)}'
                 + '\n'.join(str(item) for item in value['evidence'][:8])
-                + f'\n\n«{CONTINUE}» — продолжить работу после проверки актуальности запроса; '
-                'полномочия и ACL не расширяются.')
-        question(ctx, row, 'blocker', f'Заблокировано: {label(row)}', text, source_job=attempt(row))
+                + f'\n\n«{CONTINUE}» — когда это сделано; полномочия и ACL не расширяются.')
+        question(ctx, row, 'blocker', f'Нужно ваше действие: {label(row)}', text, source_job=attempt(row))
     else:
         board_ledger.move(row, 'repair', reason=value['reason'][:TEXT])
 
@@ -605,7 +605,7 @@ def answer(ctx, row):
         board_ledger.move(row, 'open', step=EXEC, reason=note)
     elif kind in ('start', 'branch-plan'):
         board_ledger.move(row, 'open', reason=note)  # the same step again: its contract reads the answer
-    elif decision['answer'] == CONTINUE or kind == 'worker':
+    elif decision['answer'] in (CONTINUE, CONTINUE_OLD) or kind == 'worker':
         board_ledger.move(row, 'open', step=RESUME, reason=note)
     else:  # a free answer to our question: one more diagnostic with it, then a resume if it is safe
         board_ledger.spend(row, 'diagnostics')
