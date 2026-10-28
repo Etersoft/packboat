@@ -164,6 +164,8 @@ def main():
     elif args.command == 'ftbfs':
         with locked(evidence / 'ftbfs-fix.json', {}) as data:
             entry = data.setdefault(args.name, {})
+            if args.evr and args.evr == entry.get('evr'):
+                sys.exit(f'--evr {args.evr} is the failing release itself: give the release that fixes it')
             entry.update(status=args.status, updated=now())
             if args.task:
                 entry['task'] = args.task
