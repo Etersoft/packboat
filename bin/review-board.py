@@ -4219,10 +4219,22 @@ function renderDecisions(all,plain){DLIST=all||[];const cards=[...((LASTS||{}).r
  if(!list.length){put(`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
  put(`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top">${branchBadge(d.branch,true)}<span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
-  ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${questionHtml(d)}
+  ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${pkgTasksHtml(d.packages||[])}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>');
  const q=location.hash.startsWith('#dq-')&&!DQJUMPED&&document.getElementById(decodeURIComponent(location.hash.slice(1)));if(q){DQJUMPED=true;q.scrollIntoView({block:'center'});q.classList.add('hl')}}
 let DQJUMPED=false;
+// girar tasks of all users with the question's packages (/api/package-queue), loaded once per 5 minutes:
+// a question about «an open task» must show which tasks there are (the user, 2026-10-28)
+const PKGQ={};
+function pkgTasksHtml(names){return names.map(n=>{const e=PKGQ[n];
+ if(!e||(e.d&&Date.now()-e.at>300000)){if(!e||!e.loading)loadPkgQ(n);if(!e||!e.d)return `<div class="mute sub">задачи girar с ${esc(n)}: <span class="spin"></span></div>`}
+ if(!e.d)return `<div class="mute sub">задачи girar с ${esc(n)}: <span class="spin"></span></div>`;
+ const g=e.d.girar||[],jobs=e.d.queued_jobs||[];
+ return `<div class="sub" title="задачи girar всех пользователей с этим пакетом">${g.length?`задачи girar с <b>${esc(n)}</b>: `+g.map(t=>`<a class="badge" href="${TASKURL}${parseInt(t.task,10)}/" target="_blank" title="${esc(t.repo)} · ${esc(t.state)}${t.test_only?' · test-only':''} · try ${esc(String(t.try||''))} · ${esc(t.owner||'')}">#${parseInt(t.task,10)} ${esc(t.repo)} ${esc(t.state)} · ${esc(t.owner||'')}</a>`).join(' ')
+  :`<span class="mute">задач girar с ${esc(n)} нет${e.d.error?' (ошибка: '+esc(e.d.error)+')':''}</span>`}${jobs.length?`<div class="mute">в очереди агентов: ${jobs.map(esc).join('; ')}</div>`:''}</div>`}).join('')}
+async function loadPkgQ(n){PKGQ[n]={...(PKGQ[n]||{}),loading:true};let d;
+ try{const r=await fetch('/api/package-queue?name='+encodeURIComponent(n));d=await r.json()}catch(x){d={error:String(x)}}
+ PKGQ[n]={d,at:Date.now()};renderDecisions(DLIST)}
 // the question block stays dimmed and locked (spinner on the pressed button) until the page data is reloaded
 async function decide(id,answer,btn){const text=((btn.closest('.decision')||document).querySelector('textarea')||{}).value||'';if(!answer&&!text.trim()){toast('Напишите комментарий');return}
  const box=btn.closest('.decision'),ctl=[...box.querySelectorAll('button,textarea')],was=ctl.map(x=>x.disabled),label=btn.innerHTML;
