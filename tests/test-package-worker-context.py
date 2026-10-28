@@ -125,6 +125,13 @@ class ContextTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '32 KiB'):
             context.snapshot(self.root, ['prelink'])
 
+    def test_long_card_comments_are_shortened_not_the_job(self):
+        self.write('review-board.json', {'tasks': [
+            {'task': n, 'packages': ['roundcube 1 -> 2'], 'comment': 'y' * 13000} for n in range(4)]})
+        cards = context.snapshot(self.root, ['roundcube'])['cards']
+        self.assertEqual(len(cards), 4)
+        self.assertTrue(all(len(c['comment']) < 2200 and 'сокращено' in c['comment'] for c in cards))
+
 
 if __name__ == '__main__':
     unittest.main()
