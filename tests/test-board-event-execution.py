@@ -311,6 +311,18 @@ class EventTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row()['answers'], ['sample-acl'])
 
+    def test_answer_missing_from_the_board_is_taken_from_the_journal(self):
+        """The answered question left the board (archive move) before the tick: the event journal has it."""
+        row = self.started()
+        job = row['jobs'][0]
+        self.board([{'id': 'sample-acl', 'title': 'NMU?', 'source_event': row['sha'], 'source_job': job}])
+        self.finish(job, 'needs-input', 'Нужен ответ про NMU')
+        self.tick()
+        self.board([])
+        self.append(kind='decision', id='sample-acl', answer='NMU', text='', user='lav')
+        row = next(r for r in self.tick() if r['line'] == 1)
+        self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+
     def test_worker_waiting_for_an_existing_card_question_asks_nothing_new(self):
         """The worker names a question another job put on the card: the event waits for it."""
         row = self.started()

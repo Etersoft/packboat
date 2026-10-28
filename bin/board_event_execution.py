@@ -320,6 +320,22 @@ def attempt(row):
     return next((j for j in reversed(row['jobs']) if not j.startswith('event-diagnose-')), None)
 
 
+def answered_event(queue, ident):
+    """The answer to question IDENT from the event journal: the board may miss an answered question for a
+    moment (archive move) and the event was then deferred as «снят без ответа» (dotnet-runtime-10-0, node)."""
+    if not ident:
+        return None
+    for raw in reversed(event_lines(queue)):
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get('kind') == 'decision' and event.get('id') == ident \
+                and event.get('answer'):
+            return {'id': ident, 'answer': event['answer'], 'answer_text': event.get('text') or ''}
+    return None
+
+
 class Context:
     """One tick: the transaction, the board as read once, and what to do after the commit."""
 
@@ -330,7 +346,8 @@ class Context:
         self.asks, self.closes, self.after = [], [], []
 
     def decision(self, ident):
-        return next((d for d in self.decisions if d.get('id') == ident), None)
+        found = next((d for d in self.decisions if d.get('id') == ident), None)
+        return found or answered_event(self.queue, ident)
 
     def job(self, ident):
         return self.tx.job(ident) or next((r for r in board_ledger.archived(self.queue) if r['id'] == ident), None)
