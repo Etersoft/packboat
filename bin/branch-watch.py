@@ -654,7 +654,7 @@ def _check(directory, branch, names, gita_rows, committed_tasks, data=None, log=
     out = CHECK_DIR / 'ctx' / f'{branch}-{"-".join(r["name"] for r in todo)[:120]}'
     if out.exists():
         for old in out.glob('*.rpm'):
-            old.unlink()
+            old.unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     owner = {}  # stand-in package name -> (checked package, 'build'|'runtime')
     for row in todo:
@@ -721,7 +721,7 @@ def sisyphus_providers(items, out, log):
     """Fill item['sisyphus'] = {'package', 'version', 'source', 'ok'}: who satisfies the dep in Sisyphus."""
     if out.exists():
         for old in out.glob('*.rpm'):
-            old.unlink()
+            old.unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     for number, item in enumerate(items):
         build_standin(out, f'bwcheck-dep-{number}', [item['dep']])
