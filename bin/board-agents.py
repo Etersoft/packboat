@@ -316,6 +316,11 @@ def main():
         spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
         dispatcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dispatcher)
+        if dispatcher.job_dir(directory, args.id).exists():
+            # the dispatcher creates the evidence directory with exist_ok=False: a reused id never
+            # starts and stays queued silently (cef-new-package-2, 2026-10-28)
+            sys.exit(f'{args.id}: evidence of an earlier run exists ({dispatcher.job_dir(directory, args.id)}); '
+                     'use a new id')
         contract = dispatcher.contract(board_queue.execution_contract(job))
         job.update(contract=contract, role_text=Path(contract['role_file']).read_text())
         with board_ledger.ledger(directory) as tx:
