@@ -3,7 +3,8 @@
 
 Reasons a package is busy:
   - our open girar task (not DONE) has it as a subtask (taskoteka, like `gita ls`);
-  - an agent in «В работе» of the board (a running job of the job ledger) works on it;
+  - an agent in «В работе» of the board (a running job of the job ledger) works on it
+    (not the job of PACKBOAT_JOB: a dispatcher worker checking its own package);
   - the update queue follows a build of it (status in-progress/built/needs-review/tested/pending);
   - an open build order (STATE_DIR/manifests/orders.json: requested/working);
   - a member of its package group (STATE_DIR/manifests/package-groups.json) is busy for one of these reasons:
@@ -20,6 +21,7 @@ Prints the reasons per package; exit code 1 when any package is busy, 2 when onl
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta
@@ -137,8 +139,9 @@ def _busy(names, directory=None, skip=(), rows=None):
                 reasons[name].append(f"задача #{row['task']} {row['state']} ({row.get('branch', '')})")
     if 'agents' not in skip and directory:
         import board_ledger
+        own = os.environ.get('PACKBOAT_JOB')  # a dispatcher worker does not wait for itself
         for agent in board_ledger.agent_rows(directory):
-            if agent.get('done'):
+            if agent.get('done') or agent.get('id') == own:
                 continue
             for name in set(agent.get('packages') or []) & set(names):
                 reasons[name].append(f"агент «{agent.get('id')}»: {agent.get('description', '')[:80]}")
