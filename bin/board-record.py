@@ -5,7 +5,8 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py bug ID... --status S [--task N] [--note TEXT] [--draft TEXT] [--package NAME]
       evidence/bug-fix.json: result of «Решить» (status: sent, fixed, fixed-in-task, not-reproduced,
       not-a-bug, needs-user, open, held); --draft is the Russian reply shown in «Мои баги»;
-      --reply-after TASK (user decision only): a requested reply went stale, send the draft after TASK
+      --reply-after TASK (user decision only): a requested reply went stale, send the draft after TASK;
+      --unschedule drops a reply scheduled after a wrong task (the draft stays)
   board-record.py ftbfs NAME --status S [--task N] [--note TEXT] [--evr EVR] | --remove
       evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed);
       --remove drops a record written by mistake
@@ -73,6 +74,8 @@ def main():
     p.add_argument('--reply-after', type=int, metavar='TASK',
                    help='the requested reply went stale (user decision): keep it in the history and send '
                    'the current draft after girar task TASK is DONE')
+    p.add_argument('--unschedule', action='store_true',
+                   help='drop a reply scheduled after a wrong task (written by mistake); the draft stays')
     p = sub.add_parser('ftbfs')
     p.add_argument('name')
     p.add_argument('--status')
@@ -167,6 +170,11 @@ def main():
                     bug_replies.finish(entry, now())
                 if args.closed:
                     entry['closed'] = {'resolution': args.closed.upper(), 'at': now()}
+                if args.unschedule:
+                    if (entry.get('reply') or {}).get('status') != 'after-commit':
+                        sys.exit(f'#{bug}: no reply scheduled after a task')
+                    entry.pop('reply')
+                    entry.pop('task', None)
                 if args.reply_after:
                     try:
                         bug_replies.reschedule(entry, args.reply_after, now())
