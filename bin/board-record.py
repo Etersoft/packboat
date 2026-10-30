@@ -6,8 +6,9 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       evidence/bug-fix.json: result of «Решить» (status: sent, fixed, fixed-in-task, not-reproduced,
       not-a-bug, needs-user, open, held); --draft is the Russian reply shown in «Мои баги»;
       --reply-after TASK (user decision only): a requested reply went stale, send the draft after TASK
-  board-record.py ftbfs NAME --status S [--task N] [--note TEXT] [--evr EVR]
-      evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed)
+  board-record.py ftbfs NAME --status S [--task N] [--note TEXT] [--evr EVR] | --remove
+      evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed);
+      --remove drops a record written by mistake
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
       review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
       status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
@@ -74,7 +75,8 @@ def main():
                    'the current draft after girar task TASK is DONE')
     p = sub.add_parser('ftbfs')
     p.add_argument('name')
-    p.add_argument('--status', required=True)
+    p.add_argument('--status')
+    p.add_argument('--remove', action='store_true', help='drop a record written by mistake')
     p.add_argument('--task', type=int)
     p.add_argument('--note')
     p.add_argument('--evr', help='the release that fixes it (kept as fixed_evr: evr stays the failing one '
@@ -171,7 +173,13 @@ def main():
                     except ValueError as error:
                         sys.exit(f'#{bug}: {error}')
     elif args.command == 'ftbfs':
+        if not args.remove and not args.status:
+            sys.exit('ftbfs: --status or --remove is required')
         with locked(evidence / 'ftbfs-fix.json', {}) as data:
+            if args.remove:
+                if data.pop(args.name, None) is None:
+                    sys.exit(f'{args.name}: no FTBFS record')
+                return
             entry = data.setdefault(args.name, {})
             if args.evr and args.evr == entry.get('evr'):
                 sys.exit(f'--evr {args.evr} is the failing release itself: give the release that fixes it')
