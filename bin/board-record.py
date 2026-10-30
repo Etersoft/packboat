@@ -4,7 +4,8 @@
 Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py bug ID... --status S [--task N] [--note TEXT] [--draft TEXT] [--package NAME]
       evidence/bug-fix.json: result of «Решить» (status: sent, fixed, fixed-in-task, not-reproduced,
-      not-a-bug, needs-user, open, held); --draft is the Russian reply shown in «Мои баги»
+      not-a-bug, needs-user, open, held); --draft is the Russian reply shown in «Мои баги»;
+      --reply-after TASK (user decision only): a requested reply went stale, send the draft after TASK
   board-record.py ftbfs NAME --status S [--task N] [--note TEXT] [--evr EVR]
       evidence/ftbfs-fix.json: result of «Исправить» on the FTBFS page (sent, held, fixed)
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
@@ -68,6 +69,9 @@ def main():
     p.add_argument('--package')
     p.add_argument('--replied', action='store_true', help='our comment is posted in the bug (lavtomate)')
     p.add_argument('--closed', metavar='RESOLUTION', help='we closed the bug: FIXED, WORKSFORME, ...')
+    p.add_argument('--reply-after', type=int, metavar='TASK',
+                   help='the requested reply went stale (user decision): keep it in the history and send '
+                   'the current draft after girar task TASK is DONE')
     p = sub.add_parser('ftbfs')
     p.add_argument('name')
     p.add_argument('--status', required=True)
@@ -161,6 +165,11 @@ def main():
                     bug_replies.finish(entry, now())
                 if args.closed:
                     entry['closed'] = {'resolution': args.closed.upper(), 'at': now()}
+                if args.reply_after:
+                    try:
+                        bug_replies.reschedule(entry, args.reply_after, now())
+                    except ValueError as error:
+                        sys.exit(f'#{bug}: {error}')
     elif args.command == 'ftbfs':
         with locked(evidence / 'ftbfs-fix.json', {}) as data:
             entry = data.setdefault(args.name, {})

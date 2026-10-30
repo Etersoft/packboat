@@ -24,6 +24,16 @@ def finish(entry, at=None):
             reply['draft'] = draft
 
 
+def reschedule(entry, task, at):
+    """A requested reply whose text went stale: keep it in the history, send the current draft after TASK."""
+    reply = entry.get('reply') or {}
+    if posted(entry) or reply.get('status') != 'requested' or not entry.get('draft'):
+        raise ValueError('needs an unposted requested reply and a draft')
+    entry.setdefault('replies', []).append(reply | {'status': 'superseded'})
+    entry['reply'] = {'text': entry['draft'], 'close': reply.get('close', False), 'status': 'after-commit',
+                      'user': reply.get('user'), 'at': at, 'task': int(task)}
+
+
 def set_draft(entry, text):
     """A new draft retains previous posts and decisions in the reply history."""
     if posted(entry):
