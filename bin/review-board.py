@@ -45,6 +45,7 @@ import pwd
 import urllib.parse
 import base64
 import functools
+import gzip
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -3028,6 +3029,11 @@ class Handler(BaseHTTPRequestHandler):
                   f" {data[:200].decode(errors='replace') if code >= 400 else ''}", flush=True)
         self.send_response(code)
         self.send_header('Content-Type', kind)
+        # /api/branches is ~4 MB of changelog text, polled while it refreshes: ~13x smaller compressed
+        if len(data) > 64 * 1024 and 'gzip' in self.headers.get('Accept-Encoding', ''):
+            data = gzip.compress(data, compresslevel=5)
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
