@@ -60,7 +60,7 @@ def execution_contract(job):
     root = Path(__file__).resolve().parent.parent
     kind = job.get('type') or job.get('kind') or 'general-purpose'
     roles = {'build': 'build', 'update': 'update', 'review': 'review', 'research': 'queue-worker',
-             'general-purpose': 'queue-worker'}
+             'general-purpose': 'queue-worker', 'upstream': 'queue-worker'}
     if kind not in roles:
         raise ValueError(f'Job {job["id"]}: unsupported type {kind}; supply an explicit dispatcher contract')
     build = kind in ('build', 'update')
@@ -71,11 +71,14 @@ def execution_contract(job):
     spec = dict(id=job['id'], description=job['description'], cwd=str(cwd),
                 role_file=str(root / '.claude/agents' / (roles[kind] + '.md')),
                 prompt=job['prompt'], model=job.get('model') or 'gpt-6-luna', reasoning_effort='low',
-                sandbox='workspace-write' if build or kind == 'general-purpose' else 'read-only',
+                sandbox='workspace-write' if build or kind in ('general-purpose', 'upstream') else 'read-only',
                 allowed_scope=[job['prompt']], input_artifacts=[], packages=packages,
                 expected_outcome='Complete the queued request, report checks and artifacts; record any operator question on the board.')
     if build:
         spec['authorized_actions'] = ['package-build']
+    elif kind == 'upstream':
+        # a patch or bug report for upstream (PR, issue, mail draft): no package build
+        spec['authorized_actions'] = ['upstream-pr']
     if kind == 'build':
         spec['package_setup'] = 'discover'
     return spec

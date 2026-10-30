@@ -2,7 +2,7 @@
 """Background agents on the review board (block "В работе") and the queue of agents waiting for a place.
 
 Usage:
-  board-agents.py start ID --description TEXT [--package P ...] [--kind update|review|pr|...] [--force]
+  board-agents.py start ID --description TEXT [--package P ...] [--kind update|review|upstream|...] [--force]
   board-agents.py note ID TEXT
   board-agents.py done ID [--outcome done|needs-input|blocked|failed] [--next-action TEXT] [--summary TEXT] [--next]
                                              mark finished; --outcome: the verified result of a queued
