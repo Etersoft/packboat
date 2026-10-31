@@ -13,6 +13,32 @@ watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
 
 
+class NeighbourFailure(unittest.TestCase):
+    def log(self, text):
+        return patch.object(watch.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, text, ''))
+
+    def test_only_a_neighbour_version_failure_waits_for_sisyphus(self):
+        neighbour = ("20:27:59 :: #100: src package `liburiparser' version `1.0.3-alt1' is greater than its version "
+                     "`1.0.2-alt1' in `sisyphus'\n20:27:59 :: neighbour version check FAILED\n"
+                     "20:28:00 :: task #439354 for c11f1 FAILED\n")
+        with self.log(neighbour):
+            self.assertTrue(watch.neighbour_failure(439354))
+        with self.log("20:20 :: [x86_64] #100 liburiparser: build FAILED\n20:21 :: task #439354 for c11f1 FAILED\n"):
+            self.assertFalse(watch.neighbour_failure(439354))
+        with self.log(''):
+            self.assertFalse(watch.neighbour_failure(439354))
+
+    def test_chain_links_a_neighbour_failed_branch_task(self):
+        rows = [{'task': 10, 'branch': 'sisyphus', 'state': 'TESTED'},
+                {'task': 11, 'branch': 'p11', 'state': 'FAILED', 'depends': []}]
+        records = [{'task': 11, 'packages': [{'source': 10}]}]
+        with patch.object(watch, 'neighbour_failure', return_value=True):
+            result = watch.chain(records, rows, done={}, dry_run=True)
+        self.assertEqual(result[0][3], ['gita deps 11 add 10', 'gita run 11'])
+        with patch.object(watch, 'neighbour_failure', return_value=False):
+            self.assertEqual(watch.chain(records, rows, done={}, dry_run=True), [])
+
+
 class BranchDependencies(unittest.TestCase):
     states = ('NEW', 'AWAITING', 'PENDING', 'BUILDING', 'COMMITTING', 'TESTED', 'FAILED',
               'EPERM', 'POSTPONED', 'FAILING', 'DONE', 'DELETED', 'UNKNOWN', '')

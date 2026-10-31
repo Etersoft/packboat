@@ -975,6 +975,18 @@ def links(gita_rows, fresh=False):
 CHAIN_STATES = ('TESTED', 'EPERM')  # tested in the branch: now it may wait for its Sisyphus task
 
 
+def neighbour_failure(task):
+    """TASK failed only because the branch got a release Sisyphus has not committed yet (girar's neighbour
+    version check, p11/c11f1 against Sisyphus): waiting for the Sisyphus task fixes it (liburiparser #439353,
+    #439354, 2026-10-31)."""
+    try:
+        log = subprocess.run(['gita', 'log', str(task)], capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    failed = [line for line in log.splitlines() if 'FAILED' in line]
+    return bool(failed) and all('neighbour version check FAILED' in line or f'#{task} for' in line for line in failed)
+
+
 def chain(records, gita_rows, done=None, dry_run=False):
     """Commit order Sisyphus -> branch for our tested branch tasks (LINKS records): a branch task whose
     packages come from our open Sisyphus task gets `gita deps` on it and `gita run`, so it goes POSTPONED
@@ -986,13 +998,13 @@ def chain(records, gita_rows, done=None, dry_run=False):
     result = []
     for record in records:
         row = rows.get(int(record['task']))
-        if not row or row['branch'] == 'sisyphus' or row['state'] not in CHAIN_STATES:
+        if not row or row['branch'] == 'sisyphus' or row['state'] not in CHAIN_STATES + ('FAILED',):
             continue
         sources = {p['source'] for p in record['packages'] if isinstance(p.get('source'), int)}
         sources = {t for t in sources if t in rows and rows[t]['branch'] == 'sisyphus' and rows[t]['state'] != 'DONE'}
         linked = {int(t) for t in row.get('depends') or []} | set(done.get(str(row['task']), []))
         missing = sorted(sources - linked)
-        if not missing:
+        if not missing or (row['state'] == 'FAILED' and not neighbour_failure(row['task'])):
             continue
         log = []
         commands = [['gita', 'deps', str(row['task']), 'add', str(t)] for t in missing]
