@@ -148,8 +148,11 @@ def main():
                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         if args.source_event:
             decisions[-1]['source_event'] = args.source_event
-        if not args.source_job and os.environ.get('PACKBOAT_JOB'):
-            args.source_job = os.environ['PACKBOAT_JOB']  # a dispatcher worker: its answer resumes this job
+        if os.environ.get('PACKBOAT_JOB'):
+            # a dispatcher worker: its answer resumes this job. The environment wins over a typed
+            # --source-job: a worker once mistyped the long id and the executor, not finding the
+            # question, asked the same one again (python3-module-httplib2, 2026-10-31)
+            args.source_job = os.environ['PACKBOAT_JOB']
         for key in ('source_job', 'diagnostic_job'):
             if getattr(args, key):
                 decisions[-1][key] = getattr(args, key)
