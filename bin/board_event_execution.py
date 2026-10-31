@@ -270,6 +270,18 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
             raise ValueError('Build order superseded or no longer actionable')
         if request.get('attached_to') or event.get('attached_to'):
             raise ValueError('Build order attached to existing work; preserve its reservation')
+        if kind == 'build-order' and request.get('source') == 'queue' and not (event.get('text') or '').strip():
+            # the version is decided here, not by the worker (python3-module-paste, 2026-10-31)
+            import order_target
+            found = order_target.target(queue, package)
+            if found and not found['target']:
+                note = f"Устарел (проверка скриптом): в Сизифе {found['current']}, очередь не знает версии новее"
+                if check_reservations:
+                    subprocess.run([sys.executable, str(REPO / 'scripts/board-record.py'), '--queue', str(queue),
+                                    'order', str(event['id']), '--status', 'done', '--note', note], check=True)
+                raise ValueError(f'Build order no longer actionable: {note}')
+            if found:
+                event = dict(event, order_target=found)
     if kind == 'check-order':
         instruction = (
             'Investigate ONLY the question in this order and return an evidence-backed answer in Russian. '

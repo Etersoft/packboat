@@ -56,6 +56,20 @@ def decision_step(event):
     )
 
 
+def order_step(event, repo):
+    """Step 2: is the request still needed. For a queue order the script already decided the version."""
+    found = event.get('order_target')
+    if found and found.get('target'):
+        return (f"2. Целевая версия определена скриптом: {found['target']} (в Сизифе {found['current']}"
+                + (f", источник {found['source']}" if found.get('source') else '') + '). '
+                'Заказ не закрывай как устаревший: это решает только скрипт. Обнови до этой версии. '
+                'Если её нет у апстрима или она негодна (отозвана, пред-релиз), — needs-input с доказательством '
+                f'(ссылки, вывод команд). Проверь также другие задачи girar на пакет (`{repo}/scripts/girar_tasks.py`).\n')
+    return ('2. Проверь, что запрос ещё актуален: нет ли уже новой версии/исправления в Sisyphus, '
+            f'нет ли другой задачи girar на этот пакет (`{repo}/scripts/girar_tasks.py`). '
+            'Устарел — заверши со статусом done и доказательством, ничего не собирая.\n')
+
+
 def instruction(kind, event, repo):
     """The user's own words from the board come before the generic recipe."""
     text = (event.get('text') or '').strip()
@@ -109,9 +123,7 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         'если её нет — проверь `gear/sisyphus` или тег выпущенной версии как предка HEAD. '
         'Не подставляй текущий HEAD в BASE при возобновлении: это даёт пустой диапазон. '
         'Выбор подтверждённой базы — обычный шаг работы, нового разрешения не требует.\n'
-        '2. Проверь, что запрос ещё актуален: нет ли уже новой версии/исправления в Sisyphus, '
-        f'нет ли другой задачи girar на этот пакет (`{repo}/scripts/girar_tasks.py`). '
-        'Устарел — заверши со статусом done и доказательством, ничего не собирая.\n'
+        + order_step(event, repo)
         + (decision_step(event) if kind == 'decision' else KIND_STEPS[kind]) +
         f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh`. '
         'Логи — только grep. Три неудачных цикла подряд — остановись и задай вопрос.\n'
