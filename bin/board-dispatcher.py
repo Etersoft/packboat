@@ -437,6 +437,9 @@ def supervise(path, lock_fd, executable):
                     + f'Selected tracked package spec: {prepared_spec}\n'
                     + 'The current directory is already the package repository root. '
                     + 'Use this checkout directly; do not append the package name or create a nested checkout.\n'
+                    # python3-module-paste (2026-10-31): a worker ran gpull -r anyway and flattened the merged tag
+                    + 'The supervisor already synchronized it with gear (see its [checkout] log): never run '
+                    + 'gpull, git pull or git rebase yourself; a rebase flattens a merged upstream tag.\n'
                     + 'These runtime paths supersede earlier checkout-location assumptions in this prompt. '
                     + 'They do not change sandbox permissions or authorize additional actions. '
                     + 'Report permission failures from actual tool errors with the affected path.\n')
