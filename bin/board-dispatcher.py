@@ -653,7 +653,7 @@ def finish(directory, path):
             board_ledger.transition(tx, state['id'], 'claimed', 'running')
         board_ledger.transition(tx, state['id'], 'running', state['status'], finished_at=state['finished'],
                                 result={k: state.get(k) for k in ('status', 'summary', 'next_action', 'exit_code')})
-    if not owner.get('event'):
+    if not owner.get('event') and owner.get('report', True):
         report_result(directory, owner, state)
     return state
 

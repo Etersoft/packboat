@@ -219,7 +219,7 @@ def tick(queue):
             'input_artifacts': [str(snapshot)], 'input_mode': 'snapshot',
             'expected_outcome': 'A validated routing proposal only; no execution or acknowledgement.',
             'packages': [],
-        })
+        }, report=False)  # a preview never writes the board journal: no agent-result event
         outcome = {'status': 'queued'}
     except (OSError, ValueError, TypeError) as error:
         outcome = {'status': 'failed', 'reason': f'Enqueue failed ({type(error).__name__}); no retry'}
