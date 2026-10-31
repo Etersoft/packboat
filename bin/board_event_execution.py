@@ -168,11 +168,16 @@ def direct_continuation(queue, record, busy, tx=None):
         job = tx.job(source)
         if busy is None:
             busy = reserved(tx)
-    if not job or job.get('event') or job.get('state') not in ('needs-input', 'blocked'):
-        return None
     try:
-        contract = json.loads((queue / 'evidence/cli-jobs' / source / 'job.json').read_text())['contract']
+        saved = json.loads((queue / 'evidence/cli-jobs' / source / 'job.json').read_text())
+        contract = saved['contract']
+        if not job:  # pruned from the ledger (cef-new-package-4, 2026-10-31): its evidence still tells
+            job = dict(json.loads((queue / 'evidence/cli-jobs' / source / 'state.json').read_text()),
+                       event=saved.get('event'))
+            job['state'] = job.get('status')
     except (OSError, ValueError, KeyError):
+        return None
+    if job.get('event') or job.get('state') not in ('needs-input', 'blocked'):
         return None
     if any(p in busy for p in contract.get('packages', [])):
         raise PackageReserved('Package already reserved by existing work; preserve reservation and inspect original job')

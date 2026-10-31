@@ -365,6 +365,18 @@ class EventTest(unittest.TestCase):
         self.assertEqual(job['session']['from'], 'direct-2')
         self.assertIn('Так — Подробнее', job['session']['prompt'])
 
+    def test_answer_to_a_pruned_job_question_reads_its_evidence(self):
+        execution.enable(self.queue, True)
+        directory = self.queue / 'evidence/cli-jobs/direct-3'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({'contract': dict(self.spec, id='direct-3', packages=['sample'])}))
+        (directory / 'state.json').write_text(json.dumps({'status': 'needs-input', 'thread_id': 'def'}))
+        self.board([{'id': 'direct-q3', 'title': 'Как?', 'packages': ['sample'], 'source_job': 'direct-3', 'answer': 'Так'}])
+        self.append(kind='decision', id='direct-q3', answer='Так', text='', packages=['sample'], user='lav')
+        job = self.job(self.tick()[0]['jobs'][-1])
+        self.assertIn('по ответу «Так»', job['description'])
+        self.assertEqual(job['session']['thread'], 'def')
+
     def test_worker_waiting_for_an_existing_card_question_asks_nothing_new(self):
         """The worker names a question another job put on the card: the event waits for it."""
         row = self.started()
