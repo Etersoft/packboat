@@ -68,6 +68,7 @@ TTL = {
     'repology': DAY,
     'repocop': 12 * HOUR,           # repocop findings through RDB
     'osv': DAY,
+    'github-release': DAY,          # release notes of an upstream tag (osv-check.py: CVE not yet in OSV)
     'metacpan': DAY,                # latest CPAN release of a distribution
     'package-source': DAY,          # gear or src.rpm by DONE history
     'distro-git': DAY,              # clones of other distros' packaging
