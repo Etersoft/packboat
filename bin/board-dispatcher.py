@@ -380,10 +380,41 @@ def argv_for(job, path, executable):
     # with --sandbox in Codex. Never infer this policy from package authorization.
     permission_flags = ['--approve-for-me'] if approval_routing(spec) == 'automatic-review' else [
         '--sandbox', effective_sandbox(spec)]
+    output = ['--json', '--output-schema', str(path / 'schema.json'), '--output-last-message', str(path / 'result.json')]
+    thread = resumable(job)
+    if thread:
+        # `exec resume` has no --sandbox/--add-dir/--cd: the same policy goes as config, cwd is the process cwd
+        sandbox = effective_sandbox(spec)
+        config = ['-c', 'sandbox_mode=' + json.dumps(sandbox)]
+        if sandbox == 'workspace-write':
+            roots = [board_flags[i + 1] for i in range(0, len(board_flags), 2)]
+            config += ['-c', 'sandbox_workspace_write.writable_roots=' + json.dumps([spec['cwd'], *roots])]
+        return [executable, 'exec', 'resume', *root_flags, '--model', spec['model'], *config,
+                '-c', 'model_reasoning_effort=' + json.dumps(spec['reasoning_effort']), *output, thread, '-']
     return [executable, 'exec', *root_flags, *board_flags, '--model', spec['model'], *permission_flags,
             '-c', 'model_reasoning_effort=' + json.dumps(spec['reasoning_effort']),
-            '--cd', spec['cwd'], '--json', '--output-schema', str(path / 'schema.json'),
-            '--output-last-message', str(path / 'result.json'), '-']
+            '--cd', spec['cwd'], *output, '-']
+
+
+def resumable(job):
+    """The Codex session the job continues (job['session']: an interruption that was not the worker's
+    fault - the provider limit, an answer to the worker's own question), or None for a fresh session:
+    after a diagnosed failure or an environment pause a new session must not inherit the old reasoning."""
+    session = job.get('session') or {}
+    thread = session.get('thread')
+    if (not thread or not re.fullmatch(r'[0-9a-f-]{36}', thread) or approval_routing(job['contract']) == 'automatic-review'
+            or not any((Path.home() / '.codex/sessions').glob(f'*/*/*/rollout-*-{thread}.jsonl'))):
+        return None
+    return thread
+
+
+def session_from(directory, ident, prompt):
+    """job['session'] that continues the Codex session of job IDENT with PROMPT, or None."""
+    try:
+        thread = read(job_dir(directory, ident) / 'state.json').get('thread_id')
+    except (OSError, ValueError):
+        return None
+    return {'from': ident, 'thread': thread, 'prompt': prompt} if thread else None
 
 
 def supervise(path, lock_fd, executable):
@@ -462,11 +493,29 @@ def supervise(path, lock_fd, executable):
                     + 'run the required build/check through the normal slot selector. Report a new '
                     + 'system failure only after observing the relevant check fail in this attempt.\n')
                 receipt['effective_prompt'] = str(input_path)
+            if resumable(job):
+                # the session already holds the task: send only what is new
+                input_path = path / 'resume-prompt.txt'
+                input_path.write_text(job['session']['prompt'] + '\n\nThis continues your earlier session in the same '
+                    + f'working directory ({effective["cwd"]}). Recheck the current state before any mutation; '
+                    + 'finish with the structured outcome as before.\n')
+                receipt.update(resumed_session=job['session']['thread'], effective_prompt=str(input_path))
             with input_path.open() as effective_prompt:
                 child = subprocess.Popen(command, cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
                                          stderr=errors, env=env, pass_fds=(lock_fd,), start_new_session=diagnostic)
             receipt['pid'] = child.pid
             write(path / 'worker.json', receipt)
+            if receipt.get('resumed_session') and child.wait() and not turn_started(path / 'events.jsonl'):
+                # the session could not be resumed (expired or unreadable): the full task in a fresh one
+                print(f'[session] resume of {job["session"]["thread"]} failed; fresh session', file=errors, flush=True)
+                command = argv_for(dict(job, contract=effective, session=None), path, executable)
+                receipt.update(argv=command, resume_failed=True,
+                               effective_prompt=str(path / ('effective-prompt.txt' if (path / 'effective-prompt.txt').exists() else 'prompt.txt')))
+                with open(receipt['effective_prompt']) as effective_prompt:
+                    child = subprocess.Popen(command, cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
+                                             stderr=errors, env=env, pass_fds=(lock_fd,), start_new_session=diagnostic)
+                receipt['pid'] = child.pid
+                write(path / 'worker.json', receipt)
             try:
                 deadline = 300
                 receipt['exit_code'] = child.wait(timeout=deadline if diagnostic else None)
@@ -561,6 +610,13 @@ def usage_from(path):
                 if event.get('type') == 'turn.completed' and isinstance(event.get('usage'), dict):
                     usage.append(event['usage'])
     return {'thread_id': thread, 'turn_usage': usage}
+
+
+def turn_started(path):
+    try:
+        return any('"turn.started"' in line for line in path.read_text(errors='replace').splitlines())
+    except OSError:
+        return False
 
 
 def finish(directory, path):

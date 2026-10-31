@@ -134,6 +134,30 @@ class DispatcherTest(unittest.TestCase):
         self.enqueue()
         return dispatcher.run(self.queue, None, str(self.fake))
 
+    def test_session_resume_keeps_sandbox_policy_and_falls_back_without_session(self):
+        thread = '01a1936b-0820-70f1-976f-4804511bf037'
+        home = self.root / 'home'
+        rollout = home / '.codex/sessions/2026/10/31' / f'rollout-2026-10-31T22-23-47-{thread}.jsonl'
+        cache = self.root / 'cache'
+        cache.mkdir()
+        spec = dict(self.spec, sandbox='workspace-write', authorized_actions=['upstream-pr'])
+        job = {'contract': spec, 'session': {'from': 'old', 'thread': thread, 'prompt': 'answer'}}
+        with patch.object(dispatcher.Path, 'home', return_value=home), \
+                patch.object(dispatcher.settings, 'get_list', return_value=[str(cache)]):
+            fresh = dispatcher.argv_for(job, self.path, str(self.fake))
+            self.assertNotIn('resume', fresh)  # no stored session: a fresh one
+            rollout.parent.mkdir(parents=True)
+            rollout.write_text('')
+            argv = dispatcher.argv_for(job, self.path, str(self.fake))
+            self.assertEqual(argv[1:3], ['exec', 'resume'])
+            self.assertEqual(argv[-2:], [thread, '-'])
+            self.assertNotIn('--sandbox', argv)
+            self.assertIn('sandbox_mode="workspace-write"', argv)
+            roots = next(a for a in argv if a.startswith('sandbox_workspace_write.writable_roots='))
+            self.assertIn(str(cache.resolve()), roots)
+            self.assertIn('--output-schema', argv)
+            self.assertNotIn('resume', dispatcher.argv_for(dict(job, session=None), self.path, str(self.fake)))
+
     def test_explicit_write_roots_preserve_sandbox_and_readonly_jobs(self):
         cache = self.root / 'cache'
         cache.mkdir()

@@ -141,9 +141,11 @@ def report(directory, path, result, legacy=False):
     reason = match.group(2) if match else ''
     if legacy:
         reason = result.get('summary', '') + '\n' + action
+    thread = None
     if not reason and (limit := provider_limit(path)):
         # every next job fails the same way: hold them all until the operator resumes (2026-10-31)
         reason, match = 'Исполнитель упёрся в лимит модели: ' + limit, None
+        thread = read(path / 'state.json', {}).get('thread_id')
     if not reason:
         return False
     receipt = read(path / 'receipt.json', {})
@@ -169,6 +171,8 @@ def report(directory, path, result, legacy=False):
         if job['id'] in state.get('resumed_jobs', {}):
             return True  # Recovery of an already acknowledged receipt is idempotent.
         pause(state, reason, job, category)
+        if thread:  # not the worker's fault: its continuation resumes the same Codex session
+            state.setdefault('sessions', {})[job['id']] = thread
     return True
 
 
@@ -210,6 +214,11 @@ def continuations(tx, directory, state, operator_note=''):
             raise ValueError('Original worker still reserved; finish recovery before continuation')
         job = copy.deepcopy(old)
         job.update(id=ident, queued=now(), resumed_from=old['id'])
+        if state.get('sessions', {}).get(old['id']):
+            job['session'] = {'from': old['id'], 'thread': state['sessions'][old['id']],
+                              'prompt': 'The provider usage limit interrupted your work; it has been lifted. '
+                                        'Continue the same task from where you stopped.'
+                                        + (('\nOperator note: ' + operator_note) if operator_note else '')}
         job['contract']['id'] = ident
         job['contract']['prompt'] += ('\nOperator acknowledged the shared environment failure. Continue the original task. '
             'Within the original authorized scope and input mode, inspect available artifacts and task state; preserve completed work and do not repeat '

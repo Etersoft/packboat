@@ -485,10 +485,20 @@ def start(ctx, row):
         if row.get('reason') != reason:
             board_ledger.move(row, 'open', reason=reason)
         return
+    note = ''
     if row.get('note'):
-        spec['prompt'] += '\nOperator note for this attempt (evidence, not a scope expansion):\n' + row.pop('note')
+        note = '\nOperator note for this attempt (evidence, not a scope expansion):\n' + row.pop('note')
+        spec['prompt'] += note
+    fields = {}
+    if step == RESUME and row.pop('resume_session', None) and attempt(row):
+        answer = row.get('answer') or {}
+        session = ctx.dispatcher.session_from(ctx.queue, attempt(row), (
+            'The user answered your question on the board: ' + json.dumps(answer, ensure_ascii=False)
+            + '\nContinue the same task with this answer.' + note))
+        if session:
+            fields['session'] = session
     try:
-        ctx.dispatcher.enqueue(ctx.queue, spec, ctx.tx, event=row['sha'])
+        ctx.dispatcher.enqueue(ctx.queue, spec, ctx.tx, event=row['sha'], **fields)
     except (ValueError, OSError) as error:
         board_ledger.move(row, 'repair', reason=f'Не удалось поставить задание {ident}: {error}'[:TEXT])
         return
@@ -676,6 +686,8 @@ def answer(ctx, row):
     elif kind in ('start', 'branch-plan'):
         board_ledger.move(row, 'open', reason=note)  # the same step again: its contract reads the answer
     elif decision['answer'] in (CONTINUE, CONTINUE_OLD) or kind == 'worker':
+        if kind == 'worker':
+            row['resume_session'] = True  # the worker asked: it continues its own session with the answer
         board_ledger.move(row, 'open', step=RESUME, reason=note)
     else:  # a free answer to our question: one more diagnostic with it, then a resume if it is safe
         board_ledger.spend(row, 'diagnostics')

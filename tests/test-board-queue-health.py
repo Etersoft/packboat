@@ -177,20 +177,29 @@ class HealthTest(unittest.TestCase):
         self.assertTrue(health.report(self.queue, path, result))
         self.assertTrue(health.status(self.queue)['paused'])
 
-    def test_provider_usage_limit_pauses_queue_for_operator(self):
+    def test_provider_usage_limit_pauses_queue_and_continuation_resumes_session(self):
+        self.enqueue('other')
+        path = dispatcher.claim(self.queue)
+        write(path / 'receipt.json', {'exit_code': 1, 'finished': health.now()})
+        (path / 'events.jsonl').write_text('{"type":"turn.failed","error":{"message":"other failure"}}\n')
+        self.assertFalse(health.report(self.queue, path, dict(status='failed', next_action='')))
         self.enqueue('limited')
         path = dispatcher.claim(self.queue)
         write(path / 'receipt.json', {'exit_code': 1, 'finished': health.now()})
-        result = dict(status='failed', next_action='')
-        (path / 'events.jsonl').write_text('{"type":"turn.failed","error":{"message":"other failure"}}\n')
-        self.assertFalse(health.report(self.queue, path, result))
-        (path / 'events.jsonl').write_text('{"type":"turn.failed","error":{"message":'
+        (path / 'events.jsonl').write_text('{"type":"thread.started","thread_id":"abc"}\n'
+                                           '{"type":"turn.failed","error":{"message":'
                                            '"You\'ve hit your usage limit. Try again at Nov 30th."}}\n')
-        self.assertTrue(health.report(self.queue, path, result))
+        dispatcher.finish(self.queue, path)
         state = health.status(self.queue)
         self.assertTrue(state['paused'] and state.get('manual'))
         self.assertIn('limited', state['jobs'])
         self.assertIn('usage limit', state['reason'])
+        self.assertEqual(state['sessions'], {'limited': 'abc'})
+        with patch.object(health, 'disk_problem', return_value=''), patch.object(health, 'close'):
+            health.resume(self.queue, state['decision_id'], 'Limit lifted')
+        job = next(r for r in health.board_ledger.queue_rows(self.queue) if r.get('resumed_from') == 'limited')
+        self.assertEqual(job['session']['thread'], 'abc')
+        self.assertIn('Limit lifted', job['session']['prompt'])
 
     def test_snapshot_continuation_preserves_original_evidence(self):
         self.job['input_mode'] = 'snapshot'

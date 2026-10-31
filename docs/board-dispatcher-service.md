@@ -44,6 +44,13 @@ normally and their receipts are recovered even during the pause.
 A failed worker whose CLI events end with the provider's `usage limit` refusal
 (`turn.failed`) pauses the queue the same way without a probe: every next launch would
 fail alike. The pause waits for the operator's answer; the held job continues after it.
+
+A job continues its earlier Codex session (`codex exec resume THREAD`, job field `session`)
+only when the interruption was not the worker's fault: the provider usage limit (the held job's
+continuation) and the user's answer to the worker's own question (the event's resume step). The
+resumed run gets only the new input; the sandbox goes as `-c sandbox_mode`/`writable_roots`. A
+failed resume without a started turn falls back to a fresh session with the full prompt. After a
+diagnosed failure or an environment pause the job starts a fresh session.
 Network and permission failures from a worker explicitly recorded as running in
 `read-only` or `workspace-write` remain the job's own failure (its event gets one
 diagnostic): sandbox denials do not establish a host-wide outage and cannot pause
