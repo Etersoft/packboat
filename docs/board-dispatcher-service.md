@@ -41,6 +41,9 @@ queue; otherwise the report is the job's own failure (`env-probe.json` in its jo
 directory). The report must give the observed failure and concrete corrective action. Package
 compiler/test failures do not trigger the shared pause. In-flight workers finish
 normally and their receipts are recovered even during the pause.
+A failed worker whose CLI events end with the provider's `usage limit` refusal
+(`turn.failed`) pauses the queue the same way without a probe: every next launch would
+fail alike. The pause waits for the operator's answer; the held job continues after it.
 Network and permission failures from a worker explicitly recorded as running in
 `read-only` or `workspace-write` remain the job's own failure (its event gets one
 diagnostic): sandbox denials do not establish a host-wide outage and cannot pause

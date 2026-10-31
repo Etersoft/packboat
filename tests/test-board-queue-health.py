@@ -177,6 +177,21 @@ class HealthTest(unittest.TestCase):
         self.assertTrue(health.report(self.queue, path, result))
         self.assertTrue(health.status(self.queue)['paused'])
 
+    def test_provider_usage_limit_pauses_queue_for_operator(self):
+        self.enqueue('limited')
+        path = dispatcher.claim(self.queue)
+        write(path / 'receipt.json', {'exit_code': 1, 'finished': health.now()})
+        result = dict(status='failed', next_action='')
+        (path / 'events.jsonl').write_text('{"type":"turn.failed","error":{"message":"other failure"}}\n')
+        self.assertFalse(health.report(self.queue, path, result))
+        (path / 'events.jsonl').write_text('{"type":"turn.failed","error":{"message":'
+                                           '"You\'ve hit your usage limit. Try again at Nov 30th."}}\n')
+        self.assertTrue(health.report(self.queue, path, result))
+        state = health.status(self.queue)
+        self.assertTrue(state['paused'] and state.get('manual'))
+        self.assertIn('limited', state['jobs'])
+        self.assertIn('usage limit', state['reason'])
+
     def test_snapshot_continuation_preserves_original_evidence(self):
         self.job['input_mode'] = 'snapshot'
         path = self.completed('SYSTEM_BLOCKER[runtime]: worker runtime failed')

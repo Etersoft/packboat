@@ -114,6 +114,24 @@ def admit(state, job):
     return True
 
 
+def provider_limit(path):
+    """The model provider's refusal (usage limit) from the CLI's own error events, or ''."""
+    try:
+        lines = (path / 'events.jsonl').read_text(errors='replace').splitlines()
+    except OSError:
+        return ''
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get('type') == 'turn.failed':
+            message = str((event.get('error') or {}).get('message', ''))
+            if 'usage limit' in message.lower():
+                return message
+    return ''
+
+
 def report(directory, path, result, legacy=False):
     """Only structured worker output, never transcripts. Legacy adoption is explicit."""
     if result.get('status') not in ('blocked', 'failed', 'needs-input'):
@@ -123,6 +141,9 @@ def report(directory, path, result, legacy=False):
     reason = match.group(2) if match else ''
     if legacy:
         reason = result.get('summary', '') + '\n' + action
+    if not reason and (limit := provider_limit(path)):
+        # every next job fails the same way: hold them all until the operator resumes (2026-10-31)
+        reason, match = 'Исполнитель упёрся в лимит модели: ' + limit, None
     if not reason:
         return False
     receipt = read(path / 'receipt.json', {})
@@ -130,12 +151,12 @@ def report(directory, path, result, legacy=False):
         raise ValueError('Cannot hold an unconfirmed worker result')
     job = read(path / 'job.json', {})
     worker = read(path / 'worker.json', {})
-    if (not legacy and match.group(1) in ('network', 'permissions')
+    if (not legacy and match and match.group(1) in ('network', 'permissions')
             and worker.get('effective_sandbox') in ('read-only', 'workspace-write')):
         # Restricted worker access does not establish a host-wide outage.
         # Keep its terminal result for triage without stopping independent jobs.
         return False
-    category = None if legacy else match.group(1)
+    category = match.group(1) if match and not legacy else None
     if category:
         # The prefix is the worker's claim; only the host checks of its category stop the queue.
         found = board_env_probe.problems(category, job.get('packages', []))
