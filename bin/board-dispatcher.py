@@ -181,6 +181,8 @@ def prompt_for(job):
         'Execute only the explicit job below. Applicable AGENTS.md and specialist rules still apply.\n'
         f'Instruction paths are relative to {Path(__file__).resolve().parents[1]}, never the package cwd. '
         f'In particular ../CLAUDE.md means {Path(__file__).resolve().parents[2] / "CLAUDE.md"}.\n'
+        'scripts/*.sh are bash scripts: run them directly (scripts/review-task.sh ...), never with python3; '
+        'a SyntaxError from python3 on a .sh file is your invocation error, not a broken tool.\n'
         'Do not expand scope or commit girar tasks. Publication is forbidden except what authorized_actions\n'
         'below permits.\n'
         'Messages and build submissions are forbidden unless authorized_actions explicitly permits\n'
