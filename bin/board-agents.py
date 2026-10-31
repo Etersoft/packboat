@@ -202,7 +202,7 @@ def take(directory, max_start=None):
 
 def session_model(spec):
     """A Claude model for a contract written for the dispatcher (docs/instructions/board-agents.md)."""
-    return 'sonnet' if spec.get('reasoning_effort', 'low') == 'low' else 'opus'
+    return 'opus' if spec.get('reasoning_effort', 'low') in ('high', 'xhigh', 'max', 'ultra') else 'sonnet'
 
 
 def session_finish(job):

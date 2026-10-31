@@ -39,7 +39,7 @@ def contract(queue, record, api):
                 prompt=instruction + '\nQueue: ' + str(queue) + '\nSource event: ' + record['sha256']
                        + '\nSource job: ' + record['job_id'] + '\nRequest: '
                        + json.dumps(event, ensure_ascii=False) + '\nPatch: ' + json.dumps(fix, ensure_ascii=False),
-                model='gpt-6-luna', reasoning_effort='low', sandbox='workspace-write',
+                model='gpt-6-luna', reasoning_effort='medium', sandbox='workspace-write',
                 allowed_scope=[instruction], authorized_actions=['upstream-pr'], input_artifacts=[],
                 expected_outcome='Requested upstream change published or reconciled with concrete evidence.',
                 packages=[package])

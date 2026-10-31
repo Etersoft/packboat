@@ -29,7 +29,7 @@ def contract(queue, record, api):
                 cwd=str(api.REPO), role_file=str(api.REPO / '.claude/agents/branch-bug-reply.md'),
                 prompt=instruction + '\nQueue: ' + str(queue) + '\nSource event: ' + record['sha256']
                        + '\nSource job: ' + record['job_id'] + '\nRegistration: ' + json.dumps(entry, ensure_ascii=False),
-                model='gpt-6-luna', reasoning_effort='low', sandbox='workspace-write',
+                model='gpt-6-luna', reasoning_effort='medium', sandbox='workspace-write',
                 allowed_scope=[instruction], authorized_actions=['bug-reply'], input_artifacts=[],
                 expected_outcome='Verified branch bug reply/resolution recorded, or a linked operator question.',
                 packages=[entry['package']])

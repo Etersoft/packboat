@@ -79,7 +79,7 @@ def contract(queue, record, api):
                 cwd=str(api.REPO), role_file=str(api.REPO / '.claude/agents/security-branches.md'),
                 prompt=instruction + json.dumps({'targets': sorted(targets), 'source_event': record['sha256'],
                     'source_job': record['job_id'], 'queue': str(queue)}, ensure_ascii=False),
-                model='gpt-6-luna', reasoning_effort='low', sandbox='workspace-write',
+                model='gpt-6-luna', reasoning_effort='medium', sandbox='workspace-write',
                 allowed_scope=[instruction], authorized_actions=['branch-send'], prerequisite_task=task,
                 input_artifacts=[], packages=sorted({p for p, b in targets}),
                 expected_outcome='Existing security backports verified or submitted test-only; local records updated.')

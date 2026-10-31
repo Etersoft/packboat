@@ -70,7 +70,9 @@ def execution_contract(job):
     cwd = settings.path('PACKAGE_ROOT') if build else root
     spec = dict(id=job['id'], description=job['description'], cwd=str(cwd),
                 role_file=str(root / '.claude/agents' / (roles[kind] + '.md')),
-                prompt=job['prompt'], model=job.get('model') or 'gpt-6-luna', reasoning_effort='low',
+                prompt=job['prompt'], model=job.get('model') or ('gpt-6.1-sol' if kind == 'build' else 'gpt-6-luna'),
+                # low finished 22% of package jobs, medium 82% (2026-10-31); a new package needs the stronger model
+                reasoning_effort='high' if kind == 'build' else 'medium',
                 sandbox='workspace-write' if build or kind in ('general-purpose', 'upstream') else 'read-only',
                 allowed_scope=[job['prompt']], input_artifacts=[], packages=packages,
                 expected_outcome='Complete the queued request, report checks and artifacts; record any operator question on the board.')

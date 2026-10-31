@@ -300,7 +300,7 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
                 'prompt': f'Read {REPO}/.claude/agents/check.md. Queue: {queue}. '
                           f'Source event: {record["sha256"]}; source job: {record["job_id"]}. '
                           + instruction + '\nRequest data:\n' + json.dumps(event, ensure_ascii=False),
-                'model': 'gpt-6-luna', 'reasoning_effort': 'low', 'sandbox': 'workspace-write',
+                'model': 'gpt-6-luna', 'reasoning_effort': 'medium', 'sandbox': 'workspace-write',
                 'allowed_scope': [instruction], 'authorized_actions': [],
                 'input_artifacts': [str(settings.orders_file())],
                 'expected_outcome': 'Answer to the requested question with evidence; order recorded done.',
@@ -343,8 +343,9 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
         )
     return {'id': record['job_id'], 'description': f'Execute {kind}: {package} (event {record["line"]})',
             'cwd': str(cwd.resolve()), 'role_file': str(REPO / f'.claude/agents/{role}.md'),
-            'prompt': prompt, 'model': 'gpt-6-luna',
-            'reasoning_effort': 'medium' if 'package-build' in actions else 'low',
+            # low finished 4% of event package jobs (2026-10-31); a new package gets the stronger model
+            'prompt': prompt, 'model': 'gpt-6.1-sol' if role == 'build' else 'gpt-6-luna',
+            'reasoning_effort': 'high' if role == 'build' else 'medium',
             'sandbox': 'workspace-write', 'allowed_scope': [instruction], 'authorized_actions': actions,
             'input_artifacts': [] if 'package-build' in actions else [str(queue / 'review-events.jsonl')],
             'expected_outcome': ('girar task sent or updated, card and history recorded; or a board question '
@@ -743,7 +744,7 @@ def diagnostic(ctx, row, ident):
                       'only the user can make; a fault of the automation is "internal". '
                       'Return next_action JSON exactly as required by the role.\n'
                       + json.dumps(context, ensure_ascii=False),
-            'model': 'gpt-6-luna', 'reasoning_effort': 'low', 'sandbox': 'workspace-write',
+            'model': 'gpt-6-luna', 'reasoning_effort': 'medium', 'sandbox': 'workspace-write',
             'diagnostic_source': {'job_id': previous, 'event': row['sha']},
             'allowed_scope': ['Read-only diagnosis of this event and its previous attempt; no external mutations.'],
             'input_artifacts': [str(queue / 'review-events.jsonl')],
