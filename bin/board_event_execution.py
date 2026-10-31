@@ -177,6 +177,9 @@ def direct_continuation(queue, record, busy, tx=None):
     if any(p in busy for p in contract.get('packages', [])):
         raise PackageReserved('Package already reserved by existing work; preserve reservation and inspect original job')
     answer = event.get('answer', '') + (f' — {event["text"]}' if event.get('text') else '')
+    # the job asked: start() continues its own Codex session with just the answer
+    record['session_source'] = (source, f'The user answered your board question {event.get("id")} '
+                                f'«{decision.get("title", "")}»: {answer}\nContinue the same task according to this answer.')
     return dict(contract, id=record['job_id'],
                 description=f'{contract.get("description", source)[:150]} — по ответу «{event.get("answer", "")[:60]}»',
                 prompt=contract['prompt'] + (
@@ -470,7 +473,8 @@ def start(ctx, row):
         if step == DIAGNOSE:
             spec = diagnostic(ctx, row, ident)
         else:
-            spec = make_contract(ctx.queue, record(row, ident), busy=reserved(ctx.tx), tx=ctx.tx)
+            current = record(row, ident)
+            spec = make_contract(ctx.queue, current, busy=reserved(ctx.tx), tx=ctx.tx)
             if step == RESUME:
                 spec['prompt'] += continuation(ctx, row)
     except PackageReserved:
@@ -491,7 +495,12 @@ def start(ctx, row):
         note = '\nOperator note for this attempt (evidence, not a scope expansion):\n' + row.pop('note')
         spec['prompt'] += note
     fields = {}
-    if step == RESUME and row.pop('resume_session', None) and attempt(row):
+    if step != DIAGNOSE and current.get('session_source'):
+        source, prompt = current['session_source']
+        session = ctx.dispatcher.session_from(ctx.queue, source, prompt + note)
+        if session:
+            fields['session'] = session
+    elif step == RESUME and row.pop('resume_session', None) and attempt(row):
         answer = row.get('answer') or {}
         session = ctx.dispatcher.session_from(ctx.queue, attempt(row), (
             'The user answered your question on the board: ' + json.dumps(answer, ensure_ascii=False)

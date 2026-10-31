@@ -344,6 +344,26 @@ class EventTest(unittest.TestCase):
         prompt = json.dumps(job, ensure_ascii=False)
         self.assertIn('Original task.', prompt)
         self.assertIn('The user answered its board question direct-q', prompt)
+        self.assertNotIn('session', job)  # direct-1 left no Codex thread to continue
+
+    def test_answer_to_a_direct_job_question_continues_its_codex_session(self):
+        execution.enable(self.queue, True)
+        contract = dict(self.spec, id='direct-2', packages=['sample'], prompt='Original task.')
+        directory = self.queue / 'evidence/cli-jobs/direct-2'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({'contract': contract}))
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'direct-2', 'description': 'Direct', 'packages': ['sample']})
+        self.finish('direct-2', 'needs-input', 'Вопрос на доске')
+        state = json.loads((directory / 'state.json').read_text()) if (directory / 'state.json').exists() else {}
+        (directory / 'state.json').write_text(json.dumps(dict(state, thread_id='abc')))
+        self.board([{'id': 'direct-q2', 'title': 'Как быть?', 'packages': ['sample'], 'source_job': 'direct-2',
+                     'answer': 'Так'}])
+        self.append(kind='decision', id='direct-q2', answer='Так', text='Подробнее', packages=['sample'], user='lav')
+        job = self.job(self.tick()[0]['jobs'][-1])
+        self.assertEqual(job['session']['thread'], 'abc')
+        self.assertEqual(job['session']['from'], 'direct-2')
+        self.assertIn('Так — Подробнее', job['session']['prompt'])
 
     def test_worker_waiting_for_an_existing_card_question_asks_nothing_new(self):
         """The worker names a question another job put on the card: the event waits for it."""
