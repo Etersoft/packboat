@@ -46,6 +46,23 @@ def in_sisyphus(name):
     return data['present']
 
 
+def removed_by(name, kind):
+    """The girar task that removed NAME from Sisyphus: its repository has no sisyphus branch, only
+    old/sisyphus-taskN (a cleaner removal keeps the history there); None otherwise or when unknown.
+    Otherwise the checkout fails with an opaque get_gear_spec error (lizardfs, cpprest 2026-10-31)."""
+    url = f'git://git.altlinux.org/{kind}/{name[0].lower()}/{name}.git'
+    try:
+        out = subprocess.run(['git', 'ls-remote', '--heads', url], capture_output=True, text=True,
+                             timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT='0')).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    heads = re.findall(r'refs/heads/(\S+)', out)
+    if not heads or 'sisyphus' in heads:
+        return None
+    removed = sorted((int(m[1]) for h in heads if (m := re.fullmatch(r'old/sisyphus-task(\d+)', h))), reverse=True)
+    return removed[0] if removed else None
+
+
 def synchronize(path, name, log):
     """Synchronize existing ALT packages before launch; new packages have no gear."""
     if not in_sisyphus(name):
@@ -297,6 +314,11 @@ def prepare(spec, log):
         if not isinstance(source, dict) or source.get('source') not in ('gear', 'srpm'):
             raise CheckoutError(f'No established package source for {name}: {source!r}')
         print(f"[checkout] source={source['source']}: {source.get('evidence', '')}", file=log, flush=True)
+        task = removed_by(name, 'gears' if source['source'] == 'gear' else 'srpms')
+        if task:
+            raise CheckoutError(f'{name} was removed from Sisyphus by girar task #{task} (only '
+                                f'old/sisyphus-task{task} is left): the request needs the user to decide '
+                                'whether to resurrect the package')
         ebu = settings.path('EBU_DIR')
         rpmgp = ebu / 'bin/rpmgp' if ebu else None
         if not rpmgp or not rpmgp.is_file():
