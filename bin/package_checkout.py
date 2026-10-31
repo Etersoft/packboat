@@ -100,6 +100,8 @@ def synchronize(path, name, log):
         raise CheckoutError('Uncommitted tracked changes: preserve and resolve them before gpull -r gear')
     print(f'[checkout] {name} exists in Sisyphus; running gpull -r gear (HEAD {before})', file=log, flush=True)
     code = run_clone(['gpull', '-r', 'gear'], path, env, log, timeout=180)
+    if code and keep_clobbered_tags(path, log):
+        code = run_clone(['gpull', '-r', 'gear'], path, env, log, timeout=180)
     if code:
         state = Path(git(path, 'rev-parse', '--absolute-git-dir'))
         if (state / 'rebase-merge').exists() or (state / 'rebase-apply').exists():
@@ -109,6 +111,19 @@ def synchronize(path, name, log):
                                 f'HEAD is back at {git(path, "rev-parse", "HEAD")}; resolve manually')
         raise CheckoutError(f'gpull -r gear failed (exit {code}); inspect checkout, no automatic reset or retry')
     print(f'[checkout] gpull -r gear passed; HEAD {git(path, "rev-parse", "HEAD")}', file=log, flush=True)
+
+
+def keep_clobbered_tags(path, log):
+    """Local tags that gear has on other commits stop gpull's tag fetch (liburiparser 0.9.4-alt1,
+    2026-10-31): keep each as local/TAG and let gear's tag in. True when a tag was moved."""
+    found = subprocess.run(['git', '-C', str(path), 'fetch', '--dry-run', '--tags', 'gear'],
+                           capture_output=True, text=True, timeout=180).stderr
+    tags = re.findall(r'\[rejected\]\s+(\S+)\s+->\s+\S+\s+\(would clobber existing tag\)', found)
+    for tag in tags:
+        git(path, 'tag', '-f', 'local/' + tag, tag)
+        git(path, 'tag', '-d', tag)
+        print(f'[checkout] local tag {tag} differs from gear: kept as local/{tag}', file=log, flush=True)
+    return bool(tags)
 
 
 def category_for(name):

@@ -76,6 +76,23 @@ class CheckoutTests(unittest.TestCase):
         self.repo(Path(stage) / 'sample', kind=self.kind)
         return 0
 
+    def test_local_tag_clobbered_by_gear_is_kept_aside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = lambda *a, cwd: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+                                                 cwd=cwd, check=True, capture_output=True)
+            gear, local = Path(tmp, 'gear'), Path(tmp, 'local')
+            for repo in (gear, local):
+                repo.mkdir()
+                run('init', '-q', cwd=repo)
+                run('commit', '-q', '--allow-empty', '-m', repo.name, cwd=repo)
+                run('tag', '1.0-alt1', cwd=repo)
+            run('remote', 'add', 'gear', str(gear), cwd=local)
+            with open(os.devnull, 'w') as log:
+                self.assertTrue(checkout.keep_clobbered_tags(local, log))
+                self.assertFalse(checkout.keep_clobbered_tags(local, log))
+            self.assertEqual(checkout.git(local, 'log', '-1', '--format=%s', 'local/1.0-alt1'), 'local')
+            self.assertEqual(checkout.git(local, 'tag', '-l', '1.0-alt1'), '')
+
     def test_new_package_discovery_does_not_assume_existing_alt_source(self):
         self.spec['package_setup'] = 'discover'
         self.assertIsNone(checkout.prepare(self.spec, self.log))
