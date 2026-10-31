@@ -1838,6 +1838,7 @@ class Board:
 
                 def work():
                     try:
+                        host_env.refresh()  # gitery tags over ssh: a restarted service has no login agent yet
                         stage('задачи girar (taskoteka)')
                         rows, _ = self.gita_ls(force=True)
                         committed = self.committed_tasks(rows)
@@ -5646,6 +5647,7 @@ def main():
     import signal
     faulthandler.register(signal.SIGUSR1, all_threads=True)  # kill -USR1 PID: stacks of all threads to the log (profiling)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))  # a restart (kill PID) is a clean stop, not an error
+    host_env.refresh(max_age=0)  # background threads use ssh (gitery tags, gita) before any button does
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('directory', type=Path, nargs='?',
                         help='UPDATE_QUEUE (default: the newest STATE_DIR/manifests/updates-*)')
