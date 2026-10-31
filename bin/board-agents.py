@@ -342,6 +342,11 @@ def main():
             print(f'{args.id} queued ({len(board_ledger.queued(tx))} waiting)')
         return 0
     if args.command == 'next':
+        import board_failover
+        if board_failover.state(directory).get('answered'):
+            # Codex is back: the queue returns to the dispatcher once the running agents finish
+            print('Codex answers again: start nothing new, finish the running agents', file=sys.stderr)
+            return 0
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
         return 0
     if args.command == 'stale':

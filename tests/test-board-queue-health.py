@@ -191,7 +191,9 @@ class HealthTest(unittest.TestCase):
                                            '"You\'ve hit your usage limit. Try again at Nov 30th."}}\n')
         dispatcher.finish(self.queue, path)
         state = health.status(self.queue)
-        self.assertTrue(state['paused'] and state.get('manual'))
+        self.assertTrue(state['paused'] and state['categories'] == ['provider'] and not state.get('manual'))
+        self.assertTrue(health.tick(self.queue))  # the service hands it over: no board question
+        self.assertEqual(health.read(self.queue / 'review-board.json', {})['decisions'], [])
         self.assertIn('limited', state['jobs'])
         self.assertIn('usage limit', state['reason'])
         self.assertEqual(state['sessions'], {'limited': 'abc'})
@@ -200,6 +202,62 @@ class HealthTest(unittest.TestCase):
         job = next(r for r in health.board_ledger.queue_rows(self.queue) if r.get('resumed_from') == 'limited')
         self.assertEqual(job['session']['thread'], 'abc')
         self.assertIn('Limit lifted', job['session']['prompt'])
+
+    def limited(self, ident='limited'):
+        self.enqueue(ident)
+        path = dispatcher.claim(self.queue)
+        write(path / 'receipt.json', {'exit_code': 1, 'finished': health.now()})
+        (path / 'events.jsonl').write_text('{"type":"thread.started","thread_id":"abc"}\n'
+                                           '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit. '
+                                           'Upgrade to Plus, or try again at Nov 30th, 2026 2:31 PM."}}\n')
+        dispatcher.finish(self.queue, path)
+        return path
+
+    def test_failover_hands_the_queue_to_the_session_and_takes_it_back(self):
+        import board_failover as failover
+        self.enqueue('running')
+        dispatcher.claim(self.queue)  # another Codex worker still runs
+        self.limited()
+        self.assertFalse(failover.handover(self.queue))
+        with health.board_ledger.ledger(self.queue) as tx:
+            health.board_ledger.transition(tx, 'running', 'claimed', 'failed', result={'status': 'failed'})
+        self.assertTrue(failover.handover(self.queue))
+        self.assertTrue(failover.standby(self.queue))
+        self.assertFalse(health.status(self.queue)['paused'])
+        rows = health.board_ledger.queue_rows(self.queue)
+        self.assertEqual([r['resumed_from'] for r in rows], ['limited'])
+        events = [json.loads(l) for l in (self.queue / 'review-events.jsonl').read_text().splitlines()]
+        self.assertEqual(events[-1]['kind'], 'queue-owner')
+        self.assertEqual(events[-1]['owner'], 'agent')
+        state = failover.state(self.queue)
+        self.assertEqual(state['next_probe'], failover.retry_at(state['reason']))
+        with self.assertRaises(ValueError):
+            dispatcher.claim(self.queue)  # the dispatcher runs nothing while the session owns the queue
+        with patch.object(failover, 'probe', return_value=False) as probe:
+            self.assertFalse(failover.take_back(self.queue, 'codex', now=state['next_probe'] - 1))
+            probe.assert_not_called()  # not before the reset time the refusal named
+            self.assertFalse(failover.take_back(self.queue, 'codex', now=state['next_probe']))
+        with patch.object(failover, 'probe', return_value=True):
+            with health.board_ledger.ledger(self.queue) as tx:  # a session agent still works
+                row = health.board_ledger.queued(tx)[0]
+                health.board_ledger.transition(tx, row['id'], 'queued', 'claimed')
+                health.board_ledger.transition(tx, row['id'], 'claimed', 'running')
+            self.assertFalse(failover.take_back(self.queue, 'codex', now=10**12))
+            self.assertTrue(failover.state(self.queue)['answered'])
+            with health.board_ledger.ledger(self.queue) as tx:
+                health.board_ledger.transition(tx, row['id'], 'running', 'done', result={'status': 'done'})
+            self.assertTrue(failover.take_back(self.queue, 'codex', now=10**12))
+        self.assertFalse(failover.standby(self.queue))
+        self.assertFalse(failover.state(self.queue))
+        with failover.board_queue.ownership(self.queue) as owner:
+            self.assertEqual(owner['owner'], 'dispatcher')
+
+    def test_owner_chosen_by_hand_is_not_standby(self):
+        import board_failover as failover
+        with failover.board_queue.ownership(self.queue) as owner:
+            owner['owner'] = 'agent'
+        self.assertFalse(failover.standby(self.queue))
+        self.assertFalse(failover.take_back(self.queue, 'codex', now=10**12))
 
     def test_snapshot_continuation_preserves_original_evidence(self):
         self.job['input_mode'] = 'snapshot'

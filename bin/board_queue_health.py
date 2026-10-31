@@ -114,8 +114,13 @@ def admit(state, job):
     return True
 
 
-def provider_limit(path):
-    """The model provider's refusal (usage limit) from the CLI's own error events, or ''."""
+# the CLI's own error events; a package failure never reads like this (Codex 0.166)
+REFUSALS = ('usage limit', 'not logged in', 'please log in', 'unauthorized', 'invalid api key',
+            'insufficient_quota', 'account has been deactivated')
+
+
+def provider_refusal(path):
+    """The model provider's refusal (usage limit, lost login) from the CLI's own error events, or ''."""
     try:
         lines = (path / 'events.jsonl').read_text(errors='replace').splitlines()
     except OSError:
@@ -125,9 +130,9 @@ def provider_limit(path):
             event = json.loads(line)
         except ValueError:
             continue
-        if isinstance(event, dict) and event.get('type') == 'turn.failed':
-            message = str((event.get('error') or {}).get('message', ''))
-            if 'usage limit' in message.lower():
+        if isinstance(event, dict) and event.get('type') in ('turn.failed', 'error'):
+            message = str(event.get('message') or (event.get('error') or {}).get('message', ''))
+            if any(marker in message.lower() for marker in REFUSALS):
                 return message
     return ''
 
@@ -141,10 +146,11 @@ def report(directory, path, result, legacy=False):
     reason = match.group(2) if match else ''
     if legacy:
         reason = result.get('summary', '') + '\n' + action
-    thread = None
-    if not reason and (limit := provider_limit(path)):
-        # every next job fails the same way: hold them all until the operator resumes (2026-10-31)
-        reason, match = 'Исполнитель упёрся в лимит модели: ' + limit, None
+    thread = provider = None
+    if not reason and (provider := provider_refusal(path)):
+        # every next job fails the same way: hold them; the dispatcher service hands the queue to the
+        # session (board_failover) until Codex answers again (2026-10-31)
+        reason, match = 'Codex отказывается работать: ' + provider, None
         thread = read(path / 'state.json', {}).get('thread_id')
     if not reason:
         return False
@@ -158,8 +164,8 @@ def report(directory, path, result, legacy=False):
         # Restricted worker access does not establish a host-wide outage.
         # Keep its terminal result for triage without stopping independent jobs.
         return False
-    category = match.group(1) if match and not legacy else None
-    if category:
+    category = 'provider' if provider else match.group(1) if match and not legacy else None
+    if category and category != 'provider':
         # The prefix is the worker's claim; only the host checks of its category stop the queue.
         found = board_env_probe.problems(category, job.get('packages', []))
         (path / 'env-probe.json').write_text(json.dumps(
@@ -258,9 +264,14 @@ def automatic(state):
     return bool(state.get('paused') and state.get('categories') and not state.get('manual'))
 
 
+def provider(state):
+    """A pause for the Codex provider: the dispatcher service hands the queue over, nobody is asked."""
+    return bool(state.get('paused') and 'provider' in state.get('categories', []))
+
+
 def recheck(state):
     """Problems the host checks of an automatic pause still find, or None when not due."""
-    if not automatic(state) or time.time() < state.get('next_probe', 0):
+    if not automatic(state) or provider(state) or time.time() < state.get('next_probe', 0):
         return None
     packages = sorted({p for job in state.get('jobs', {}).values() for p in job.get('packages', [])})
     found = []
@@ -289,6 +300,8 @@ def tick(directory):
                 state.update(paused=False, resumed=now(), automatic_resume=note)
             else:
                 state.update(next_probe=time.time() + PROBE_INTERVAL, probe_problems=found)
+        if provider(state):
+            return True  # board_failover.handover in the dispatcher service
         if state.get('paused'):
             question(directory, state)
             board = read(directory / 'review-board.json', {})

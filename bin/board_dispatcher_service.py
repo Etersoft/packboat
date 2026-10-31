@@ -386,8 +386,10 @@ def serve(args, queue):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 4
-        with ownership(queue, 'dispatcher'):
-            pass
+        import board_failover
+        if not board_failover.standby(queue):  # a failover keeps the service up to take the queue back
+            with ownership(queue, 'dispatcher'):
+                pass
         stopping = False
 
         def stop(signum, frame):
@@ -417,9 +419,17 @@ def serve(args, queue):
                         attempted.discard(current_id)
                     reader.join(timeout=1)
                     del children[current_id]
-                if time.monotonic() >= next_scan:
+                if time.monotonic() >= next_scan and not children and board_failover.standby(queue):
+                    # the session runs the queue while Codex refuses; only probe it
+                    if board_failover.take_back(queue, args.codex):
+                        event(path, 'failover_back')
+                    next_scan = time.monotonic() + max(args.interval, 60)
+                elif time.monotonic() >= next_scan:
                     try:
                         paused = board_queue_health.tick(queue)
+                        if paused and board_failover.handover(queue):
+                            event(path, 'failover_to_session')
+                            paused = True  # this scan launches nothing more
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         paused = True
                         event(path, 'queue_health_error', reason=str(error)[:500])
@@ -449,7 +459,7 @@ def serve(args, queue):
                     agents = module('service_agents', 'board-agents.py')
                     recoveries = [r for r in active if r.get('executor') == 'codex-cli' and not r.get('done')
                                   and (queue / 'evidence/cli-jobs' / str(r.get('id')) / 'receipt.json').is_file()]
-                    queued = [] if paused else board_ledger.queue_rows(queue)
+                    queued = [] if paused or board_failover.standby(queue) else board_ledger.queue_rows(queue)
                     occupied = {p for r in active if not r.get('done') for p in r.get('packages', [])}
                     free = max(0, agents.limit() - len(agents.running(active)))
                     for selected in recoveries + queued:
