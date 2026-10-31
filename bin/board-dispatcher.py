@@ -300,7 +300,9 @@ def enqueue(directory, spec, tx=None, **fields):
             output.write(payload)
         evidence.chmod(0o444)
         job['snapshot_sha256'] = hashlib.sha256(payload).hexdigest()
-    board_ledger.enqueue(tx, job)
+    # security backports go first: the user expects branch tasks right after the Sisyphus build (authlib #439263
+    # waited behind 30 updates, 2026-10-31)
+    board_ledger.enqueue(tx, job, first='branch-send' in (spec.get('authorized_actions') or []))
     return {'id': job['id'], 'status': 'queued'}
 
 
