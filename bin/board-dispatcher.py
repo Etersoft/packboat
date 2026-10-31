@@ -156,8 +156,10 @@ def job_dir(directory, ident):
 
 
 def effective_sandbox(spec):
+    # every authorized action needs the network (girar, ALTRepo, gitery, forges): workspace-write of Codex has
+    # none, and branch sends hung on ALTRepo until they gave up (liburiparser #439350, authlib #439263, 2026-10-31)
     if spec['sandbox'] != 'workspace-write' or (
-            'package-build' not in spec.get('authorized_actions', []) and not spec.get('diagnostic_source')):
+            not spec.get('authorized_actions') and not spec.get('diagnostic_source')):
         return spec['sandbox']
     mode = settings.get('PACKAGE_WORKER_SANDBOX') or 'workspace-write'
     if mode not in ('workspace-write', 'danger-full-access'):
