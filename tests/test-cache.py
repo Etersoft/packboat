@@ -47,6 +47,15 @@ class CacheTest(unittest.TestCase):
         cache.cached('repology', 'a/b', fetch)
         self.assertEqual(fetch.calls, 2)
 
+    def test_hung_fetch_of_another_process_does_not_hang_the_caller(self):
+        import fcntl
+        cache.cached('repology', 'warm', Fetch([1]))
+        warm = next(cache.ROOT.rglob('*warm*.lock'))
+        with open(warm.with_name(warm.name.replace('warm', 'busy')), 'w') as held, patch.object(cache, 'LOCK_WAIT', 1):
+            fcntl.flock(held, fcntl.LOCK_EX)  # another process is fetching 'busy'
+            with self.assertRaises(cache.Unavailable):
+                cache.cached('repology', 'busy', Fetch([2]))
+
     def test_failure_backoff_and_stale_value(self):
         path = cache.path_of('beehive', 'ftbfs')
         self.assertEqual(cache.cached('beehive', 'ftbfs', Fetch(['old'])), ['old'])

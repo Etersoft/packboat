@@ -79,6 +79,8 @@ class Unavailable(Exception):
     """The service failed (now or recently, see backoff) and there is no earlier answer."""
 
 
+LOCK_WAIT = 180  # seconds to wait for another process fetching the same key
+
 def _safe(key):
     key = str(key)
     name = re.sub(r'[^\w.+-]', '_', key)[:100]
@@ -156,7 +158,18 @@ def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False, text=Fal
         raise Unavailable(f'{namespace} {key}: {(_fail_state(path) or {}).get("error", "failed")} (retry later)')
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + '.lock'), 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # a hung fetch of another process must not hang this one too (repology, node26 2026-10-31)
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    if has and stale:
+                        return value
+                    raise Unavailable(f'{namespace} {key}: another process is still fetching it (retry later)') from None
+                time.sleep(1)
         if not refresh:  # another process may have fetched it while we waited
             has, value, fresh, _ = status(namespace, key, path=path, ttl=ttl, text=text)
             if fresh:

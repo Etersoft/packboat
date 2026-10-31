@@ -48,7 +48,7 @@ _loop = None
 _lock = threading.Lock()
 
 
-def _run(coroutine, timeout=600):
+def _run(coroutine, timeout=180):  # a worker's command runner kills longer waits
     """Run COROUTINE in one background event loop: the client's rate limiter is bound to a single loop."""
     global _loop
     with _lock:
