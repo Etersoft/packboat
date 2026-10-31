@@ -183,6 +183,13 @@ def prompt_for(job):
         'Execute only the explicit job below. Applicable AGENTS.md and specialist rules still apply.\n'
         f'Instruction paths are relative to {Path(__file__).resolve().parents[1]}, never the package cwd. '
         f'In particular ../CLAUDE.md means {Path(__file__).resolve().parents[2] / "CLAUDE.md"}.\n'
+        f'Run the tools by absolute path ({Path(__file__).resolve().parent}/NAME): your cwd is the package, '
+        f'where scripts/ and history/ do not exist; history/PKG.md is {Path(__file__).resolve().parents[1]}/history/PKG.md.\n'
+        # node26 (2026-10-31): a git reset over 38k files was killed mid-way and left an empty index
+        'Your command runner kills long commands. Start every long operation (hasher build, docker test, '
+        'git checkout/reset/add over a large tree, big downloads) in the background with nohup, output to a log '
+        'under ~/tmp/claude, and poll the log; never run such a command in the foreground. A command killed '
+        'with exit 143/130 was cut by that limit: check the state it left before anything else.\n'
         'scripts/*.sh are bash scripts: run them directly (scripts/review-task.sh ...), never with python3; '
         'a SyntaxError from python3 on a .sh file is your invocation error, not a broken tool.\n'
         'Do not expand scope or commit girar tasks. Publication is forbidden except what authorized_actions\n'
