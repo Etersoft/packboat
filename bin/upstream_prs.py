@@ -7,8 +7,8 @@ reconcile() fills the gaps that agents leave:
     only PR of ours there for the only open fix of that repository) gets the PR URL and status "pr";
   - every fix with a PR gets "pr_state": open | merged | closed (closed without merge);
   - the PR URL is written once to history/PKG.md of the card's packages.
-Our PRs come from the public GitHub search API (author GITHUB_USER of config.local.md, cached CACHE_TTL
-seconds; without GITHUB_USER nothing is looked up);
+Our PRs and issues come from the public GitHub search API (author GITHUB_USER of config.local.md, cached
+CACHE_TTL seconds; without GITHUB_USER nothing is looked up); issues are only listed on the /prs page;
 a GitLab merge request on a card (https://HOST/GROUP/PROJECT/-/merge_requests/N) gets its pr_state from
 the public GitLab API of that host (cached an hour); other non-GitHub projects are left as they are.
 
@@ -39,15 +39,21 @@ RECENT_DAYS = 30
 HISTORY = settings.history_dir()
 
 
-def our_prs(force=False):
-    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first ([] without GITHUB_USER);
-    GitHub search is cached an hour (scripts/cache.py 'github-prs'), the old list while it fails."""
+def our_items(force=False):
+    """[{kind: pr|issue, repo, number, title, url, state}] of GITHUB_USER's PRs and issues, newest first
+    ([] without GITHUB_USER); GitHub search is cached an hour (scripts/cache.py 'github-prs'), the old
+    list while it fails."""
     if not GITHUB_USER:
         return []
     try:
         return cache.cached('github-prs', GITHUB_USER, _search, refresh=force)
     except cache.Unavailable:
         return []
+
+
+def our_prs(force=False):
+    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first."""
+    return [item for item in our_items(force) if item.get('kind', 'pr') == 'pr']
 
 
 def cache_info():
@@ -69,26 +75,29 @@ def cache_info():
 
 def _search():
     prs = []
-    for page in (1, 2, 3):
-        url = (f'https://api.github.com/search/issues?q=is:pr+author:{GITHUB_USER}'
-               f'&sort=created&order=desc&per_page=100&page={page}')
-        request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
-                                                       'User-Agent': 'alt-packaging-agents'})
-        with urllib.request.urlopen(request, timeout=30) as response:  # rate limit, network: raises
-            items = json.load(response).get('items', [])
-        for item in items:
-            repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
-            merged = (item.get('pull_request') or {}).get('merged_at')
-            prs.append({'repo': repo, 'number': item['number'], 'title': item['title'], 'url': item['html_url'],
-                        'state': 'merged' if merged else item['state'], 'created': item['created_at'][:16].replace('T', ' '),
-                        'updated': item['updated_at'][:16].replace('T', ' '), 'comments': item.get('comments', 0),
-                        'draft': item.get('draft', False)})
-        if len(items) < 100:
-            break
+    for kind in ('pr', 'issue'):
+        for page in (1, 2, 3):
+            url = (f'https://api.github.com/search/issues?q=is:{kind}+author:{GITHUB_USER}'
+                   f'&sort=created&order=desc&per_page=100&page={page}')
+            request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
+                                                           'User-Agent': 'alt-packaging-agents'})
+            with urllib.request.urlopen(request, timeout=30) as response:  # rate limit, network: raises
+                items = json.load(response).get('items', [])
+            for item in items:
+                repo = re.sub(r'^https://api\.github\.com/repos/', '', item['repository_url'])
+                merged = (item.get('pull_request') or {}).get('merged_at')
+                # an issue closed as fixed is "completed", as won't fix "not_planned"
+                state = 'merged' if merged else 'completed' if item.get('state_reason') == 'completed' else item['state']
+                prs.append({'kind': kind, 'repo': repo, 'number': item['number'], 'title': item['title'],
+                            'url': item['html_url'], 'state': state, 'created': item['created_at'][:16].replace('T', ' '),
+                            'updated': item['updated_at'][:16].replace('T', ' '), 'comments': item.get('comments', 0),
+                            'draft': item.get('draft', False)})
+            if len(items) < 100:
+                break
     # the search counts only conversation comments; review comments on the code (often the real feedback)
     # need the PR itself: one request per open PR, inside the same hourly cache
     for pr in prs:
-        if pr['state'] != 'open':
+        if pr['state'] != 'open' or pr['kind'] != 'pr':
             continue
         request = urllib.request.Request(f"https://api.github.com/repos/{pr['repo']}/pulls/{pr['url'].rsplit('/', 1)[1]}",
                                          headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'alt-packaging-agents'})
@@ -101,8 +110,8 @@ def _search():
 
 
 def pr_list(directory, force=False):
-    """Our PRs for the /prs page: each with the ALT packages and tasks it belongs to (cards, history)."""
-    prs = [dict(pr) for pr in our_prs(force)]
+    """Our PRs and issues for the /prs page: each with the ALT packages and tasks it belongs to (cards, history)."""
+    prs = [{'kind': 'pr'} | pr for pr in our_items(force)]
     try:
         board = __import__('board_store').read(directory / 'review-board.json')
     except (OSError, ValueError):
