@@ -106,7 +106,10 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'Запрос с доски Packboat (строка {record["line"]} журнала, отпечаток {record["sha256"]}):\n'
         + json.dumps(event, ensure_ascii=False) + '\n\n'
         f'Цель: {KIND_SCOPE[kind]} Ответ и все тексты для человека — по-русски.\n\n'
-        + instruction(kind, event, repo) +
+        + instruction(kind, event, repo)
+        + (f'**Ответ пользователя о составе работы:** «{record["scope_answer"]}». Выбран пакет {package}; '
+           'если ответ просит больше (например, оба пакета задачи), сделай это в той же задаче.\n\n'
+           if record.get('scope_answer') else '') +
         '## Что уже готово\n'
         '- Текущий каталог — git-репозиторий пакета, подготовленный супервизором. '
         'Не клонируй заново и не создавай вложенный каталог.\n'

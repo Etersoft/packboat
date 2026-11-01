@@ -366,7 +366,8 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
 def record(row, job=None):
     """The view of an event the handlers take (make_contract, worker_prompts)."""
     return {'sha256': row['sha'], 'line': row['line'], 'event': row['event'],
-            'job_id': job or exec_id(row['sha']), 'package_choice': row.get('package_choice')}
+            'job_id': job or exec_id(row['sha']), 'package_choice': row.get('package_choice'),
+            'scope_answer': row.get('scope_answer')}
 
 
 def exec_id(sha):
@@ -706,7 +707,16 @@ def answer(ctx, row):
         board_ledger.move(row, 'deferred', reason=note)
         return
     if kind == 'scope':
-        row['package_choice'] = decision['answer']
+        names = rework_names(ctx.queue, row['event'])
+        choice = decision['answer']
+        if choice not in names:
+            # a free answer («свой ответ»: «Оба пакета, решение одинаковое», wine #439394 2026-11-01): the package
+            # it names (longest name first: wine-vanilla before wine), else the first; the worker reads the text
+            said = decision.get('answer_text') or ''
+            choice = next((n for n in sorted(names, key=len, reverse=True)
+                           if re.search(rf'(?<![\w.+-]){re.escape(n)}(?![\w.+-])', said)), names[0] if names else choice)
+            row['scope_answer'] = said[:TEXT]
+        row['package_choice'] = choice
         board_ledger.move(row, 'open', step=EXEC, reason=note)
     elif kind in ('start', 'branch-plan'):
         board_ledger.move(row, 'open', reason=note)  # the same step again: its contract reads the answer

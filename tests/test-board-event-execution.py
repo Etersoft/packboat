@@ -454,6 +454,18 @@ class EventTest(unittest.TestCase):
         self.assertEqual((row['state'], row['package_choice']), ('running', 'two'))
         self.assertEqual(self.job(row['jobs'][0])['packages'], ['two'])
 
+    def test_rework_scope_free_answer_names_or_defaults_the_package(self):
+        card = {'task': 7, 'history': ['one', 'two'], 'packages': ['one 1 -> 2', 'two 1 -> 2']}
+        self.board(tasks=[card])
+        self.append(kind='rework', task=7, text='fix', user='lav')
+        execution.enable(self.queue, True)
+        row = self.tick()[0]
+        self.answer(row['decision_id'], 'свой ответ', 'Оба пакета, решение одинаковое')
+        with patch.object(execution.settings, 'package_dir', return_value=Path(self.spec['cwd'])):
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['package_choice']), ('running', 'one'))
+        self.assertIn('Оба пакета', self.job(row['jobs'][0])['contract']['prompt'])
+
     def test_defer_answer_stops_the_event(self):
         row = self.started()
         self.finish(row['jobs'][0], 'needs-input', 'Вопрос')
