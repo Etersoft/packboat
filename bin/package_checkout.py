@@ -203,7 +203,7 @@ def place_checkout(source, target):
             return
         if error.errno != errno.EXDEV:
             raise
-        # Clone/download remains in $TMPDIR/claude. This private destination-side assembly
+        # This private destination-side assembly
         # is needed only when final placement crosses filesystems; no target is
         # exposed until the complete copy is atomically installed without replacement.
         with tempfile.TemporaryDirectory(prefix='.packboat-install-', dir=target.parent) as assembly:
@@ -339,8 +339,9 @@ def prepare(spec, log):
         if not rpmgp or not rpmgp.is_file():
             raise CheckoutError('Configured EBU_DIR/bin/rpmgp is unavailable')
         target.parent.mkdir(exist_ok=True)
-        temp_root = settings.tmp_dir()
-        with tempfile.TemporaryDirectory(prefix=f'checkout-{name}-', dir=temp_root) as stage:
+        # staged next to the target: package git work lives in PACKAGE_ROOT, not $TMPDIR (lav 2026-11-01),
+        # and the final placement stays on one filesystem
+        with tempfile.TemporaryDirectory(prefix=f'.packboat-checkout-{name}-', dir=target.parent) as stage:
             env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
             print(f'[checkout] {rpmgp} -g {name}', file=log, flush=True)
             code = run_clone([str(rpmgp), '-g', name], stage, env, log)
