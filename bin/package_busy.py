@@ -6,7 +6,8 @@ Reasons a package is busy:
   - an agent in «В работе» of the board (a running job of the job ledger) works on it
     (not the job of PACKBOAT_JOB: a dispatcher worker checking its own package);
   - the update queue follows a build of it (status in-progress/built/needs-review/tested/pending);
-  - an open build order (STATE_DIR/manifests/orders.json: requested/working);
+  - an open build order (STATE_DIR/manifests/orders.json: requested/working/attached, or waiting/needs-user:
+    an order held for another task or a user answer still owns the package, a second order would repeat it);
   - a member of its package group (STATE_DIR/manifests/package-groups.json) is busy for one of these reasons:
     the group is built in one task, so the work joins that task/agent.
 
@@ -37,7 +38,7 @@ FOREIGN_OPEN = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTI
 STALE_FAILED = timedelta(days=14)  # an older FAILED task is history (cleaner/reminder tasks repeat weekly)
 ABANDONED = timedelta(days=60)  # a foreign task not built for this long is abandoned, not work in progress
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
-ORDER_OPEN = ('requested', 'working', 'attached')
+ORDER_OPEN = ('requested', 'working', 'attached', 'waiting', 'needs-user')
 
 
 def _load(path, default):
