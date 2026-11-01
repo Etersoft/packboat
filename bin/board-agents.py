@@ -114,6 +114,20 @@ def last_activity(agent, directory):
     return max(times)
 
 
+def cli_worker_alive(agent, directory):
+    """A dispatcher-owned Codex job whose process still runs is confirmed by the process itself:
+    `note` refuses such jobs, so the stale report would repeat with nothing to do."""
+    if agent.get('executor') != 'codex-cli':
+        return False
+    job = directory / 'evidence/cli-jobs' / agent['id']
+    try:
+        pid = json.loads((job / 'worker.json').read_text()).get('pid')
+        args = Path(f'/proc/{pid}/cmdline').read_bytes()
+    except (OSError, ValueError, AttributeError):
+        return False
+    return str(job).encode() in args
+
+
 def stale(directory, report=False):
     """Unconfirmed registrations, not proven dead executors; report: mark them, one event each."""
     found, events = [], []
@@ -123,7 +137,7 @@ def stale(directory, report=False):
             if agent.get('done'):
                 continue
             last = last_confirmation(agent)
-            if clock - last < limit_s:
+            if clock - last < limit_s or cli_worker_alive(agent, directory):
                 if report and agent.get('stale'):
                     board_ledger.update_job(tx, agent['id'], stale=None)
                 continue

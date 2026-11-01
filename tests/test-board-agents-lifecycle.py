@@ -141,5 +141,18 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['other'])
 
 
+    def test_live_cli_worker_is_not_stale(self):
+        job = self.directory / 'evidence/cli-jobs/x'
+        job.mkdir(parents=True)
+        agent = {'id': 'x', 'executor': 'codex-cli'}
+        (job / 'worker.json').write_text(json.dumps({'pid': 1}))
+        self.assertFalse(board.cli_worker_alive(agent, self.directory))
+        import os
+        with patch.object(Path, 'read_bytes', return_value=f'codex\0{job}/result.json\0'.encode()):
+            (job / 'worker.json').write_text(json.dumps({'pid': os.getpid()}))
+            self.assertTrue(board.cli_worker_alive(agent, self.directory))
+            self.assertFalse(board.cli_worker_alive({'id': 'x'}, self.directory))
+
+
 if __name__ == '__main__':
     unittest.main()
