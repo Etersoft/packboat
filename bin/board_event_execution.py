@@ -862,7 +862,9 @@ def ask(queue, sha):
 
 
 def close_question(queue, ident):
-    if any(d.get('id') == ident for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])):
+    # an answered question stays (board-decision refuses it): the answer is the record of the decision
+    if any(d.get('id') == ident and not d.get('answer')
+           for d in journal_json(queue, queue / 'review-board.json', {}).get('decisions', [])):
         board_decision('close', '--if-unanswered', ident, queue)
 
 
