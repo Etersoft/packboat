@@ -279,6 +279,16 @@ class EventTest(unittest.TestCase):
         self.assertEqual(self.decisions(), [])
         self.assertEqual(len(row['jobs']), 3)
 
+    def test_external_wait_is_deferred_not_repaired(self):
+        row = self.started()
+        self.finish(row['jobs'][0], 'blocked', 'waits for #437587')
+        self.tick()
+        self.finish(self.row()['jobs'][-1], 'done', 'checked', self.diagnosis(False, 'external', 'task not committed'))
+        row = self.tick()[0]
+        self.assertEqual(row['state'], 'deferred')
+        self.assertIn('fix it', row['reason'])
+        self.assertEqual(self.decisions(), [])
+
     def test_free_answer_buys_one_diagnostic_and_its_resume(self):
         row = self.started()
         self.finish(row['jobs'][0], 'failed', 'broken')

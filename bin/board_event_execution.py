@@ -7,6 +7,7 @@ A line of review-events.jsonl that has a handler becomes the ledger event SHA wi
                      `--- blocked/failed --> diagnostic job --> safe: resume job
                                                             --> a user decision: waiting-human
                                                             --> an automation fault: repair
+                                                            --> a wait (task, upstream release): deferred
   waiting-human --answer--> resume (continue; an answer to the worker) | diagnostic (a free answer)
                             | deferred (defer)
 
@@ -648,7 +649,7 @@ def diagnosis(state, result):
             or type(value.get('safe_to_resume')) is not bool
             or (value['safe_to_resume'] and state != 'done')
             or any(not isinstance(value.get(k), str) or not value[k].strip() for k in ('reason', 'intervention'))
-            or value.get('intervention_owner', 'internal') not in ('internal', 'user')
+            or value.get('intervention_owner', 'internal') not in ('internal', 'user', 'external')
             or not isinstance(value.get('evidence'), list) or not value['evidence']):
         return None
     return value
@@ -674,6 +675,15 @@ def diagnosed(ctx, row, job, result):
                 + '\n'.join(str(item) for item in value['evidence'][:8])
                 + f'\n\n«{CONTINUE}» — когда это сделано; полномочия и ACL не расширяются.')
         question(ctx, row, 'blocker', f'Нужно ваше действие: {label(row)}', text, source_job=attempt(row))
+    elif value.get('intervention_owner') == 'external':
+        # a wait for something outside (another task committed, an upstream release): nothing to repair
+        # or ask; an order keeps the package as waiting (croaring #218, PyQt6-WebEngine #227, 2026-11-01)
+        event = row['event']
+        if event.get('kind') in ('build-order', 'check-order') and event.get('id'):
+            subprocess.run([sys.executable, str(REPO / 'scripts/board-record.py'), '--queue', str(ctx.queue), 'order',
+                            str(event['id']), '--status', 'waiting', '--note', f'Ждёт: {value["intervention"]}'[:TEXT]],
+                           check=False)
+        board_ledger.move(row, 'deferred', reason=f'Ждёт: {value["intervention"]}'[:TEXT])
     else:
         board_ledger.move(row, 'repair', reason=value['reason'][:TEXT])
 
