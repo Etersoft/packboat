@@ -881,6 +881,8 @@ class Board:
             words = entry.split()
             if not words or words[0] == 'rebuild':  # "rebuild A, B": rdeps rebuilt in the task, not tested
                 continue
+            if len(words) == 1 and (pair := re.fullmatch(r'(\S+?)(?:\.git)?=(\S+)', words[0])):
+                words = [pair[1], pair[2]]  # a card-less task's "NAME.git=TAG"
             try:
                 branch = (((item.get('live') or {}).get('branch')) or 'sisyphus').lower()
                 path = self.directory / 'evidence/docker-tests' / f'{words[0]}@{branch}.json'
@@ -1697,19 +1699,23 @@ class Board:
         return reasons
 
     def branch_test_blockers(self, item, live):
-        """A branch task is committed only after a passed docker upgrade test of its build there
-        (roundcube p10: apt removed the installed roundcube-apache2 on the upgrade)."""
+        """A task is committed only after a passed docker clean and upgrade test of its build in its branch
+        (roundcube p10: apt removed the installed roundcube-apache2 on the upgrade; Sisyphus too: lav 2026-11-01,
+        dotnet 10.0 #439048 went to commit with failed upgrade tests)."""
         branch = ((live or {}).get('branch') or 'sisyphus').lower()
-        if branch == 'sisyphus' or item.get('test_rebuild') or item.get('level') == 'test':
+        if item.get('test_rebuild') or item.get('level') in ('test', 'removal'):
             return []
         reasons = []
         for name, record in self.docker_tests({**item, 'live': live}).items():
             runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
             run = f'BRANCH={branch} TASKS={item["task"]} scripts/package-docker-test.sh {name}'
-            if not record or record.get('branch') != branch or record.get('stale'):
+            if not record or (record.get('branch') or '').lower() != branch or record.get('stale'):
                 reasons.append(f'{name}: нет docker-теста обновления в {branch} ({run})')
-            elif record.get('result') != 'passed' or runs.get('upgrade') not in ('passed', 'skipped'):
-                reasons.append(f'{name}: docker-тест в {branch} не пройден ({record.get("details") or record.get("result")})')
+            elif (record.get('result') != 'passed' or runs.get('upgrade') not in ('passed', 'skipped')
+                  or runs.get('clean') not in ('passed', 'skipped', None)):
+                missing = ' — прогона upgrade нет' if 'upgrade' not in runs else ''
+                reasons.append(f'{name}: docker-тест в {branch} не пройден{missing} '
+                               f'({record.get("details") or record.get("result")}; {run})')
         return reasons
 
     def commit(self, task, user=None, message=''):
