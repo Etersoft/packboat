@@ -293,10 +293,10 @@ def repo_ahead(pairs, branch):
 
 
 def card_releases(item):
-    """(NAME, NEW) of a card's "NAME OLD -> NEW [(branch)]" lines."""
+    """(NAME, NEW) of a card's "NAME OLD -> NEW [(branch)]" lines, or of a card-less task's "NAME.git=TAG"."""
     pairs = []
     for line in item.get('packages', []):
-        match = re.match(r'(\S+)(?: \S+)? -> (\S+)', line)
+        match = re.match(r'(\S+)(?: \S+)? -> (\S+)', line) or re.fullmatch(r'(\S+?)(?:\.git)?=(\S+)', line)
         if match and re.match(r'\d', match[2]):
             pairs.append((match[1], match[2]))
     return pairs
@@ -1275,6 +1275,10 @@ class Board:
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
+                # a CVE in the changelog decides the branches to send to, with or without a card
+                review[-1]['cves'] = self.card_cves(review[-1])
+                review[-1]['security_absent'] = self.security_absent(review[-1]) if review[-1]['cves'] else []
+                review[-1]['security_missing'] = self.security_missing(review[-1], row, rows)
         executions = self.rework_executions()
         for item in review:
             if (item.get('rework') or {}).get('status') in ('requested', 'working'):
