@@ -4542,8 +4542,10 @@ async function loadMyBugs(){try{const r=await fetch('/api/my-bugs');BDATA=await 
 // task (bugs-addressed.py lets the send pass), or answer it (draft buttons); chosen before or after the worker runs
 function cardBugChoice(x){const r=((BDATA||{}).requested||{})[x.id]||{};const p=esc(x.pkg);
  if(r.status==='separate')return ` <span class="badge" title="${esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' '))}">отдельной задачей</span> <button class="sm" onclick="separateBug('${p}',${x.id},true,this)" title="Вернуть баг в эту сборку: отправка снова потребует его решить">вернуть в сборку</button>`;
- if(r.status||r.draft||r.replied||r.closed)return ' <span class="badge">'+bugStateHtml(r)+'</span>';
- return ` <button class="sm fix" onclick="fixBugs('${p}',[${x.id}],this)" title="Исправить в этом релизе: переделка задачи на проверке, в changelog closes: #${x.id}">Решить в этом релизе</button> <button class="sm" onclick="separateBug('${p}',${x.id},false,this)" title="Эта сборка идёт без бага (проверка отправки его не требует); баг остаётся открытым, «Решить» — позже отдельной задачей">Отдельной задачей</button>`}
+ const pending=['requested','after-commit'].includes((r.reply||{}).status);
+ // «нужно решение» with a draft reply: the user still chooses between a fix, a separate task and the reply
+ if(r.replied||r.closed||pending||(r.status&&!['needs-user','open'].includes(r.status)))return ' <span class="badge">'+bugStateHtml(r)+'</span>';
+ return (r.status?' <span class="badge">'+bugStateHtml(r)+'</span>':'')+` <button class="sm fix" onclick="fixBugs('${p}',[${x.id}],this)" title="Исправить в этом релизе: переделка задачи на проверке, в changelog closes: #${x.id}">Решить в этом релизе</button> <button class="sm" onclick="separateBug('${p}',${x.id},false,this)" title="Эта сборка идёт без бага (проверка отправки его не требует); баг остаётся открытым, «Решить» — позже отдельной задачей">Отдельной задачей</button>`}
 async function separateBug(name,bug,undo,btn){btn.disabled=true;const r=await fetch('/api/bug-separate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug,undo})});const j=await r.json().catch(()=>({}));
  if(!r.ok||j.ok===false){btn.disabled=false;toast(j.error||'Не удалось');return}
  const q=((BDATA||{}).requested=(BDATA||{}).requested||{});if(undo){if(q[bug])delete q[bug].status}else q[bug]={...(q[bug]||{}),package:name,status:'separate',at:new Date().toISOString()};
