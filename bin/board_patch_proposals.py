@@ -4,6 +4,24 @@ import copy
 import re
 import subprocess
 
+ALT_MAIL = re.compile(r'@(altlinux\.(org|ru)|basealt\.ru|etersoft\.ru)', re.I)
+COMMIT_URL = re.compile(r'https?://\S+/commit/[0-9a-f]{7,40}')
+
+
+def patch_origin(text):
+    """('alt'|'upstream'|'foreign'|'', reference) from a patch header: not for upstream, a backport of upstream,
+    a format-patch by a non-ALT author, ours."""
+    head = text.split('\n---\n', 1)[0][:4000]
+    if re.search(r'Upstream-Status:\s*(Inappropriate|Denied)|^Forwarded:\s*not-needed|^Origin:\s*vendor', head, re.I | re.M):
+        return 'alt', 'marked not for upstream in the header'
+    commit = COMMIT_URL.search(head)
+    if commit or re.search(r'Upstream-Status:\s*(Backport|Accepted)|^Origin:\s*(upstream|backport)', head, re.I | re.M):
+        return 'upstream', commit[0] if commit else ''
+    author = re.search(r'^From:\s*(.+)$', head, re.M)
+    if re.match(r'From [0-9a-f]{40} ', head) and author and not ALT_MAIL.search(author[1]):
+        return 'foreign', author[1].strip()  # someone else's patch (Debian, Fedora...), not necessarily upstream
+    return '', ''
+
 
 def git(directory, *args):
     result = subprocess.run(['git', '-C', str(directory), *args], capture_output=True, text=True, errors='replace', timeout=30)
@@ -56,6 +74,21 @@ def sync_card(card):
                 path = paths[0] if len(paths) == 1 else filename
                 entries = card.setdefault('upstream', [])
                 existing = next((e for e in entries if e.get('patch') == path or filename in e.get('title', '')), None)
+                origin, reference = patch_origin(git(directory, 'show', f'{revision}:{path}'))
+                if origin in ('alt', 'upstream') and not (existing and (existing.get('pr') or existing.get('by')
+                                                                        or existing.get('status', 'proposed') != 'proposed')):
+                    # taken from upstream or not for it: nothing to propose (mailman3 #439460)
+                    if origin == 'upstream' and not existing:
+                        existing = {'title': f'{name}: {filename}', 'patch': path, 'package': name, 'project': project, 'bugs': []}
+                        entries.append(existing)
+                    if origin == 'upstream':
+                        existing.update(status='upstream', by='upstream', note=f'backport: {reference}' if reference else 'backport')
+                        existing.update(patch_revision=revision, patch_directory=directory)
+                        changed = True
+                    elif existing:
+                        entries.remove(existing)
+                        changed = True
+                    continue
                 if existing:
                     if existing.get('patch') != path:
                         existing['patch'] = path

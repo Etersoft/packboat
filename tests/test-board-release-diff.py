@@ -140,6 +140,22 @@ class ReleaseDiffTest(unittest.TestCase):
         self.assertEqual(len(card['upstream']), 1)
         self.assertEqual(card['upstream'][0]['status'], 'pr')
 
+    def test_upstream_backport_is_not_proposed(self):
+        from board_patch_proposals import sync_card
+        self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch0: fix.patch\nPatch1: alt.patch\n')
+        (self.directory / 'fix.patch').write_text('Fix\n\nUpstream-Status: Backport\n'
+                                                  'Origin: https://gitlab.com/x/y/-/commit/0123456789abcdef\n')
+        (self.directory / 'alt.patch').write_text('ALT paths\n\nUpstream-Status: Inappropriate\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Declare patches')
+        card = {'packages': ['package 1-alt1 -> 1-alt2'], 'dirs': [str(self.directory)]}
+        self.assertTrue(sync_card(card))
+        self.assertEqual(len(card['upstream']), 1)
+        self.assertEqual(card['upstream'][0]['by'], 'upstream')
+        self.assertEqual(card['upstream'][0]['status'], 'upstream')
+        self.assertIn('/commit/0123456789abcdef', card['upstream'][0]['note'])
+        self.assertFalse(sync_card(card))
+
     def test_rework_moves_unsent_proposal_to_the_new_patch(self):
         from board_patch_proposals import sync_card, read_patch
         self.specfile.write_text('Name: package\nVersion: 1\nRelease: alt2\nPatch0: fix.patch\n')
