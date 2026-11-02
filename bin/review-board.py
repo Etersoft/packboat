@@ -3879,7 +3879,7 @@ button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:1
 .auth-user{padding:4px 12px;border-radius:15px;font-weight:500;font-size:14px;white-space:nowrap}.auth-allowed{background:var(--l1);color:var(--l1i)}.auth-denied{background:var(--l3);color:var(--l3i)}
 .auth-help{cursor:pointer;text-decoration:underline;color:var(--mute);font-size:14px}
 body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
-.badge.acl{font-weight:normal}.badge.acl .acl-other{color:var(--perm)}
+.badge.acl{font-weight:normal}.badge.acl a{color:inherit}.badge.acl .acl-group{border-bottom:1px dotted;cursor:help}.badge.acl .acl-other{color:var(--perm)}
 .card.ingroup{opacity:.55;filter:grayscale(1)}.card.ingroup button,.card.ingroup textarea,.card.ingroup input{pointer-events:none}
 .card.bwait{opacity:.7;border-left:4px solid var(--ok)}.card.bwait .bw{font-weight:600;margin-bottom:6px;color:var(--ok)}
 .card.ingroup .igroup{filter:none;font-weight:600;margin-bottom:6px}
@@ -4377,10 +4377,14 @@ function cardFolded(t){const v=CFOLD[t.task];return v===undefined?((t.live||{}).
 function foldCard(task){const t=((LASTS||{}).review||[]).find(x=>x.task===task)||{task};CFOLD[task]=!cardFolded(t);
  try{localStorage.setItem('rbFold',JSON.stringify(CFOLD))}catch(e){}
  const c=document.getElementById('card-'+task);if(c){const b=c.querySelector('.cbody'),f=c.querySelector('.fold');if(b)b.hidden=CFOLD[task];if(f)f.textContent=CFOLD[task]?'▸':'▾'}}
+// an ACL member: a maintainer links to his page on packages.altlinux.org, a group (@nobody...) explains itself
+const ACLG={nobody:'@nobody: у пакета нет сопровождающего',everybody:'@everybody: исправлять пакет может любой сопровождающий',core:'@core: пакет базовой системы, группа сопровождающих @core'};
+function aclWho(x,me){if(x[0]==='@'){const g=x.slice(1);return `<span class="acl-group" title="${esc(ACLG[g]||x+': группа сопровождающих girar, собирать пакет может любой её участник')}">${esc(x)}</span>`}
+ const l=`<a href="https://packages.altlinux.org/ru/sisyphus/maintainers/${encodeURIComponent(x)}/" target="_blank" rel="noopener" title="Пакеты ${esc(x)} на packages.altlinux.org">${esc(x)}</a>`;return x===me?`<b>${l}</b>`:l}
 // ACL of the card's packages (girar, branch of the task): own packages plain, others highlighted
 function aclHtml(t){const a=t.acl||{},ks=Object.keys(a);if(!ks.length||((t.live||{}).branch||'sisyphus')!=='sisyphus')return '';const me=(WHO||'').split('@')[0];
  const one=(n,m)=>m==null?`<span class="mute" title="ACL ещё загружается">${ks.length>1?esc(n)+': ':''}ACL…</span>`:!m.length?(((t.live||{}).branch||'sisyphus')==='sisyphus'?`<span class="mute" title="В ACL Сизифа пакета нет: новый пакет">${ks.length>1?esc(n)+': ':''}нет (новый)</span>`:`<span class="mute" title="У пакета нет своего ACL в ветке ${esc(t.live.branch)}: в ветках это обычно, пакет не новый">${ks.length>1?esc(n)+': ':''}в ветке пусто</span>`):
-  `<span class="${m[0]===me||!me?'':'acl-other'}" title="ACL ${esc(n)}: ${esc(m.join(' '))}">${ks.length>1?esc(n)+': ':''}${m.slice(0,4).map(x=>x===me?`<b>${esc(x)}</b>`:esc(x)).join(' ')}${m.length>4?' …':''}</span>`;
+  `<span class="${m[0]===me||!me?'':'acl-other'}" title="ACL ${esc(n)}: ${esc(m.join(' '))}">${ks.length>1?esc(n)+': ':''}${m.slice(0,4).map(x=>aclWho(x,me)).join(' ')}${m.length>4?' …':''}</span>`;
  return `<span class="badge acl" title="ACL пакетов в ${esc((t.live||{}).branch||'sisyphus')}">ACL: ${ks.map(n=>one(n,a[n])).join('; ')}</span>`}
 function dependsHtml(t){const d=((t.live||{}).depends||[]).map(x=>parseInt(x,10)).filter(x=>x>0);if(!d.length)return '';
  const st=taskStates(),cards=new Set(((LASTS||{}).review||[]).map(x=>parseInt(x.task,10))),sent=new Set(((LASTS||{}).committed||[]).map(x=>parseInt(x.task,10)));
