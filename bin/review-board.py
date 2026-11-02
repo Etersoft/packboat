@@ -483,20 +483,28 @@ class Board:
         path = self.directory / 'evidence/my-bugs.json'
 
         def fetch():
-            data = rdb('get', '/bug/bugzilla_by_maintainer',
-                       {'maintainer_nickname': MAINTAINER_NICK, 'by_acl': 'by_nick'}, timeout=180) or {}
-            bugs = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'component', 'summary',
-                                              'last_changed', 'assignee', 'reporter', 'product')}
-                    for bug in data.get('bugs', []) if bug.get('status') in OPEN_BUG_STATES]
-            bugs.sort(key=lambda bug: int(bug.get('id') or 0), reverse=True)  # by number, newest first (the user)
+            # the bugs of UPDATE_ALSO_FOR maintainers too («За другие», as in FTBFS): 'for' names whose they are,
+            # a bug on a package shared with the maintainer stays his own
+            bugs = {}
+            for nick in [MAINTAINER_NICK, *UPDATE_ALSO_FOR]:
+                data = rdb('get', '/bug/bugzilla_by_maintainer',
+                           {'maintainer_nickname': nick, 'by_acl': 'by_nick'}, timeout=180) or {}
+                for bug in data.get('bugs', []):
+                    if bug.get('status') in OPEN_BUG_STATES and bug.get('id') not in bugs:
+                        bugs[bug.get('id')] = {**{k: bug.get(k) for k in ('id', 'status', 'severity', 'component',
+                                                                        'summary', 'last_changed', 'assignee',
+                                                                        'reporter', 'product')},
+                                               'for': None if nick == MAINTAINER_NICK else nick}
+            bugs = sorted(bugs.values(), key=lambda bug: int(bug.get('id') or 0), reverse=True)  # newest first (the user)
             return {'maintainer': MAINTAINER_NICK, 'bugs': bugs}
-        record = dict((cache.refresh_later('rdb-my-bugs', MAINTAINER_NICK, fetch, path=path) if MAINTAINER_NICK
-                       else None) or {'bugs': []})
+        record = dict((cache.refresh_later('rdb-my-bugs', ' '.join([MAINTAINER_NICK, *UPDATE_ALSO_FOR]), fetch, path=path)
+                       if MAINTAINER_NICK else None) or {'bugs': []})
         try:
             record['at'] = datetime.fromtimestamp(path.stat().st_mtime).strftime('%d.%m %H:%M')
         except OSError:
             pass
         record['maintainer'] = MAINTAINER_NICK
+        record['also'] = UPDATE_ALSO_FOR
         record['requested'] = self.bug_requests()
         record['review'] = self.review_tasks_by_package()
         return record
@@ -3909,7 +3917,7 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space){display:none}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
 <section id="queue-pause" class="queue-pause" role="alert" hidden><strong>Очередь на паузе — требуется вмешательство оператора</strong><p>Новые задания не запускаются. Уже работающие исполнители могут завершить работу.</p><p id="queue-pause-reason"></p><a id="queue-pause-decision" href="/#decsec">Открыть вопрос оператору</a></section>
-<div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
+<div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><div class="legend" id="qmode" style="margin:6px 0"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
 <div class="quotabox" data-compact="1"></div><section id="tmp-space" hidden></section><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
@@ -3921,7 +3929,7 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space){display:none}
 <table id="committedt" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="committed"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table>
 <h2>Остальные задачи<span id="nother"></span></h2>
 <table id="othert" class="tt"><colgroup><col class="ct"><col><col class="cs"><col class="ca"></colgroup><thead><tr><th>Задача</th><th>Пакеты</th><th>Состояние</th><th></th></tr></thead><tbody id="other"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка задач из girar…</td></tr></tbody></table></section>
-</div><aside id="mybugs"><h1 id="btitle">Мои баги</h1><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" aria-label="Поиск в моих багах" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
+</div><aside id="mybugs"><h1 id="btitle">Мои баги</h1><div class="mute" id="bmeta" style="font-size:12px"></div><input id="bf" type="search" aria-label="Поиск в моих багах" placeholder="поиск: пакет, номер, текст…" autocomplete="off"><div class="legend" id="bmode" style="margin:6px 0 0"></div><div class="legend" id="bstate" style="margin:6px 0"></div><div id="blist"><span class="mute"><span class="spin"></span> баги из RDB…</span></div></aside></div>
 </main>
 <dialog id="rework"><form method="dialog"><h3 style="margin:0 0 6px"><span id="rwtitle">Переделать</span> <span id="rwtask"></span></h3>
 <p class="mute" style="margin-top:0;margin-bottom:10px">Комментарий уйдёт агенту.</p><textarea id="rwtext" placeholder="Что переделать… (Ctrl+Enter — отправить)"></textarea>
@@ -4590,7 +4598,15 @@ async function replyBug(name,bug,close,btn,after){const r=((BDATA||{}).requested
  toast(x.ok?(after?'Ответ в #'+bug+' уйдёт после коммита #'+after:'Передано: ответ в #'+bug):'Ошибка: '+(j.error||x.status));await loadMyBugs();await load()}
 function revTask(n){const t=parseInt(((BDATA||{}).review||{})[n],10);return t>0?` <a class="badge" href="/review#card-${t}" onclick="return goCard(${t})" title="пакет уже в «Задачах на проверку» (карточка): «Решить» доделает эту сборку">в #${t}</a>`:''}
 function bugRow(b,f,req,btn){const r=req[b.id];return `<div class="bi"><span class="c">${hl(b.component||'',f)}</span>${btn?revTask(b.component):''} <a href="https://bugzilla.altlinux.org/${b.id}" target="_blank">#${b.id}</a> <span class="st ${esc(b.status)}">${esc(b.status)}</span>${b.product?' <span class="badge br" title="продукт в Bugzilla">'+esc(b.product.replace(/^Branch /,''))+'</span>':''}${r?' <span class="badge" title="'+esc((r.user||'')+' '+(r.at||'').slice(0,16).replace('T',' ')+(r.text?': '+r.text:'')+(r.note?'\n'+r.note:''))+'">'+bugStateHtml(r)+'</span>':''}${btn&&(!r||r.status==='separate')?` <button class="sm fix" onclick="fixBugs('${esc(b.component)}',[${b.id}],this)" title="Решить баг: план (bug-fix-plan.py) → обновление или патч в отдельной задаче; если пакет уже на проверке — в той же сборке">Решить</button>`:''}<div>${hl(b.summary||'',f)}</div>${r&&r.draft?draftHtml(b,r):''}<div class="r">${esc(b.severity||'')} · ${esc((b.last_changed||'').slice(0,10))}${b.assignee&&b.assignee!==BDATA.maintainer?' · '+esc(b.assignee):''}</div></div>`}
-function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),all=BDATA.bugs||[],req=BDATA.requested||{};
+// «Мои / За других / Все» as on /ftbfs: items of UPDATE_ALSO_FOR maintainers carry 'for' (bugs, queue)
+const OWNM={q:'mine',b:'mine'};try{OWNM.q=localStorage.getItem('rbQueueMode')||'mine';OWNM.b=localStorage.getItem('rbBugMode')||'mine'}catch(e){}
+function ownIn(k,x){return OWNM[k]==='all'||(OWNM[k]==='also')===!!x.for}
+function ownChips(k,items,also){const n={mine:items.filter(x=>!x.for).length,also:items.filter(x=>x.for).length,all:items.length};
+ also=also&&also.length?also:[...new Set(items.map(x=>x.for).filter(Boolean))];
+ return [['mine','Мои'],['also','За других'+(also.length?' ('+also.join(', ')+')':'')],['all','Все']].map(([m,l])=>`<button class="badge filt${OWNM[k]===m?' on':''}" onclick="setOwnMode('${k}','${m}')" title="${m==='also'?'пакеты сопровождающих из UPDATE_ALSO_FOR':m==='mine'?'мои пакеты':'все'}">${esc(l)} · ${n[m]}</button>`).join('')}
+function setOwnMode(k,m){OWNM[k]=m;try{localStorage.setItem(k==='q'?'rbQueueMode':'rbBugMode',m)}catch(e){}k==='q'?renderQueue():renderMyBugs()}
+function renderMyBugs(){if(!BDATA)return;const f=BF.trim().toLowerCase(),every=BDATA.bugs||[],req=BDATA.requested||{};
+ $('#bmode').innerHTML=ownChips('b',every,BDATA.also);const all=every.filter(b=>ownIn('b',b));
  const inwork=new Set(((QDATA&&QDATA.groups)||[]).filter(g=>!['up-to-date','ignored','done'].includes(g.status)).flatMap(g=>g.items.map(i=>i.name)));
  const counts={};all.forEach(b=>{const k=bugBucket(req[b.id]);counts[k]=(counts[k]||0)+1});
  $('#bstate').innerHTML=Object.keys(BSTATES).map(k=>`<button class="badge filt${BSTATE===k?' on':''}" onclick="setBugState('${k}')" title="показать только «${BSTATES[k]}» (ещё раз — все)">${BSTATES[k]} · ${counts[k]||0}</button>`).join('');
@@ -4611,7 +4627,8 @@ async function fixBugs(name,ids,btn){const t=((BDATA||{}).review||{})[name];cons
 async function loadQueue(){const r=await fetch('/api/queue');QDATA=await r.json();renderQueue();renderMyBugs()}
 function qmatch(i,f){return !f||[i.name,i.for?'за '+i.for:'',i.reason,i.category,i.task,i.current,i.target,i.stage,...(i.tasks||[]).map(t=>t.task+' '+t.owner)].join(' ').toLowerCase().includes(f)}
 function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
-function renderQueue(){if(!QDATA)return;const q=QDATA,f=QF.trim().toLowerCase();
+function renderQueue(){if(!QDATA)return;const f=QF.trim().toLowerCase();
+ $('#qmode').innerHTML=ownChips('q',QDATA.groups.flatMap(g=>g.items));const q={...QDATA,groups:QDATA.groups.map(g=>({...g,items:g.items.filter(i=>ownIn('q',i))}))};
  const rf=q.refresh||{};$('#qrefresh').innerHTML=(rf.running?'<span class="spin"></span>обновляется… ':'')+'манифест: '+esc((rf.last_success||'—').replace('T',' ').slice(0,16))+(rf.error?' · <span class="bad" title="'+esc(rf.error)+'">ошибка</span>':'')+' <button class="sm" onclick="refreshManifest(this)" title="Пересобрать манифест очереди сейчас (RDB: watch, версии, ACL, задачи; может занять десятки минут)">Обновить манифест</button>';
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
