@@ -72,6 +72,12 @@ def snapshot(queue, packages):
             if len(card.get('comment') or '') > CARD_COMMENT:
                 card['comment'] = card['comment'][:CARD_COMMENT] + ' … (сокращено; полностью — карточка в review-board.json)'
     if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
+        # the open bugs of a big package are context too (apt: 129 bugs, 35 KiB): number, status, title;
+        # the rest is in evidence/bugs/PKG.md and Bugzilla
+        for entry in result['bugs'].values():
+            entry['bugs'] = [{k: bug[k] for k in ('id', 'status', 'summary') if k in bug}
+                             for bug in entry.get('bugs') or [] if isinstance(bug, dict)]
+    if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
         raise ValueError('Selected package card evidence exceeds 32 KiB; narrow the task, do not truncate decisions')
     return result
 
