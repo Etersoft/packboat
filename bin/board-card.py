@@ -284,8 +284,15 @@ def update_card(board, args):
     if old and not getattr(args, 'replace', False):
         # packages join a task one by one: keep the ones already on the card (a line of the same package is
         # replaced by the new one), the same for dirs and histories; the strongest level wins
+        # a resend into the same task names the release already in it («NAME 1.2-alt1 -> 1.2-alt1»):
+        # the card keeps its line against the repository (chimbabenchcl #439429 turned «new» into «rework»)
+        old_lines = {line.split()[0]: line for line in old.get('packages', [])}
+        card['packages'] = [old_lines.get(m[1], line) if (m := re.match(r'(\S+)\s+(\S+)\s*->\s*(\S+)$', line))
+                            and m[2] == m[3] else line for line in card['packages']]
+        if old.get('level') == 'new' and all(new_package(line) for line in card['packages']):
+            card['level'] = 'new'  # a reworked new package is still a new package
         names = {line.split()[0] for line in card['packages']}
-        card['packages'] = [line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
+        card['packages'] =[line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
         card['dirs'] = [d for d in dict.fromkeys(old.get('dirs', []) + card['dirs']) if Path(d) != ROOT]
         card['history'] = list(dict.fromkeys(old.get('history', []) + card['history']))
         if old.get('comment') and card['comment'] not in old['comment']:  # each package adds its note
