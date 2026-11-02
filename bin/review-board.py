@@ -877,12 +877,19 @@ class Board:
     def docker_tests(self, item):
         """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
         result = {}
+        # what the task builds now: a card keeps titles, deletions and subtasks removed since
+        # ("MediaWiki 1.46 batch", "NAME (delete)", dotnet 10.0 dropped from p11 #434292)
+        subtasks = (item.get('live') or {}).get('subtasks') or ''
+        built = set(re.findall(r'(\S+?)(?:\.git)?=\S+', subtasks)) | \
+            set(re.findall(r'(\S+)-[^-\s]+-[^-\s]+\.src\.rpm', subtasks))
         for entry in item.get('packages', []):
             words = entry.split()
             if not words or words[0] == 'rebuild':  # "rebuild A, B": rdeps rebuilt in the task, not tested
                 continue
             if len(words) == 1 and (pair := re.fullmatch(r'(\S+?)(?:\.git)?=(\S+)', words[0])):
                 words = [pair[1], pair[2]]  # a card-less task's "NAME.git=TAG"
+            if '(delete)' in words or (built and words[0] not in built):
+                continue
             try:
                 branch = (((item.get('live') or {}).get('branch')) or 'sisyphus').lower()
                 path = self.directory / 'evidence/docker-tests' / f'{words[0]}@{branch}.json'
