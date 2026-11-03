@@ -39,6 +39,22 @@ class AddTest(unittest.TestCase):
         self.assertEqual(self.add(), 'sample-2')
         self.assertEqual([d['id'] for d in self.decisions()], ['sample', 'sample-2'])
 
+    def test_if_absent_does_not_keep_an_old_answer_to_another_question(self):
+        self.assertEqual(self.add('--id', 'sample'), 'sample')
+        board = json.loads(self.board.read_text())
+        board['decisions'][0]['answer'] = 'A'
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.add('--id', 'sample', '--if-absent', '--source-job', 'job-2'), 'sample-2')
+        self.assertFalse(self.decisions()[1].get('answer'))
+
+    def test_if_absent_keeps_the_answer_of_the_same_job(self):
+        self.assertEqual(self.add('--id', 'sample', '--source-job', 'job-1'), 'sample')
+        board = json.loads(self.board.read_text())
+        board['decisions'][0]['answer'] = 'A'
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.add('--id', 'sample', '--if-absent', '--source-job', 'job-1'), 'sample')
+        self.assertEqual(len(self.decisions()), 1)
+
     def test_second_open_question_about_a_package_gets_its_own_id(self):
         self.assertEqual(self.add(), 'sample')
         result = subprocess.run([sys.executable, str(SCRIPTS / 'board-decision.py'), 'add', '--package', 'sample',

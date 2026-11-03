@@ -116,8 +116,15 @@ def main():
     decisions = board.setdefault('decisions', [])
     if args.command == 'add':
         ident = args.id or re.sub(r'[^a-z0-9]+', '-', ('-'.join(args.package) or args.title).lower()).strip('-')[:40]
-        if args.if_absent and any(d['id'] == ident for d in decisions):
-            existing = next(d for d in decisions if d['id'] == ident)
+        existing = next((d for d in decisions if d['id'] == ident), None)
+        # --if-absent keeps an open question or the answered one of the same work; an old answer to another
+        # question under that id is not this question (matrix-synapse order #115: a p10 answer hid it)
+        job = os.environ.get('PACKBOAT_JOB') or args.source_job
+        if existing and existing.get('answer') and not (
+                (args.source_event and existing.get('source_event') == args.source_event)
+                or (job and existing.get('source_job') == job)):
+            existing = None
+        if args.if_absent and existing:
             if args.refresh_unanswered and not existing.get('answer'):
                 changes = dict(title=args.title, text=args.text, options=args.option)
                 if any(existing.get(key) != value for key, value in changes.items()):
