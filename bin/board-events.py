@@ -70,6 +70,13 @@ def events(directory, after=0):
         return []
     from board_event_execution import projection, pending, digest, session_records
     receipts = {r['sha256']: r for r in projection(directory)['records'] + session_records(directory)}
+    # a worker that asked the user on the board waits for the answer, which resumes it: its SESSION_ACTION
+    # is not the session's to do, and showing it again made every wait return at once (scribus order #127)
+    try:
+        board = json.loads((Path(directory) / 'review-board.json').read_text())
+        asking = {d['source_job'] for d in board.get('decisions', []) if d.get('source_job') and not d.get('answer')}
+    except (OSError, ValueError):
+        asking = set()
     for number, line in enumerate(lines, 1):
         if not pending(line, number, after, receipts):
             continue
@@ -79,6 +86,8 @@ def events(directory, after=0):
             continue
         if isinstance(event, dict) and event.get('kind') not in DONE_BY_BOARD:
             record = receipts.get(digest(line))
+            if record and record['state'] == 'session' and set(record.get('jobs') or []) & asking:
+                continue
             if record:  # a repair: the executor stopped and the session fixes the automation
                 event = dict(event, execution={'state': record['state'], 'reason': record.get('reason'),
                                                'event': record['sha256'][:16], 'jobs': record['jobs'][-3:]})
