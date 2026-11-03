@@ -1721,13 +1721,19 @@ class Board:
         if item.get('test_rebuild') or item.get('level') in ('test', 'removal'):
             return []
         reasons = []
+        # A package new in the branch has nothing to upgrade from: its clean run is the whole test
+        # (wayswitch #439668: Commit was refused for a missing upgrade run of a new package)
+        new = {entry.split()[0] for entry in item.get('packages') or []
+               if isinstance(entry, str) and len(entry.split()) > 1 and entry.split()[1] == 'new'}
         for name, record in self.docker_tests({**item, 'live': live}).items():
             runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
             run = f'BRANCH={branch} TASKS={item["task"]} scripts/package-docker-test.sh {name}'
+            upgrade = ('passed', 'skipped', None) if name in new else ('passed', 'skipped')
             if not record or (record.get('branch') or '').lower() != branch or record.get('stale'):
                 reasons.append(f'{name}: нет docker-теста обновления в {branch} ({run})')
-            elif (record.get('result') != 'passed' or runs.get('upgrade') not in ('passed', 'skipped')
-                  or runs.get('clean') not in ('passed', 'skipped', None)):
+            elif (record.get('result') != 'passed' or runs.get('upgrade') not in upgrade
+                  or runs.get('clean') not in ('passed', 'skipped', None)
+                  or (name in new and runs.get('clean') is None)):
                 missing = ' — прогона upgrade нет' if 'upgrade' not in runs else ''
                 reasons.append(f'{name}: docker-тест в {branch} не пройден{missing} '
                                f'({record.get("details") or record.get("result")}; {run})')
