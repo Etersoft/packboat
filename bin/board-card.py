@@ -304,11 +304,13 @@ def update_card(board, args):
         if old.get('level') in order and card['level'] in order and order.index(old['level']) > order.index(card['level']) \
                 and not (card['level'] == 'new' and old['level'] != 'rework'):
             card['level'] = old['level']
-    if old and old.get('level') == 'test' or args.level == 'test':
-        card['level'] = 'test'  # a test task (what breaks without a package...): never for a commit, stays so
+    # a test task (what breaks without a package...): never for a commit, stays so; only --replace with
+    # another level corrects a card marked «test» by mistake (mailman-web #439426, a real release)
+    if args.level == 'test' or old and old.get('level') == 'test' and not (getattr(args, 'replace', False) and args.level):
+        card['level'] = 'test'
     elif card['packages'] and all(re.search(r'->\s*removal$|\(delete\)', line) for line in card['packages']):
         card['level'] = 'removal'  # only deletions («NAME VER -> removal»): nothing to review in a spec
-    for key in ('rework', 'upstream'):  # user requests and upstream fixes survive a card update
+    for key in ('rework', 'answers', 'upstream', 'bug_deps'):  # user requests, answers and upstream fixes survive a card update
         if old and old.get(key):
             card[key] = old[key]
     for fix in [f for f in args.upstream or [] if f.strip('| ')]:  # "TITLE|PROJECT|BUG,BUG" - a fix worth an upstream PR (an empty value is skipped)
