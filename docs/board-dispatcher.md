@@ -335,7 +335,9 @@ success. Usage is copied from `turn.completed` events into `turn_usage`; absent
 usage stays absent rather than becoming an invented zero.
 
 A detached supervisor waits for the actual Codex process and writes its exit
-receipt. The dispatcher releases the board slot only after confirmed completion.
+receipt. Under the systemd service each worker runs in its own scope of `app.slice`
+(`systemd-run --user --scope`): systemd-oomd then kills only that worker, and the
+supervisor records its exit code. The dispatcher releases the board slot only after confirmed completion.
 Read-only `event-diagnose-*` workers have a 300-second deadline; expiry terminates
 their process group and records exit 124. Other workers have no new time limit.
 If the dispatcher is interrupted or killed, the worker keeps the inherited lock

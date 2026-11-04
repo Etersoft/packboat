@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -149,6 +150,18 @@ def snapshot_inputs(spec):
 
 def snapshot_path(directory, ident):
     return directory / 'evidence/cli-inputs' / (identifier(ident) + '.json')
+
+
+def scoped(command, path):
+    """Under the systemd service a worker runs in its own scope of app.slice: systemd-oomd kills the
+    cgroup under memory pressure, and a worker inside packboat-dispatcher.service took the dispatcher and
+    every other worker with it (scribus, python3-module-json-logic, 2026-11-04). The scope execs the
+    command: the pid, inherited fds and the process group stay the worker's; the supervisor survives
+    and records the exit code."""
+    if not os.environ.get('INVOCATION_ID') or not shutil.which('systemd-run'):
+        return command
+    return ['systemd-run', '--user', '--scope', '--quiet', '--collect',
+            f'--unit=packboat-{path.name}-{os.getpid()}', '--', *command]
 
 
 def job_dir(directory, ident):
@@ -510,7 +523,7 @@ def supervise(path, lock_fd, executable):
                     + 'finish with the structured outcome as before.\n')
                 receipt.update(resumed_session=job['session']['thread'], effective_prompt=str(input_path))
             with input_path.open() as effective_prompt:
-                child = subprocess.Popen(command, cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
+                child = subprocess.Popen(scoped(command, path), cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
                                          stderr=errors, env=env, pass_fds=(lock_fd,), start_new_session=diagnostic)
             receipt['pid'] = child.pid
             write(path / 'worker.json', receipt)
@@ -521,7 +534,7 @@ def supervise(path, lock_fd, executable):
                 receipt.update(argv=command, resume_failed=True,
                                effective_prompt=str(path / ('effective-prompt.txt' if (path / 'effective-prompt.txt').exists() else 'prompt.txt')))
                 with open(receipt['effective_prompt']) as effective_prompt:
-                    child = subprocess.Popen(command, cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
+                    child = subprocess.Popen(scoped(command, path), cwd=effective['cwd'], stdin=effective_prompt, stdout=events,
                                              stderr=errors, env=env, pass_fds=(lock_fd,), start_new_session=diagnostic)
                 receipt['pid'] = child.pid
                 write(path / 'worker.json', receipt)
