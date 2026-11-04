@@ -818,9 +818,12 @@ class Board:
         except (OSError, ValueError):
             fixes = {}
         names = set(card_packages(item))
+        # a reply of another task belongs to that card; a closed bug without a task is history
+        # (#57075 answered in #439164 showed on telegram-desktop #439797)
         handled = [{'id': int(bug), **{k: entry.get(k) for k in ('package', 'note', 'replied', 'closed', 'status')}}
                    for bug, entry in fixes.items() if str(bug).isdigit() and entry.get('package') in names
-                   and (entry.get('replied') or entry.get('closed'))]
+                   and (entry.get('replied') or entry.get('closed'))
+                   and (str(entry['task']) == str(item.get('task')) if entry.get('task') else not entry.get('closed'))]
         return {'packages': result, 'closes': self.closes(item), 'handled': handled,
                 'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
 
