@@ -893,7 +893,10 @@ class Board:
         subtasks = (item.get('live') or {}).get('subtasks') or ''
         built = set(re.findall(r'(\S+?)(?:\.git)?=\S+', subtasks)) | \
             set(re.findall(r'(\S+)-[^-\s]+-[^-\s]+\.src\.rpm', subtasks))
-        for entry in item.get('packages', []):
+        # a card made before its srpm subtasks were built lists no packages: test what the task builds
+        # (perl-libnet branch tasks went untested and Commit was not blocked)
+        entries = item.get('packages') or sorted(re.findall(r'(\S+?(?:\.git)?=\S+)', subtasks))
+        for entry in entries:
             words = entry.split()
             if not words or words[0] == 'rebuild':  # "rebuild A, B": rdeps rebuilt in the task, not tested
                 continue

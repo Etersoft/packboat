@@ -71,8 +71,11 @@ def task_packages(task):
     subtasks = [sub for _, sub in sorted((data.get('subtasks') or {}).items(), key=lambda item: int(item[0]))]
 
     def name_of(sub):
+        # an srpm subtask has no pkgname until it is built (perl-libnet branch tasks got empty cards)
+        srpm = re.fullmatch(r'(.+)-[^-]+-[^-]+\.src\.rpm', sub.get('srpm') or '')
         return (sub.get('pkgname') or sub.get('package') or sub.get('copy_repo') or sub.get('rebuild_from')
-                or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git'))
+                or (sub.get('dir') or '').rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+                or (srpm[1] if srpm else ''))
     current = versions([name_of(sub) for sub in subtasks if name_of(sub)])
     suffix = '' if branch == 'sisyphus' else f' ({branch})'
     lines = []
