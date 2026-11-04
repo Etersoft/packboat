@@ -718,6 +718,28 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(recovered[0].returncode, 0, recovered[0].stdout + recovered[0].stderr)
         self.assertTrue(dispatcher.board_ledger.agent_rows(self.queue)[0]['done'])
 
+    def test_recovery_fails_job_whose_worker_was_killed(self):
+        (Path(self.spec['cwd']) / 'mode').write_text('wait\n')
+        self.enqueue()
+        process = subprocess.Popen([sys.executable, str(SCRIPT), '--queue', str(self.queue), 'run',
+                                    '--codex', str(self.fake)], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            wait_for(lambda: (self.path / 'captured.json').exists() and (self.path / 'worker.json').exists())
+            worker = dispatcher.read(self.path / 'worker.json')
+            # systemd-oomd kills the dispatcher with its supervisor and worker: nobody writes a receipt
+            os.killpg(os.getpgid(worker['supervisor_pid']), signal.SIGKILL)
+            process.kill()
+            process.communicate(timeout=5)
+        finally:
+            (self.path / 'release').touch()
+        result = []
+        wait_for(lambda: result.append(self.cli('recover', 'fake-pilot')) or result[-1].returncode != 4)
+        self.assertEqual(result[-1].returncode, 1, result[-1].stdout + result[-1].stderr)
+        self.assertEqual(json.loads(result[-1].stdout)['status'], 'failed')
+        self.assertEqual(dispatcher.read(self.path / 'receipt.json')['exit_code'], 137)
+        self.assertTrue(dispatcher.board_ledger.agent_rows(self.queue)[0]['done'])
+
 
 def pilot(directory):
     spec, fake, config, contract = setup(directory)

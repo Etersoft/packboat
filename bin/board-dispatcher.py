@@ -692,6 +692,12 @@ def run(directory, ident, executable, recover=False):
             return {'id': path.name, 'status': 'busy', 'summary': 'Worker still owns this job'}, 4
     with job_lock:
         if recover:
+            if not (path / 'receipt.json').exists() and (path / 'worker.json').exists():
+                # The supervisor and the worker inherit execution.lock: holding it proves both are gone.
+                # systemd-oomd killed the whole dispatcher cgroup with its workers, so no receipt was
+                # written (scribus, python3-module-json-logic, 2026-11-04); the job ended as failed.
+                write(path / 'receipt.json', {'exit_code': 137, 'finished': agents.now(), 'recovered': True,
+                                              'error': 'worker ended without a receipt (killed)'})
             if not (path / 'receipt.json').exists():
                 return {'id': ident, 'status': 'blocked', 'summary': 'No completion receipt; slot remains reserved. '
                         'Inspect worker.json and logs; do not automatically retry mutations.'}, 4

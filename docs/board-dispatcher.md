@@ -341,7 +341,10 @@ their process group and records exit 124. Other workers have no new time limit.
 If the dispatcher is interrupted or killed, the worker keeps the inherited lock
 and reservation. `recover ID` refuses while that lock is held, then uses the
 receipt to finalize the job. PID fields are diagnostic evidence, never the
-criterion for freeing a slot. Without a receipt the slot remains reserved for
+criterion for freeing a slot. A launched job (`worker.json` exists) whose lock
+`recover` acquires has lost its supervisor and worker (systemd-oomd kills the whole
+service cgroup): recovery writes receipt exit 137 and the job ends `failed`.
+Without a receipt the slot of a job that never launched remains reserved for
 investigation; there is no force-release or automatic retry of mutations.
 An unfinished job is not safe to restart just because it is marked stale.
 
