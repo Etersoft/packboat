@@ -200,8 +200,11 @@ def prompt_for(job):
         f'where scripts/ and history/ do not exist; history/PKG.md is {Path(__file__).resolve().parents[1]}/history/PKG.md.\n'
         # node26 (2026-10-31): a git reset over 38k files was killed mid-way and left an empty index
         'Your command runner kills long commands. Start every long operation (hasher build, docker test, '
-        'git checkout/reset/add over a large tree, big downloads) in the background with nohup, output to a log '
-        'under ~/tmp/claude, and poll the log; never run such a command in the foreground. A command killed '
+        'git checkout/reset/add over a large tree, big downloads) detached with `setsid -f nohup CMD > LOG 2>&1 '
+        '< /dev/null` (a log under ~/tmp/claude), and poll the log; never run such a command in the foreground. '
+        # borgmatic, dnf5 (2026-11-04): `nohup CMD &` stays in the command's process group and dies with it
+        # at once, leaving an empty log
+        'Plain `nohup CMD &` is killed together with your command. A command killed '
         'with exit 143/130 was cut by that limit: check the state it left before anything else.\n'
         'scripts/*.sh are bash scripts: run them directly (scripts/review-task.sh ...), never with python3; '
         'a SyntaxError from python3 on a .sh file is your invocation error, not a broken tool.\n'
