@@ -39,6 +39,19 @@ def spec_expander(text):
     return expand
 
 
+FORGE = re.compile(r'https?://(?:github\.com|gitlab\.[^/]+|codeberg\.org|git\.sr\.ht|bitbucket\.org|salsa\.debian\.org|invent\.kde\.org)/[^/\s]+/[^/\s#?]+', re.I)
+
+
+def upstream_project(text, expand):
+    """Where a patch goes: Vcs:, else a forge Url:, else the forge of Source-url, else Url: (homepage)."""
+    fields = {key.lower(): expand(value) for key, value in re.findall(r'^(Vcs|Url):\s*(\S+)', text, re.M | re.I)}
+    sources = [expand(u) for u in re.findall(r'^#\s*Source\d*-url:\s*(\S+)', text, re.M | re.I)]
+    for candidate in [fields.get('vcs', ''), fields.get('url', ''), *sources]:
+        if match := FORGE.match(candidate):
+            return match[0].removesuffix('.git')
+    return (fields.get('vcs') or fields.get('url') or '').rstrip('/')
+
+
 def sync_card(card):
     changed = False
     for directory in card.get('dirs') or []:
@@ -66,8 +79,7 @@ def sync_card(card):
         for spec in [p for p in tree if p.endswith('.spec') and (p.count('/') == 0 or p.startswith('.gear/'))]:
             text = git(directory, 'show', f'{revision}:{spec}')
             expand = spec_expander(text)
-            url = re.search(r'^Url:\s*(\S+)', text, re.M | re.I)
-            project = expand(url[1]).rstrip('/') if url else ''
+            project = upstream_project(text, expand)
             for patch in re.findall(r'^Patch\d*:\s*(\S+)', text, re.M | re.I):
                 filename = Path(expand(patch)).name
                 paths = [p for p in tree if Path(p).name == filename]
@@ -90,6 +102,9 @@ def sync_card(card):
                         changed = True
                     continue
                 if existing:
+                    if project and not existing.get('pr') and existing.get('project') != project:
+                        existing['project'] = project
+                        changed = True
                     if existing.get('patch') != path:
                         existing['patch'] = path
                         existing.update(patch_revision=revision, patch_directory=directory)
