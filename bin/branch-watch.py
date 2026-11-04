@@ -19,7 +19,8 @@ package checkout, else the Sisyphus spec in SPECS_DIR), security marks
 
 send: gita new BRANCH; gita add NEW build NAME.git=VERSION-RELEASE for every
 package (tag from the personal gitery repo; `copy NAME` when there is no tag and
-Sisyphus already has that version); `gita deps NEW add SISTASK` only when the
+Sisyphus already has that version; a package sent from src.rpm gets the same src.rpm of
+our Sisyphus task, uploaded to girar as `task add srpm`); `gita deps NEW add SISTASK` only when the
 Sisyphus task's taskoteka state is BUILDING; otherwise test without that dependency. Then
 gita run NEW -m REASON (test-only: the commit stays with the user), or with --commit
 gita commit NEW -m REASON (the board's "send" button: branch tasks then wait for approval, EPERM).
@@ -853,8 +854,12 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             adds.append(['build', f'{name}.git={evr}'])
         elif row['sisyphus'] == evr:
             adds.append(['copy', name])
+        elif row.get('sisyphus_task') and (url := task_srpm(row['sisyphus_task'], name, evr)):
+            # sent from src.rpm (no gear tag): the same src.rpm of our Sisyphus task (perl-libnet, perl-HTTP-Body)
+            adds.append(['srpm', url])
         else:
-            return 1, None, [f'{name}: нет тега {evr} в личном репозитории и в Sisyphus другая версия ({row["sisyphus"]})']
+            return 1, None, [f'{name}: нет тега {evr} в личном репозитории, src.rpm в задаче Sisyphus '
+                             f'и в Sisyphus другая версия ({row["sisyphus"]})']
         if row['sisyphus'] != evr and row.get('sisyphus_task') and \
                 needs_branch_dependency(row['sisyphus_task'], gita_rows) and \
                 not (into and int(row['sisyphus_task']) == int(into)):
@@ -862,7 +867,8 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     adds += [['del', name] for name in deletes if name not in removed]
     if not adds:
         return 1, None, log + ['nothing to send']
-    built = [a[1].split('.git=')[0] for a in adds if a[0] in ('build', 'copy')]
+    built = [a[1].split('.git=')[0] if a[0] != 'srpm' else srpm_name(a[1]) for a in adds
+             if a[0] in ('build', 'copy', 'srpm')]
     others = {} if allow_foreign else package_busy.foreign(built, branch)
     if others:
         return 1, None, log + [r for name in built for r in others.get(name, [])] + [
@@ -881,7 +887,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             return created.returncode or 1, None, log
         new = int(match[1])
     for kind, what in adds:
-        result = run(['gita', 'add', str(new), kind, what], log)
+        result = add_srpm(new, what, log) if kind == 'srpm' else run(['gita', 'add', str(new), kind, what], log)
         if result.returncode:
             return result.returncode, new, log
     for task in sorted(deps):
@@ -892,6 +898,28 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     result = run(['gita', final, str(new), '-m', message], log)
     card(new, message, log)
     return result.returncode, new, log
+
+
+def srpm_name(url):
+    """Package name of a NAME-VERSION-RELEASE.src.rpm file or URL."""
+    return re.sub(r'-[^-]+-[^-]+\.src\.rpm$', '', url.rsplit('/', 1)[-1])
+
+
+def add_srpm(task, url, log):
+    """Add the src.rpm at URL (a subtask of another girar task) to TASK: upload it to girar and `task add srpm`,
+    as `gita merge` does."""
+    import tempfile
+    name = url.rsplit('/', 1)[-1]
+    with tempfile.TemporaryDirectory(prefix='branch-srpm-', dir=settings.tmp_dir()) as tmp:
+        path = Path(tmp) / name
+        result = run(['eget', '-q', '-O', str(path), url], log)
+        if result.returncode or not path.exists():
+            return result
+        host = settings.girar_host()
+        result = run(['rsync', '-ay', '--partial', '--checksum', '-e', 'ssh', str(path), f'{host}:'], log)
+        if result.returncode:
+            return result
+        return run(['ssh', '-n', host, 'task', 'add', str(task), 'srpm', name], log)
 
 
 def card(task, message, log):
