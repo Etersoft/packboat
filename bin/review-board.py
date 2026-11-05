@@ -4069,6 +4069,10 @@ let JUMPED=false,HIDDEN=new Set();function jumpCard(){if(JUMPED||!location.hash.
  // a held card (the user postponed the task): say so instead of an empty page
  if(!el&&((LASTS||{}).in_work||[]).some(t=>parseInt(t.task,10)===n)){JUMPED=true;showInfo(`Задача #${n} ещё собирается в girar или на переделке, поэтому её нет в «Задачах на проверку»: она в разделе «В работе» и вернётся сюда, когда закончится. Задача в girar: ${TASKURL}${n}/`);return}
  if(!el&&HIDDEN.has(n)){JUMPED=true;showInfo(`Карточка #${n} скрыта: задачу отложили («Переделать» с ответом отложить), поэтому её нет в «Задачах на проверку». Задача осталась в girar: ${TASKURL}${n}/\n\nВернуть её в работу — кнопка «Вернуть в работу» у задачи на странице «Задачи girar» (/tasks).`);return}
+ // the card is there but a filter hides it: drop the filters and draw again
+ if(!el&&LASTS&&(LASTS.review||[]).some(t=>parseInt(t.task,10)===n)&&(FILTER||BFILTER||RF)){FILTER=BFILTER=RF='';try{localStorage.setItem('rbFilter','');localStorage.setItem('rbBranchFilter','');localStorage.setItem('rbReviewFilter','')}catch(e){};const rf=$('#rf');if(rf)rf.value='';renderReview(true);load();return}
+ // no card at all (another user's task, never ours): say so and offer girar instead of an unmoved page
+ if(!el&&LASTS){JUMPED=true;showInfo(`Карточки задачи #${n} на доске нет: это не наша задача на проверку (например, чужая задача girar). Задача в girar: ${TASKURL}${n}/`);return}
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
 let BUILD0=null;
 function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUILD0)return;
@@ -4347,7 +4351,9 @@ async function groupCommit(btn){const list=[...SEL].sort();
  toast(r.ok?('Запущено: новая задача из '+list.map(x=>'#'+x).join(', ')+' — ход виден в «В работе», итог — в журнале событий'):('Ошибка: '+(j.error||'')+(j.task?' (задача #'+j.task+')':'')+'\n'+(j.output||'').slice(-500)),15000);
  if(r.ok)SEL.clear();load();loadWork()}
 // girar tasks (#NNNNNN) in a question text link to their cards, ALT bugs (#NNNNN) to Bugzilla
-const refLinks=s=>esc(s).replace(/#(\d{4,6})\b/g,(m,n)=>n.length===6?`<a href="/review#card-${n}" onclick="return goCard(${n})" title="карточка задачи">${m}</a>`:`<a href="https://bugzilla.altlinux.org/${n}" target="_blank" title="баг ALT Bugzilla">${m}</a>`);
+// a task without a card on the board (another user's task) links straight to girar
+const hasCard=n=>[...((LASTS||{}).review||[]),...((LASTS||{}).in_work||[])].some(t=>parseInt(t.task,10)===+n)||ARCH().has(+n);
+const refLinks=s=>esc(s).replace(/#(\d{4,6})\b/g,(m,n)=>n.length===6?(hasCard(n)?`<a href="/review#card-${n}" onclick="return goCard(${n})" title="карточка задачи">${m}</a>`:`<a href="${TASKURL}${n}/" target="_blank" title="задача в girar (карточки на доске нет)">${m}</a>`):`<a href="https://bugzilla.altlinux.org/${n}" target="_blank" title="баг ALT Bugzilla">${m}</a>`);
 function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="rework decision"><b>Требуется решение: ${refLinks(d.title)}</b>${d.source_event?` · <a href="/events#blocked">событие</a>`:''}${d.source_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.source_job)}">исходная попытка</a>`:''}${d.diagnostic_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.diagnostic_job)}">проверка</a>`:''} · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${refLinks(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
   <textarea id="${inCard?'dtc':'dt'}-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
