@@ -218,10 +218,15 @@ def gitlab_mr_state(url):
     host, project, iid = match.groups()
 
     def fetch():
-        api = f'https://{host}/api/v4/projects/{urllib.parse.quote(project, safe="")}/merge_requests/{iid}'
+        # the list filtered by iid, not .../merge_requests/N: gitlab.gnome.org answers 406 to the single
+        # merge request endpoint (its anti-bot front), the list endpoint is served
+        api = f'https://{host}/api/v4/projects/{urllib.parse.quote(project, safe="")}/merge_requests?iids[]={iid}'
         request = urllib.request.Request(api, headers={'User-Agent': 'alt-packaging-agents'})
         with urllib.request.urlopen(request, timeout=30) as response:
-            state = json.load(response)['state']
+            found = json.load(response)
+        if not found:
+            raise cache.Unavailable(f'{url}: no such merge request')
+        state = found[0]['state']
         return {'opened': 'open', 'locked': 'open'}.get(state, state)
     try:
         return cache.cached('gitlab-mr', url, fetch)
