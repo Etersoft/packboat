@@ -3850,7 +3850,7 @@ pre.hcode,pre.hraw{white-space:pre-wrap;word-break:break-word;max-height:none;ma
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 .rework{border-left:3px solid var(--warn);padding:6px 10px;margin:0 0 12px;background:var(--bg);border-radius:6px;font-size:14px}
 .rework.rw-working{border-color:var(--accent)}.rework.rw-done{border-color:var(--ok)}.rework .rwans{white-space:pre-wrap;margin-top:4px}.rework>div{white-space:pre-wrap}.rwlog{font-size:14px;margin:-6px 0 12px}.rwlog summary{cursor:pointer;color:var(--mute)}.rwlog .rework{margin:6px 0 0}
-button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
+button.filt{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}button.filt.on{border-color:currentColor;box-shadow:0 0 0 1px currentColor}button.filt.busy{animation:filtblink 1.2s ease-in-out infinite;cursor:progress}@keyframes filtblink{50%{opacity:.35}}
 .stale{opacity:.45;text-decoration:line-through}
 .kids{margin:-6px 0 12px 28px;border-left:3px solid var(--line,#ccc);padding-left:10px}.card .fold{margin-left:6px;padding:0 6px;line-height:1.2}
 .rework.ahead{border-left-color:var(--bad)}
@@ -3959,8 +3959,13 @@ function rwExec(x){if(!x)return '';const job=x.job?` <a class="mute" href="/agen
     repair:'остановлено: нужна починка автоматики',session:'ждёт действия основной сессии',deferred:'отложено',done:'исполнитель закончил',linked:'объединено с другим событием'}[x.state]||x.state);
  return ` · <span class="rwexec" title="${esc(x.reason||'')}">${esc(text)}</span>${job}`}
 function rwLog(t){const l=t.rework_log||[];return l.length?`<details class="rwlog"><summary>Прежние переделки · ${l.length}</summary>${l.map(r=>`<div class="rework rw-${esc(r.status||'done')}"><span class="mute">${esc((r.at||'').replace('T',' ').slice(0,16))}</span><div>${esc(r.text||'')}</div>${r.note?`<div class="rwans"><b>Ответ:</b> ${esc(r.note)}</div>`:'<div class="mute">ответ не записан — см. историю пакета</div>'}</div>`).join('')}</details>`:''}
-function setBranchFilter(b){BFILTER=BFILTER===b?'':b;try{localStorage.setItem('rbBranchFilter',BFILTER)}catch(e){};renderReview(true);load()}
-function setFilter(l){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};renderReview(true);load()}  // a filter change redraws from scratch: no greyed «gone» cards
+// a filter button shows the new state at once and blinks until the redraw and the fresh state are done:
+// the redraw is deferred one frame so the browser paints the button first; load() rebuilds the buttons
+function filtBusy(btn,on){if(!btn)return;btn.parentElement.querySelectorAll('button.filt').forEach(b=>b.classList.remove('on'));if(on)btn.classList.add('on');btn.classList.add('busy')}
+function filtLater(fn){requestAnimationFrame(()=>setTimeout(fn,0))}
+function filtTitle(on,what){return on?'отбор включён — нажмите ещё раз, чтобы показать все':'показать только '+what}
+function setBranchFilter(b,btn){BFILTER=BFILTER===b?'':b;try{localStorage.setItem('rbBranchFilter',BFILTER)}catch(e){};filtBusy(btn,!!BFILTER);filtLater(()=>{renderReview(true);load()})}
+function setFilter(l,btn){FILTER=FILTER===l?'':l;try{localStorage.setItem('rbFilter',FILTER)}catch(e){};filtBusy(btn,!!FILTER);filtLater(()=>{renderReview(true);load()})}  // a filter change redraws from scratch: no greyed «gone» cards
 // the stop button: cancel for a running or queued task, remove otherwise
 const stopBtn=(allowed,state,label)=>(allowed.cancel||[]).includes(state)?['cancel','cancel',' danger']:['rm',label,' danger'];
 const ACT_TIPS={cancel:'gita cancel: остановить сборку запущенной задачи',run:'gita run: проверочная сборка (test-only) — в репозиторий НЕ попадёт; отправить — commit',crun:'gita commit: повторить отправку в репозиторий (не test-only) — после approve или сбоя',gcommit:'gita commit: отправить задачу на сборку в репозиторий (для веток нужна причина -m)',rm:'gita rm: удалить задачу (с подтверждением)'};
@@ -4024,7 +4029,7 @@ function patchKids(el,news){
 let TBR='',TF='';try{TBR=localStorage.getItem('rbTasksBranch')||'';TF=localStorage.getItem('rbTasksFilter')||''}catch(e){}
 // a filter change redraws the task tables from scratch: rows filtered out are hidden, not greyed as «gone»
 let TPLAIN=false;
-function setTasksBranch(b){TBR=TBR===b?'':b;try{localStorage.setItem('rbTasksBranch',TBR)}catch(e){};TPLAIN=true;load()}
+function setTasksBranch(b,btn){TBR=TBR===b?'':b;try{localStorage.setItem('rbTasksBranch',TBR)}catch(e){};TPLAIN=true;filtBusy(btn,!!TBR);filtLater(()=>load())}
 let LASTS=null,RF='';try{RF=localStorage.getItem('rbReviewFilter')||''}catch(e){}
 function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[])].join(' ').toLowerCase().includes(f)}
 function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase();
@@ -4075,8 +4080,8 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
  const border=['sisyphus','p11','c11f1','p10','c10f2','c9f2'],bkeys=Object.keys(bcounts).sort((a,b)=>(border.indexOf(a)+1||99)-(border.indexOf(b)+1||99));
- $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}')" title="показать только этот уровень">${LV[l]} · ${counts[l]||0}</button>`).join('');
- $('#blegend').innerHTML=(bkeys.length>1||BFILTER?'<span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}')" title="показать только задачи ветки ${b}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}</button>`).join(''):'');
+ $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}',this)" title="${filtTitle(FILTER===l,'этот уровень')}">${LV[l]} · ${counts[l]||0}${FILTER===l?' ✕':''}</button>`).join('');
+ $('#blegend').innerHTML=(bkeys.length>1||BFILTER?'<span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}',this)" title="${filtTitle(BFILTER===b,'задачи ветки '+b)}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}${BFILTER===b?' ✕':''}</button>`).join(''):'');
  LASTS=s;renderReview();renderStands();
  renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
@@ -4084,7 +4089,7 @@ async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''
  tasksSummary(s);
  const tb=t=>((t.live||{}).branch||t.branch||'sisyphus').toLowerCase(),tcounts={};[...(s.committed||[]),...s.other].forEach(t=>{const b=tb(t);tcounts[b]=(tcounts[b]||0)+1});
  const torder=['sisyphus','p11','c11f1','p10','c10f2','c9f2'],tkeys=Object.keys(tcounts).sort((a,b)=>(torder.indexOf(a)+1||99)-(torder.indexOf(b)+1||99));
- $('#tlegend').innerHTML=tkeys.length>1||TBR?'<span class="mute">ветка:</span> '+tkeys.map(b=>`<button class="badge filt${TBR===b?' on':''}" onclick="setTasksBranch('${b}')" title="показать только задачи ветки ${b}">${b==='sisyphus'?'Sisyphus':b} · ${tcounts[b]}</button>`).join(''):'';
+ $('#tlegend').innerHTML=tkeys.length>1||TBR?'<span class="mute">ветка:</span> '+tkeys.map(b=>`<button class="badge filt${TBR===b?' on':''}" onclick="setTasksBranch('${b}',this)" title="${filtTitle(TBR===b,'задачи ветки '+b)}">${b==='sisyphus'?'Sisyphus':b} · ${tcounts[b]}${TBR===b?' ✕':''}</button>`).join(''):'';
  const tq=TF.trim().toLowerCase(),tok=t=>(!TBR||tb(t)===TBR)&&(!tq||[t.task,(t.packages||[]).join(' '),t.subtasks||'',(t.live||{}).state||t.state||'',(t.live||{}).subtasks||''].join(' ').toLowerCase().includes(tq));
  const cm=(s.committed||[]).filter(tok),oth=s.other.filter(tok);if(TBR||tq){$('#ncommitted').textContent=' · '+cm.length+' из '+(s.committed||[]).length;$('#nother').textContent=' · '+oth.length+' из '+s.other.length}
  if(TPLAIN){$('#committed').innerHTML='';$('#other').innerHTML='';TPLAIN=false}
