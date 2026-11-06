@@ -1108,6 +1108,10 @@ class Board:
                     print(f'branch chain #{task} -> {sources}: rc {rc}', flush=True)
             except Exception as error:
                 print(f'branch links: {error}', flush=True)
+            try:  # a mentee re-uploaded a reviewed task: review the new try by itself
+                self.mentee_auto_review()
+            except Exception as error:
+                print(f'mentee auto review: {error}', flush=True)
             try:  # replies to our "[alt-pkg]" letters to maintainers -> history and «Требуется решение»
                 subprocess.run([sys.executable, str(ROOT / 'scripts/maintainer-mail.py'), 'poll'],
                                capture_output=True, timeout=300)
@@ -2834,18 +2838,38 @@ class Board:
         self.mentee_cache = None
         return (200 if rc == 0 else 500), {'rc': rc, 'output': output}
 
-    def mentee_review_request(self, task, user):
-        card = self.mentee_card(task)
+    def mentee_review_request(self, task, user, card=None, reason=''):
+        """«Проверить» (or the automatic re-review, user 'auto'): the review record becomes «requested» with the
+        try and subtask tags of now; the last verdict stays as «previous»; the event goes to the session."""
+        card = card or self.mentee_card(task)
         if not card:
             return 404, {'error': 'задачи нет среди задач подопечных'}
         with locked(self.directory / 'evidence/mentee-reviews' / f'{task}.json', {}) as review:
+            previous = {k: review[k] for k in ('try', 'verdict', 'at', 'sent') if review.get(k)} \
+                if review.get('status') == 'done' else review.get('previous')
             review.clear()
             review.update({'status': 'requested', 'try': card['try'], 'user': user,
                            'tags': {str(x['id']): x.get('tag_id', '') for x in card['subtasks']},
-                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                           **({'previous': previous} if previous else {}),
+                           **({'auto': True, 'reason': reason} if user == 'auto' else {})})
         self.mentee_cache = None
         return 200, self.event('mentee-review', task, owner=card['owner'], packages=card['packages'],
-                               try_=card['try'], user=user)
+                               try_=card['try'], user=user, **({'auto': True, 'reason': reason} if user == 'auto' else {}))
+
+    MENTEE_REVIEWABLE = ('TESTED', 'EPERM', 'FAILED')
+
+    def mentee_auto_review(self):
+        """A mentee re-uploaded (or re-ran) a reviewed task: once its build is finished, request the review of
+        the new try by itself (every 10 min with upstream_check); a running build waits for the next round."""
+        for card in self.mentee_tasks(force=True)['tasks']:
+            since, review = card.get('since_review'), card.get('review') or {}
+            if not since or review.get('status') != 'done' or card.get('state') not in self.MENTEE_REVIEWABLE:
+                continue
+            parts = [f"try {since['try_from']} → {since['try_to']}"] + \
+                ([f"новые теги: {', '.join(since['changed'])}"] if since['changed'] else [])
+            print(f"mentee auto review #{card['task']}: {'; '.join(parts)}", flush=True)
+            self.mentee_review_request(card['task'], 'auto', card, 'перезалито после ревью: ' + '; '.join(parts))
 
     def mentee_review_send(self, task, text, user):
         """«Отправить сопровождающему»: the review text (edited by the user) goes to the task owner — the session
@@ -4971,15 +4995,19 @@ let DATA={tasks:[],mentees:[]},MF='';try{MF=localStorage.getItem('rbMenteeFilter
 function setMF(n){MF=MF===n?'':n;try{localStorage.setItem('rbMenteeFilter',MF)}catch(e){}render()}
 function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me':''}">${esc(n)}</span>`).join(', ');
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
-function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
- const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div>${r.message?`<details open><summary>Замечания для сопровождающего</summary><div class="rvs" style="white-space:pre-wrap">${esc(r.message)}</div></details>`:''}${r.sent?`<div class="mute">Отправлено сопровождающему ${esc((r.sent.at||'').slice(0,16).replace('T',' '))} (черновик письма)</div>`:''}</div>`}
-function sinceHtml(c){if(!c)return '';const parts=[];if(String(c.try_from)!==String(c.try_to))parts.push(`try ${esc(c.try_from)} → ${esc(c.try_to)}`);
+const T16=x=>esc((x||'').slice(0,16).replace('T',' '));
+function prevHtml(r){const p=r.previous;return p?` <span class="mute">· прошлое ревью: try ${esc(p.try)}, ${esc(p.verdict||'')}${p.sent?', отправлено '+T16(p.sent.at):''}</span>`:''}
+function reviewHtml(r){if(!r)return '';
+ if(r.status==='requested')return `<div class="rv mute">${r.auto?'Проверка запрошена автоматически':'Проверка запрошена'} ${T16(r.at)} (try ${esc(r.try)})${r.reason?' — '+esc(r.reason):''}; ждёт агента…${prevHtml(r)}</div>`;
+ if(r.status==='working')return `<div class="rv mute"><span class="spin"></span> Агент проверяет try ${esc(r.try)} с ${T16(r.started)}${r.auto?' (автоматически: '+esc(r.reason||'')+')':''}${prevHtml(r)}</div>`;
+ const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div>${r.message?`<details open><summary>Замечания для сопровождающего</summary><div class="rvs" style="white-space:pre-wrap">${esc(r.message)}</div></details>`:''}${r.sent?`<div class="mute">Отправлено сопровождающему ${esc((r.sent.at||'').slice(0,16).replace('T',' '))} (черновик письма)</div>`:''}${r.auto?`<div class="mute">Проверено автоматически: ${esc(r.reason||'')}</div>`:''}${r.previous?`<div>${prevHtml(r)}</div>`:''}</div>`}
+function sinceHtml(c,t){if(!c||!t.review||t.review.status!=='done')return '';const parts=[];if(String(c.try_from)!==String(c.try_to))parts.push(`try ${esc(c.try_from)} → ${esc(c.try_to)}`);
  if(c.changed.length)parts.push('новые теги: '+c.changed.map(esc).join(', '));if(c.removed.length)parts.push('убраны подзадачи: '+c.removed.map(esc).join(', '));
- return `<div class="rv bad" title="Задача перезапущена или перезалита после ревью: замечания ниже относятся к прошлой попытке; «Проверить» — ревью текущей">Перезалито после ревью: ${parts.join(' · ')}${c.tags_known?'':' <span class="mute">(теги в старом ревью не записаны — сравнивается только try)</span>'}</div>`}
+ return `<div class="rv bad" title="Задача перезапущена или перезалита после ревью: замечания ниже относятся к прошлой попытке; «Проверить» — ревью текущей">Перезалито после ревью: ${parts.join(' · ')}${c.tags_known?'':' <span class="mute">(теги в старом ревью не записаны — сравнивается только try)</span>'}<div class="mute">${['TESTED','EPERM','FAILED'].includes(t.state)?'Повторная проверка запустится сама в течение 10 минут':'Ждём окончания сборки ('+esc(t.state)+'), потом проверка запустится сама'}</div></div>`}
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.filter(x=>x.package||x.dir||x.tag).every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
-  ${sinceHtml(t.since_review)}${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t,false)}
+  ${sinceHtml(t.since_review,t)}${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t,false)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
   <button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button class="fix" onclick="review(${t.task},this)" title="Запустить ревьювера (агент review): вердикт, найденные проблемы и предложенный текст одобрения появятся на карточке">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)" title="gita approve на все подзадачи, ещё не одобренные вами; спросит текст -m (что проверено)">Approve</button>`}</div></div>`}
 function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.tasks.filter(t=>t.owner===MF):DATA.tasks;

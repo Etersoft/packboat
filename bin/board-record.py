@@ -22,6 +22,7 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       STATE_DIR/manifests/build-plan.json: a note in «План на сборку» (Заказы page); nothing starts until
       the user presses «Собрать» there (the item becomes a build order)
   board-record.py mentee-review TASK --try N --verdict V --summary TEXT [--message TEXT]
+  board-record.py mentee-review TASK --try N --working      the review agent started (card: «агент проверяет»)
       evidence/mentee-reviews/TASK.json (verdict: "ГОТОВ К ОТПРАВКЕ" | "ТРЕБУЕТ ИСПРАВЛЕНИЙ")
   board-record.py ftbfs-answer ID TEXT
       evidence/ftbfs-asks.json: the answer to question ID from the FTBFS page (status done)
@@ -121,8 +122,9 @@ def main():
     p = sub.add_parser('mentee-review')
     p.add_argument('task', type=int)
     p.add_argument('--try', dest='try_', type=int, required=True)
-    p.add_argument('--verdict', required=True)
-    p.add_argument('--summary', required=True)
+    p.add_argument('--working', action='store_true', help='the review agent started (before the verdict)')
+    p.add_argument('--verdict')
+    p.add_argument('--summary')
     p.add_argument('--message', default='', help='text for the mentee (the task owner): concrete remarks, '
                    'each with file/line and what to change; «Отправить сопровождающему» on /mentees sends it')
     p = sub.add_parser('ftbfs-answer')
@@ -294,10 +296,16 @@ def main():
                 item.update(answer=text(sys.stdin.read() if args.answer == '-' else args.answer), answered_at=now())
     elif args.command == 'mentee-review':
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
-            tags = data.get('tags')  # subtask tags at «Проверить»: the board shows a re-upload after the review
-            data.clear()
-            data.update({**({'tags': tags} if tags else {}), 'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
-                         'summary': text(args.summary), **({'message': text(args.message)} if args.message else {})})
+            if args.working:  # the request stays (tags, auto, reason); the card shows «агент проверяет»
+                data.update({'status': 'working', 'try': args.try_, 'started': now()})
+            elif not (args.verdict and args.summary):
+                sys.exit('mentee-review: --verdict and --summary are required (or --working)')
+            else:
+                # the request's subtask tags show a re-upload after the review; auto/reason/previous — why it ran
+                keep = {k: data[k] for k in ('tags', 'auto', 'reason', 'previous') if data.get(k)}
+                data.clear()
+                data.update({**keep, 'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
+                             'summary': text(args.summary), **({'message': text(args.message)} if args.message else {})})
     elif args.command == 'ftbfs-answer':
         with locked(evidence / 'ftbfs-asks.json', []) as asks:
             ask = next((a for a in asks if a['id'] == args.id), None)
