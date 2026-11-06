@@ -139,7 +139,9 @@ def _search_gitlab(host, user):
                 found = json.load(response)
             for item in found:
                 reference = (item.get('references') or {}).get('full', '')
-                repo = re.split(r'[!#]\d+$', reference)[0] or item['web_url'].split('/-/')[0].split(f'{host}/', 1)[-1]
+                # old GitLab (gitlab.eterfund.ru) has no "references" and no "/-/" in web_url
+                repo = re.split(r'[!#]\d+$', reference)[0] or \
+                    re.sub(r'(/-)?/(merge_requests|issues)/\d+$', '', item['web_url']).split(f'{host}/', 1)[-1]
                 state = 'merged' if item.get('merged_at') or item['state'] == 'merged' else \
                     'open' if item['state'] in ('opened', 'locked') else item['state']
                 items.append({'kind': kind, 'repo': repo, 'number': item['iid'], 'title': item['title'],
