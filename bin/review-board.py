@@ -2532,6 +2532,7 @@ class Board:
                 name = sub.get('pkgname') or Path(sub.get('dir') or '').name.removesuffix('.git') or sub.get('package') or ''
                 subtasks.append({'id': int(number), 'package': name, 'type': sub.get('type'),
                                  'tag': sub.get('tag_name') or sub.get('srpm') or '', 'dir': sub.get('dir') or '',
+                                 'tag_id': sub.get('tag_id') or sub.get('srpm') or sub.get('package') or '',
                                  'approved': sub.get('approved_by') or [], 'disapproved': sub.get('disapproved_by') or []})
             names = [x['package'] for x in subtasks if x['package']]
             # taskoteka 'updated' is its own indexing time; girar's task time is build_time (or created)
@@ -2541,13 +2542,29 @@ class Board:
                           'state': task.get('state'), 'try': task.get('try'), 'test_only': task.get('test_only'),
                           'message': (task.get('message') or '').replace('_', ' '), 'subtasks': subtasks,
                           'packages': names, 'rdeps': self.rdeps(names), 'bugs': self.bugs({'packages': names}),
-                          'review': self.mentee_review(task['taskid'])})
+                          'review': (review := self.mentee_review(task['taskid'])),
+                          'since_review': self.mentee_since_review(review, task.get('try'), subtasks)})
         cards.sort(key=lambda card: -card['task'])
         result = {'mentees': mentees, 'me': MAINTAINER_NICK, 'tasks': cards, 'errors': errors,
                   'updates': self.mentee_updates(),
                   'updated': datetime.now().strftime('%H:%M:%S')}
         self.mentee_cache = (time.time(), result)
         return result
+
+    @staticmethod
+    def mentee_since_review(review, current_try, subtasks):
+        """What the mentee re-uploaded after the review: a newer try and the subtasks whose tag changed
+        (tags are known for reviews requested since 2026-11-06; older ones compare the try only), else None."""
+        if not review or review.get('try') in (None, '') or current_try in (None, ''):
+            return None
+        tags = review.get('tags') or {}
+        now = {str(x['id']): x for x in subtasks}
+        changed = [x['package'] or x['tag'] for key, x in now.items() if tags and tags.get(key) != x['tag_id']]
+        removed = [key for key in tags if key not in now]
+        if int(current_try) == int(review['try']) and not changed and not removed:
+            return None
+        return {'try_from': review['try'], 'try_to': current_try, 'changed': changed, 'removed': removed,
+                'tags_known': bool(tags)}
 
     def mentee_updates(self):
         """Queue packages updated for other maintainers (update_for): newer upstream, waiting for «Обновить»."""
@@ -2824,6 +2841,7 @@ class Board:
         with locked(self.directory / 'evidence/mentee-reviews' / f'{task}.json', {}) as review:
             review.clear()
             review.update({'status': 'requested', 'try': card['try'], 'user': user,
+                           'tags': {str(x['id']): x.get('tag_id', '') for x in card['subtasks']},
                            'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         self.mentee_cache = None
         return 200, self.event('mentee-review', task, owner=card['owner'], packages=card['packages'],
@@ -4955,10 +4973,13 @@ function subHtml(x,me){const who=(l,c)=>l.map(n=>`<span class="${c}${n===me?' me
  return `<li>${x.id}: <a href="https://packages.altlinux.org/ru/sisyphus/srpms/${encodeURIComponent(x.package)}/" target="_blank">${esc(x.package)}</a> ${esc(x.tag)} <span class="mute">${esc(x.type||'')}</span>${x.approved.length?' · одобрили: '+who(x.approved,'ap'):''}${x.disapproved.length?' · против: '+who(x.disapproved,'dap'):''}</li>`}
 function reviewHtml(r){if(!r)return '';if(r.status==='requested')return '<div class="rv mute">Проверка запрошена '+esc((r.at||'').slice(0,16).replace('T',' '))+'…</div>';
  const ok=/ГОТОВ|READY/i.test(r.verdict||'');return `<div class="rv ${ok?'ok':'bad'}"><b>Ревью (try ${esc(r.try)}, ${esc((r.at||'').slice(0,16).replace('T',' '))}): ${esc(r.verdict||'')}</b><div class="rvs">${esc(r.summary||'')}</div>${r.message?`<details open><summary>Замечания для сопровождающего</summary><div class="rvs" style="white-space:pre-wrap">${esc(r.message)}</div></details>`:''}${r.sent?`<div class="mute">Отправлено сопровождающему ${esc((r.sent.at||'').slice(0,16).replace('T',' '))} (черновик письма)</div>`:''}</div>`}
+function sinceHtml(c){if(!c)return '';const parts=[];if(String(c.try_from)!==String(c.try_to))parts.push(`try ${esc(c.try_from)} → ${esc(c.try_to)}`);
+ if(c.changed.length)parts.push('новые теги: '+c.changed.map(esc).join(', '));if(c.removed.length)parts.push('убраны подзадачи: '+c.removed.map(esc).join(', '));
+ return `<div class="rv bad" title="Задача перезапущена или перезалита после ревью: замечания ниже относятся к прошлой попытке; «Проверить» — ревью текущей">Перезалито после ревью: ${parts.join(' · ')}${c.tags_known?'':' <span class="mute">(теги в старом ревью не записаны — сравнивается только try)</span>'}</div>`}
 function taskCard(t){const me=DATA.me;const mine=t.subtasks.filter(x=>x.package||x.dir||x.tag).every(x=>x.approved.includes(me));
  return `<div class="card"><div class="top"><a href="${TASKURL}${t.task}/" target="_blank"><b>#${t.task}</b></a> <b>${esc(t.owner)}</b> · ${esc(t.repo)}${t.test_only?' · test-only':''} <span class="mute" title="последнее изменение задачи / время последней сборки">· ${esc(t.updated)}${t.build_time&&t.build_time!==t.updated?' · сборка '+esc(t.build_time):''}</span><span class="spacer"></span><span class="st ${esc(t.state)}">${esc(t.state)} · try ${esc(t.try)}</span></div>
   ${t.message?'<div class="comment">'+esc(t.message)+'</div>':''}<ul class="subs">${t.subtasks.map(x=>subHtml(x,me)).join('')}</ul>
-  ${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t,false)}
+  ${sinceHtml(t.since_review)}${reviewHtml(t.review)}${rdepsHtml(t)}${bugsHtml(t,false)}
   <div class="actions">${t.subtasks.map(x=>`<a href="${GIRAR}${t.task}/build/${x.id}/x86_64/log" target="_blank">лог ${x.id}</a>`).join(' · ')}<span class="spacer"></span>
   <button onclick="showDiff(${t.task})" title="Коммиты релиза после предыдущего тега и диффы спека, .gear и патчей (обновление исходников только перечислено)">Diff коммита</button>${t.review&&t.review.status==='done'?`<button onclick="sendReview(${t.task},this)" ${t.review.message?'':'disabled'} title="${t.review.message?'Показать и отправить сопровождающему (владельцу задачи) текст ревью с конкретными замечаниями: письмо в черновики от lav@altlinux.ru':'В ревью нет текста для сопровождающего: запустите «Проверить» ещё раз'}">Отправить ревью сопровождающему</button>`:''}<button class="fix" onclick="review(${t.task},this)" title="Запустить ревьювера (агент review): вердикт, найденные проблемы и предложенный текст одобрения появятся на карточке">Проверить</button>${mine?'<span class="badge">одобрено мной</span>':`<button class="primary fix" onclick="approve(${t.task},this)" title="gita approve на все подзадачи, ещё не одобренные вами; спросит текст -m (что проверено)">Approve</button>`}</div></div>`}
 function render(){if(MF&&!DATA.mentees.includes(MF))MF='';const shown=MF?DATA.tasks.filter(t=>t.owner===MF):DATA.tasks;

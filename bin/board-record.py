@@ -294,8 +294,9 @@ def main():
                 item.update(answer=text(sys.stdin.read() if args.answer == '-' else args.answer), answered_at=now())
     elif args.command == 'mentee-review':
         with locked(evidence / 'mentee-reviews' / f'{args.task}.json', {}) as data:
+            tags = data.get('tags')  # subtask tags at «Проверить»: the board shows a re-upload after the review
             data.clear()
-            data.update({'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
+            data.update({**({'tags': tags} if tags else {}), 'status': 'done', 'try': args.try_, 'at': now(), 'verdict': args.verdict,
                          'summary': text(args.summary), **({'message': text(args.message)} if args.message else {})})
     elif args.command == 'ftbfs-answer':
         with locked(evidence / 'ftbfs-asks.json', []) as asks:
