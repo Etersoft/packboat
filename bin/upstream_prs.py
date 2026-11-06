@@ -11,6 +11,8 @@ Our PRs and issues come from the public GitHub search API (author GITHUB_USER of
 CACHE_TTL seconds; without GITHUB_USER nothing is looked up); issues are only listed on the /prs page;
 a GitLab merge request on a card (https://HOST/GROUP/PROJECT/-/merge_requests/N) gets its pr_state from
 the public GitLab API of that host (cached an hour); other non-GitHub projects are left as they are.
+Our merge requests and issues on the GitLab hosts of GITLAB_ACCOUNTS (HOST:USER, config.local.md) come from
+the anonymous API of each host (cached an hour) and are listed on the /prs page next to the GitHub ones.
 
 Dependencies between PRs (one PR needs another one merged first) live in STATE_DIR/manifests/pr-deps.json
 {PR URL: {"depends_on": [URL, ...], "note": text}}: set_dep(), and pr_list() shows "depends_on" (with the
@@ -39,7 +41,7 @@ RECENT_DAYS = 30
 HISTORY = settings.history_dir()
 
 
-def our_items(force=False):
+def github_items(force=False):
     """[{kind: pr|issue, repo, number, title, url, state}] of GITHUB_USER's PRs and issues, newest first
     ([] without GITHUB_USER); GitHub search is cached an hour (scripts/cache.py 'github-prs'), the old
     list while it fails."""
@@ -51,9 +53,25 @@ def our_items(force=False):
         return []
 
 
+def gitlab_items(force=False):
+    """The same items for our merge requests and issues on the GITLAB_ACCOUNTS hosts."""
+    items = []
+    for host, user in settings.gitlab_accounts():
+        try:
+            items += cache.cached('gitlab-prs', f'{host}:{user}', lambda: _search_gitlab(host, user), refresh=force)
+        except cache.Unavailable:
+            pass
+    return items
+
+
+def our_items(force=False):
+    """GitHub and GitLab items of ours, newest first (the /prs page)."""
+    return sorted(github_items(force) + gitlab_items(force), key=lambda item: item.get('created', ''), reverse=True)
+
+
 def our_prs(force=False):
-    """[{repo, number, title, url, state}] of GITHUB_USER's PRs, newest first."""
-    return [item for item in our_items(force) if item.get('kind', 'pr') == 'pr']
+    """[{repo, number, title, url, state}] of GITHUB_USER's GitHub PRs, newest first (card reconcile)."""
+    return [item for item in github_items(force) if item.get('kind', 'pr') == 'pr']
 
 
 def cache_info():
@@ -107,6 +125,31 @@ def _search():
         except Exception:  # rate limit: keep the search answer
             pass
     return prs
+
+
+def _search_gitlab(host, user):
+    items = []
+    for kind, endpoint in (('pr', 'merge_requests'), ('issue', 'issues')):
+        for page in (1, 2, 3):
+            # the instance-wide list with scope=all is served anonymously (gitlab.gnome.org, freedesktop, kitware)
+            url = (f'https://{host}/api/v4/{endpoint}?author_username={urllib.parse.quote(user)}&scope=all'
+                   f'&state=all&order_by=created_at&sort=desc&per_page=100&page={page}')
+            request = urllib.request.Request(url, headers={'User-Agent': 'alt-packaging-agents'})
+            with urllib.request.urlopen(request, timeout=30) as response:  # network: raises
+                found = json.load(response)
+            for item in found:
+                reference = (item.get('references') or {}).get('full', '')
+                repo = re.split(r'[!#]\d+$', reference)[0] or item['web_url'].split('/-/')[0].split(f'{host}/', 1)[-1]
+                state = 'merged' if item.get('merged_at') or item['state'] == 'merged' else \
+                    'open' if item['state'] in ('opened', 'locked') else item['state']
+                items.append({'kind': kind, 'repo': repo, 'number': item['iid'], 'title': item['title'],
+                              'url': item['web_url'], 'state': state, 'host': host,
+                              'created': item['created_at'][:16].replace('T', ' '),
+                              'updated': item['updated_at'][:16].replace('T', ' '),
+                              'comments': item.get('user_notes_count', 0), 'draft': item.get('draft', False)})
+            if len(found) < 100:
+                break
+    return items
 
 
 def pr_list(directory, force=False):

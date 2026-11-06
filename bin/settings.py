@@ -183,6 +183,10 @@ class Settings:
     def github_user(self):
         return self.get('GITHUB_USER')
 
+    def gitlab_accounts(self):
+        """[(host, user)] of GITLAB_ACCOUNTS ("HOST:USER" items)."""
+        return [tuple(item.split(':', 1)) for item in self.get_list('GITLAB_ACCOUNTS') if ':' in item]
+
     def update_also_for(self):
         return [n for n in self.get_list('UPDATE_ALSO_FOR') if n != self.nick()]
 
@@ -265,6 +269,7 @@ get, get_list, get_map, flag, path = SETTINGS.get, SETTINGS.get_list, SETTINGS.g
 board_auth, board_hosts, foreign_board_host = SETTINGS.board_auth, SETTINGS.board_hosts, SETTINGS.foreign_board_host
 maintainer, nick, gitery_user, girar_host = SETTINGS.maintainer, SETTINGS.nick, SETTINGS.gitery_user, SETTINGS.girar_host
 gitery_host, github_user, update_also_for = SETTINGS.gitery_host, SETTINGS.github_user, SETTINGS.update_also_for
+gitlab_accounts = SETTINGS.gitlab_accounts
 state_dir, queues_dir, history_dir, mentees_file = (SETTINGS.state_dir, SETTINGS.queues_dir, SETTINGS.history_dir,
                                                     SETTINGS.mentees_file)
 orders_file = SETTINGS.orders_file
