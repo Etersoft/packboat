@@ -2,7 +2,7 @@
 
 Подробный каталог скриптов репозитория (перенесён из CLAUDE.md дословно). Краткий индекс — в CLAUDE.md, «Скрипты (кратко)». Искать grep-ом по имени скрипта: `grep -n "имя-скрипта" docs/scripts.md`.
 
-- `scripts/review-task.sh [КАТАЛОГ] [BASE|--new] [--soname-before DIR --soname-after DIR]` — проверки спека, истории релиза и сохранения binary владельцев SONAME (RPM-наборы описаны ниже)
+- `scripts/review-task.sh [КАТАЛОГ] [BASE|--new] [--soname-before DIR --soname-after DIR]` — проверки спека, истории релиза и сохранения binary владельцев SONAME (RPM-наборы описаны ниже); при `--new` у legacy-библиотеки, вырезанной из опубликованного пакета, релизы с другим `Name:` считаются унаследованной историей, проверяется диапазон после последнего из них
 - `scripts/review-task-fetch.sh TASK [SUBTASK]` — клонирование таска girar
 - `scripts/osv-check.py (--git URL | --ecosystem E --name N) [--old OLD] NEW` — уязвимости версии по OSV.dev (кандидаты в блок `- fixes:`)
 - `scripts/update-facts.py PKGDIR BASE [--queue UPDATE_QUEUE]` — факты об обновлении (коммиты, дифф спека, SONAME/файлы против Sisyphus, экспортируемые символы и set: при неизменном SONAME (удалены → rework), потребители, CVE/GHSA, vendor, баги) и уровень ревью version/spec/rework
