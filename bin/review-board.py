@@ -65,7 +65,7 @@ import cache  # noqa: E402
 import host_env  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
+from girar_tasks import USER, build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import screenshots  # noqa: E402
@@ -1766,6 +1766,44 @@ class Board:
         self.event('commit', task, user=user, message=message, rc=result.returncode, output=output[-2000:])
         self.refresh_after_change()
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
+
+    def approved_commits(self):
+        """Our TESTED task approved by someone else is committed (lav 2026-11-08: «если моё задание получило
+        approve от кого-то, то мы его коммитим»; AUTO_COMMIT_APPROVED: no turns it off). Every blocker of the
+        Commit button still holds; a blocked or failed try is reported once and not retried until it changes."""
+        if not settings.flag('AUTO_COMMIT_APPROVED', True):
+            return []
+        rows, error = self.gita_ls()
+        if error:
+            return []
+        listed = {int(item['task']): item for item in self.review()}
+        tried = self.__dict__.setdefault('approval_tried', {})
+        committed = []
+        for row in rows:
+            items = row.get('items') or []
+            approvers = sorted({name for item in items for name in item.get('approved_by') or [] if name != USER})
+            if row['state'] != 'TESTED' or not approvers or any(item.get('disapproved_by') for item in items):
+                continue
+            key = (row['task'], row['try'])
+            item = listed.get(row['task']) or {'task': row['task'], 'packages': [i['pkgname'] for i in items]}
+            reasons = self.commit_blockers(item, row)
+            outcome = tuple(reasons) or 'commit'
+            if tried.get(key) == outcome or tried.get(key) == 'failed':
+                continue
+            tried[key] = outcome
+            if reasons:
+                print(f'auto-commit #{row["task"]} (approved by {", ".join(approvers)}) blocked: '
+                      + '; '.join(reasons), flush=True)
+                continue
+            code, result = self.commit(row['task'], user=f'auto-approve:{",".join(approvers)}',
+                                       message=f'approved by {", ".join(approvers)}' if row['branch'] != 'sisyphus' else '')
+            print(f'auto-commit #{row["task"]} (approved by {", ".join(approvers)}): {code} '
+                  f'{(result.get("output") or result.get("error") or "")[-300:]}', flush=True)
+            if code == 200:
+                committed.append(row['task'])
+            else:
+                tried[key] = 'failed'
+        return committed
 
     def group_commit(self, tasks, message, user=None):
         """Selected TESTED review tasks -> one new task with all their subtasks, committed at once:
@@ -5872,6 +5910,15 @@ def main():
                 print(f'orders: {type(error).__name__}: {error}', flush=True)
             time.sleep(600)
     threading.Thread(target=watch_orders, daemon=True).start()
+
+    def watch_approved():  # our TESTED task someone approved is committed (every 2 min)
+        while True:
+            try:
+                Handler.board.approved_commits()
+            except Exception as error:
+                print(f'auto-commit: {type(error).__name__}: {error}', flush=True)
+            time.sleep(120)
+    threading.Thread(target=watch_approved, daemon=True).start()
 
     def watch_quota():  # gitery/gyle quota every 30 min: the top bar warns in red (girar_quota.py)
         while True:
