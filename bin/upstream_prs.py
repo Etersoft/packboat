@@ -127,17 +127,25 @@ def _search():
     return prs
 
 
+def _gitlab_get(url):
+    request = urllib.request.Request(url, headers={'User-Agent': 'alt-packaging-agents'})
+    with urllib.request.urlopen(request, timeout=30) as response:  # network: raises
+        return json.load(response)
+
+
 def _search_gitlab(host, user):
+    # old GitLab (gitlab.eterfund.ru) ignores author_username and lists everybody's items; author_id works everywhere
+    users = _gitlab_get(f'https://{host}/api/v4/users?username={urllib.parse.quote(user)}')
+    author = f'author_id={users[0]["id"]}' if users else f'author_username={urllib.parse.quote(user)}'
     items = []
     for kind, endpoint in (('pr', 'merge_requests'), ('issue', 'issues')):
         for page in (1, 2, 3):
             # the instance-wide list with scope=all is served anonymously (gitlab.gnome.org, freedesktop, kitware)
-            url = (f'https://{host}/api/v4/{endpoint}?author_username={urllib.parse.quote(user)}&scope=all'
-                   f'&state=all&order_by=created_at&sort=desc&per_page=100&page={page}')
-            request = urllib.request.Request(url, headers={'User-Agent': 'alt-packaging-agents'})
-            with urllib.request.urlopen(request, timeout=30) as response:  # network: raises
-                found = json.load(response)
+            found = _gitlab_get(f'https://{host}/api/v4/{endpoint}?{author}&scope=all'
+                                f'&state=all&order_by=created_at&sort=desc&per_page=100&page={page}')
             for item in found:
+                if (item.get('author') or {}).get('username', user) != user:
+                    continue
                 reference = (item.get('references') or {}).get('full', '')
                 # old GitLab (gitlab.eterfund.ru) has no "references" and no "/-/" in web_url
                 repo = re.split(r'[!#]\d+$', reference)[0] or \
