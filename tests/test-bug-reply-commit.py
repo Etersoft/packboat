@@ -24,6 +24,12 @@ class ReplyCommit(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
         (self.directory / 'evidence').mkdir()
+        # Sisyphus tasks need a passed docker clean and upgrade test too (ecc2d525): the card's package has one
+        tests = self.directory / 'evidence/docker-tests'
+        tests.mkdir()
+        (tests / 'telegram-desktop@sisyphus.json').write_text(json.dumps(
+            {'branch': 'sisyphus', 'result': 'passed',
+             'runs': [{'mode': 'clean', 'result': 'passed'}, {'mode': 'upgrade', 'result': 'passed'}]}))
         self.path = self.directory / 'evidence/bug-fix.json'
         self.instance = board.Board(self.directory)
         self.item = {'task': 438050, 'packages': ['telegram-desktop'],
@@ -172,7 +178,6 @@ class ReplyCommit(unittest.TestCase):
         item = {'task': 437759, 'packages': ['roundcube 1.4.11-alt2 -> 1.7.5-alt1 (p10)']}
         live = {**self.live, 'task': 437759, 'branch': 'p10'}
         tests = self.directory / 'evidence/docker-tests'
-        tests.mkdir()
         self.assertIn('нет docker-теста обновления в p10', self.instance.commit_blockers(item, live)[0])
         record = {'branch': 'p10', 'version': '1.7.5-alt1', 'result': 'failed',
                   'runs': [{'mode': 'upgrade', 'result': 'failed'}], 'details': 'the upgrade removed installed roundcube-apache2'}
