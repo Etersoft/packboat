@@ -53,6 +53,10 @@ class CheckoutTests(unittest.TestCase):
         self.presence = patch.object(checkout, 'in_sisyphus', return_value=False)
         self.presence_mock = self.presence.start()
         self.addCleanup(self.presence.stop)
+        (self.base / 'run').mkdir()
+        runtime = patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.base / 'run'))
+        runtime.start()
+        self.addCleanup(runtime.stop)
         self.real_run = subprocess.run
 
     def repo(self, path, name='sample', kind='gears'):
@@ -346,10 +350,19 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_lock_contention(self):
-        with (self.root / '.packboat-checkout-sample.lock').open('w') as lock:
+        with checkout.lock_path('sample').open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.assertRaisesRegex(checkout.CheckoutError, 'already running'):
                 checkout.prepare(self.spec, self.log)
+
+    def test_lock_stays_out_of_package_root(self):
+        """261 .packboat-checkout-*.lock piled up in PACKAGE_ROOT (2026-11-08): locks live in the runtime dir."""
+        self.repo(self.root / 'main/sample')
+        with patch('project_index.update'):
+            checkout.prepare(self.spec, self.log)
+        self.assertEqual(list(self.root.glob('.packboat-checkout-*.lock')), [])
+        self.assertTrue(checkout.lock_path('sample').exists())
+        self.assertFalse(checkout.lock_path('sample').is_relative_to(self.root))
 
     def test_atomic_install_does_not_replace_empty_directory(self):
         source, target = self.base / 'source', self.base / 'target'

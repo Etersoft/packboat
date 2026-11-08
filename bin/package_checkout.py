@@ -267,6 +267,17 @@ def run_clone(command, stage, env, log, timeout=600):
         raise CheckoutError(f'rpmgp checkout timed out after {timeout}s; process group stopped') from error
 
 
+def lock_path(name):
+    """flock file serializing checkout preparation of NAME: in the user's runtime dir (tmpfs, gone on reboot),
+    not in PACKAGE_ROOT, where they were never removed (261 .packboat-checkout-*.lock, 2026-11-08).
+    Unlinking a flock file after use would let a waiter lock an orphaned inode, so they are kept."""
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    base = Path(runtime) if runtime and os.path.isdir(runtime) else settings.tmp_dir()
+    directory = base / 'packboat-checkout'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory / f'{name}.lock'
+
+
 def prepare(spec, log):
     """Return effective cwd, or None for contracts without package-build authority.
 
@@ -295,8 +306,7 @@ def prepare(spec, log):
         print(f'[checkout] discover package identity/source for {name} from {root}', file=log, flush=True)
         return None
     print(f'[checkout] preparing {name}', file=log, flush=True)
-    lock_path = root / f'.packboat-checkout-{name}.lock'
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = os.open(lock_path(name), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
