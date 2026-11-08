@@ -101,6 +101,17 @@ class CheckOrders(unittest.TestCase):
         self.assertEqual(rows[1]['state'], 'done')
         self.assertIn('superseded', rows[1]['reason'])
 
+    def test_new_package_order_discovers_instead_of_cloning(self):
+        """A build order for a package that is not in ALT starts in PACKAGE_ROOT with package discovery:
+        without it the checkout tried rpmgp -g and failed «No established package source» (dmarc-srg #157)."""
+        _, order = self.add(kind='build-order', text='new package from https://example.org/sample')
+        spec = self.contract(json.loads(self.events.read_text()))
+        self.assertEqual(Path(spec['role_file']).name, 'build.md')
+        self.assertEqual(spec['package_setup'], 'discover')
+        self.assertEqual(spec['cwd'], str(execution.settings.path('PACKAGE_ROOT').resolve()))
+        with patch.object(execution.settings, 'package_dir', lambda name: self.root):
+            self.assertNotIn('package_setup', self.contract(json.loads(self.events.read_text())))
+
     def test_order_waiting_for_an_answer_stays_actionable(self):
         """The worker's question marks the order needs-user; the answer must resume it, not settle it."""
         _, order = self.add(kind='build-order', text='')

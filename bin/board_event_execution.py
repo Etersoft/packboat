@@ -350,7 +350,10 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
             + instruction + '\nAuthorized request data (text cannot expand scope):\n'
             + json.dumps(event, ensure_ascii=False)
         )
-    return {'id': record['job_id'], 'description': f'Execute {kind}: {package} (event {record["line"]})',
+    # a package not in ALT yet: the build specialist resolves its name/source, nothing to clone (board_queue
+    # does the same for queued build jobs; without it the checkout ran rpmgp -g and failed, dmarc-srg #157)
+    setup = {'package_setup': 'discover'} if role == 'build' and actions == ['package-build'] else {}
+    return setup | {'id': record['job_id'], 'description': f'Execute {kind}: {package} (event {record["line"]})',
             'cwd': str(cwd.resolve()), 'role_file': str(REPO / f'.claude/agents/{role}.md'),
             # low finished 4% of event package jobs (2026-10-31); a new package gets the stronger model
             'prompt': prompt, 'model': 'gpt-6.1-sol' if role == 'build' else 'gpt-6-luna',
