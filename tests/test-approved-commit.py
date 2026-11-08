@@ -16,7 +16,7 @@ spec.loader.exec_module(board)
 
 
 def row(task=440285, state='TESTED', approved=('cas',), disapproved=(), attempt='1', branch='sisyphus'):
-    return {'task': task, 'state': state, 'try': attempt, 'branch': branch, 'subtasks': '[test-only]',
+    return {'task': task, 'state': state, 'try': attempt, 'branch': branch, 'subtasks': '[test-only]', 'test_only': True,
             'items': [{'pkgname': 'sample', 'approved_by': list(approved), 'disapproved_by': list(disapproved)}]}
 
 
@@ -28,11 +28,13 @@ class ApprovedCommit(unittest.TestCase):
         self.rows = []
         self.blockers = []
         self.commits = []
+        self.branches = []
         for mock in (patch.object(self.instance, 'gita_ls', lambda force=False: (self.rows, None)),
                      patch.object(self.instance, 'review', lambda: []),
                      patch.object(self.instance, 'commit_blockers', lambda item, live: list(self.blockers)),
                      patch.object(self.instance, 'commit', self.commit),
-                     patch.object(board.settings, 'flag', lambda key, default=False: default)):
+                     patch.object(board.settings, 'flag', lambda key, default=False: default),
+                     patch.object(board.settings, 'get_list', lambda key: self.branches)):
             mock.start()
             self.addCleanup(mock.stop)
 
@@ -69,7 +71,12 @@ class ApprovedCommit(unittest.TestCase):
             self.instance.approved_commits()
         self.assertEqual(len(self.commits), 1)
 
+    def test_only_sisyphus_test_only_tasks_by_default(self):
+        self.rows = [row(1, branch='p11'), dict(row(2), test_only=False)]
+        self.assertEqual(self.instance.approved_commits(), [])
+
     def test_branch_commit_carries_the_reason(self):
+        self.branches = ['p11']
         self.rows = [row(branch='p11')]
         self.instance.approved_commits()
         self.assertEqual(self.commits[0][2], 'approved by cas')

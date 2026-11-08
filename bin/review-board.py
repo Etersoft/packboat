@@ -1768,7 +1768,7 @@ class Board:
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output}
 
     def approved_commits(self):
-        """Our TESTED task approved by someone else is committed (lav 2026-11-08: «если моё задание получило
+        """Our TESTED test-only task approved by someone else is committed (lav 2026-11-08: «если моё задание получило
         approve от кого-то, то мы его коммитим»; AUTO_COMMIT_APPROVED: no turns it off). Every blocker of the
         Commit button still holds; a blocked or failed try is reported once and not retried until it changes."""
         if not settings.flag('AUTO_COMMIT_APPROVED', True):
@@ -1778,11 +1778,14 @@ class Board:
             return []
         listed = {int(item['task']): item for item in self.review()}
         tried = self.__dict__.setdefault('approval_tried', {})
+        # a branch commit only reaches EPERM (@maint+@tester): for now only Sisyphus test-only tasks
+        branches = set(settings.get_list('AUTO_COMMIT_APPROVED_BRANCHES') or ['sisyphus'])
         committed = []
         for row in rows:
             items = row.get('items') or []
             approvers = sorted({name for item in items for name in item.get('approved_by') or [] if name != USER})
-            if row['state'] != 'TESTED' or not approvers or any(item.get('disapproved_by') for item in items):
+            if (row['state'] != 'TESTED' or not row.get('test_only') or row['branch'] not in branches
+                    or not approvers or any(item.get('disapproved_by') for item in items)):
                 continue
             key = (row['task'], row['try'])
             item = listed.get(row['task']) or {'task': row['task'], 'packages': [i['pkgname'] for i in items]}
