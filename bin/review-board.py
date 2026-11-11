@@ -5929,6 +5929,21 @@ def main():
             time.sleep(120)
     threading.Thread(target=watch_approved, daemon=True).start()
 
+    def watch_docker_tests():  # every 10 min: run the docker tests TESTED tasks miss for Commit (never-run only:
+        # a failed test needs a fix, not a rerun); a task must not wait on the board for a test nobody ran
+        # (mermaid-rs-renderer #440747, sword/ton/bsign after a resend, branch tasks)
+        script = Path(__file__).with_name('branch-docker-tests.py')
+        while True:
+            time.sleep(600)
+            try:
+                result = subprocess.run([sys.executable, str(script), '--run', '--missing-only'],
+                                        capture_output=True, text=True, timeout=4 * 3600)
+                if result.stdout.strip():
+                    print(f'docker tests:\n{result.stdout.strip()}', flush=True)
+            except Exception as error:
+                print(f'docker tests: {type(error).__name__}: {error}', flush=True)
+    threading.Thread(target=watch_docker_tests, daemon=True).start()
+
     def watch_quota():  # gitery/gyle quota every 30 min: the top bar warns in red (girar_quota.py)
         while True:
             try:
