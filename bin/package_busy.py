@@ -14,8 +14,14 @@ Reasons a package is busy:
 Separately, foreign tasks: open girar tasks of other users carrying the package in the branch
 (NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM, built within 60 days; taskoteka search). They don't make
 the package busy: the work stops and asks on the board (wait for it, join it, or build ours).
+Every package of our task counts, a new dependency packaged on the way too: python3-module-playwright
+came into the crawl4ai task #439981 as a dependency while kuzmaav had prepared it in #435628 for weeks,
+and our commit made that work useless (lav 2026-11-12). The rpmbs hook
+(scripts/hooks/rpmbs-foreign-task-guard.py) and the board's Commit check enforce it; building ours anyway
+needs the user's decision, recorded with `allow` (STATE_DIR/manifests/foreign-allowed.json).
 
   package_busy.py NAME... [--queue UPDATE_QUEUE] [--branch BRANCH] [--skip orders|agents|tasks|queue|foreign]
+  package_busy.py allow NAME --task FOREIGN_TASK --reason TEXT   (only after the user's answer on the board)
 Prints the reasons per package; exit code 1 when any package is busy, 2 when only foreign tasks carry it,
 0 when all are free.
 """
@@ -90,11 +96,27 @@ def girar_tasks(name, every=False, repo=None):
     return sorted(found, key=lambda t: -t['task'])
 
 
+def allowed_path():
+    return Path(settings.state_dir()) / 'manifests/foreign-allowed.json'
+
+
+def allowed():
+    """{name: {str(task): {reason, at}}}: foreign tasks the user decided we build over (`allow`)."""
+    return _load(allowed_path(), {})
+
+
+def allow(name, task, reason):
+    data = allowed()
+    data.setdefault(name, {})[str(task)] = {'reason': reason, 'at': datetime.now().isoformat(timespec='seconds')}
+    allowed_path().write_text(json.dumps(data, ensure_ascii=False, indent=1) + '\n')
+
+
 def foreign(names, branch='sisyphus', user=None):
     """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
-    and other deletes are left out: they don't build the package)."""
+    and other deletes are left out: they don't build the package; tasks the user allowed us to build over too)."""
     user = user or settings.gitery_user()
     result, old = {}, str(datetime.now() - ABANDONED)
+    permitted = allowed()
     for name in names:
         try:
             tasks = girar_tasks(name, repo=branch)
@@ -104,7 +126,7 @@ def foreign(names, branch='sisyphus', user=None):
         reasons = [f"чужая задача #{t['task']} {t['owner']} {t['state']}{' test-only' if t['test_only'] else ''} "
                    f"({t['repo']}, {t['time'][:10]}{', ' + t['message'][:60] if t['message'] else ''})"
                    for t in tasks if t['owner'] != user and t['state'] in FOREIGN_OPEN and set(t['kinds']) - {'delete'}
-                   and t['time'] >= old]
+                   and t['time'] >= old and str(t['task']) not in permitted.get(name, {})]
         if reasons:
             result[name] = reasons
     return result
@@ -160,6 +182,15 @@ def _busy(names, directory=None, skip=(), rows=None):
 
 def main():
     netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
+    if sys.argv[1:2] == ['allow']:
+        sub = argparse.ArgumentParser(prog='package_busy.py allow')
+        sub.add_argument('name')
+        sub.add_argument('--task', type=int, required=True)
+        sub.add_argument('--reason', required=True)
+        args = sub.parse_args(sys.argv[2:])
+        allow(args.name, args.task, args.reason)
+        print(f'{args.name}: foreign task #{args.task} allowed ({args.reason})')
+        return 0
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('names', nargs='+')
     parser.add_argument('--queue', type=Path)

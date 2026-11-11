@@ -32,6 +32,10 @@ class ReplyCommit(unittest.TestCase):
              'runs': [{'mode': 'clean', 'result': 'passed'}, {'mode': 'upgrade', 'result': 'passed'}]}))
         self.path = self.directory / 'evidence/bug-fix.json'
         self.instance = board.Board(self.directory)
+        # offline: no foreign tasks (the Commit check asks taskoteka for every package of the task)
+        foreign = patch.object(board.package_busy, 'foreign', lambda names, branch='sisyphus', user=None: {})
+        foreign.start()
+        self.addCleanup(foreign.stop)
         self.item = {'task': 438050, 'packages': ['telegram-desktop'],
                      'bugs': {'packages': {'telegram-desktop': [{'id': 1}, {'id': 2}]}}}
         self.live = {'task': 438050, 'state': 'TESTED', 'subtasks': '[test-only]', 'branch': 'sisyphus'}

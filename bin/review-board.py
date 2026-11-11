@@ -1703,8 +1703,9 @@ class Board:
                 if record.get('state') not in ('DONE', 'DELETED')
                 and any(str(p.get('source')) == str(task) for p in record.get('packages', []))]
 
-    def commit_blockers(self, item, live):
-        """Task blockers shared by the API and UI; bug reply decisions are independent."""
+    def commit_blockers(self, item, live, fresh=False):
+        """Task blockers shared by the API and UI; bug reply decisions are independent.
+        FRESH: the Commit press - foreign tasks are asked again, not taken from the page's memo."""
         task = int(item['task'])
         reasons = []
         running = getattr(self, 'group_running', None) or {}
@@ -1721,6 +1722,34 @@ class Board:
         if not live or live['state'] != 'TESTED':
             reasons.append(f'задача {task} не в состоянии TESTED ({live["state"] if live else "нет в taskoteka"})')
         reasons.extend(self.branch_test_blockers(item, live))
+        if live and not test_of and item.get('level') not in ('test', 'removal'):
+            reasons.extend(self.foreign_task_blockers(item, live, fresh=fresh))
+        return reasons
+
+    def foreign_task_blockers(self, item, live, fresh=False):
+        """Another maintainer's open task builds a package of ours in the same branch: committing ours would
+        make their work useless (lav 2026-11-12: python3-module-playwright of kuzmaav #435628 was overtaken by
+        our crawl4ai #439981). Allowed only by the user's decision: package_busy.py allow NAME --task N.
+        Answers are kept 10 minutes for the page; the Commit press itself checks afresh (FRESH)."""
+        subtasks = live.get('subtasks') or ''
+        names = {name.rsplit('/', 1)[-1] for name in set(re.findall(r'(\S+?)(?:\.git)?=\S+', subtasks)) |
+                 set(re.findall(r'(\S+)-[^-\s]+-[^-\s]+\.src\.rpm', subtasks))}
+        branch = (live.get('branch') or 'sisyphus').lower()
+        memo = self.__dict__.setdefault('_foreign_memo', {})
+        reasons = []
+        for name in sorted(names):
+            key = (name, branch)
+            when, found = memo.get(key, (0, None))
+            if fresh or found is None or time.time() - when > 600:
+                try:
+                    found = [r for r in package_busy.foreign([name], branch).get(name, [])
+                             if not r.startswith('чужие задачи не проверены')]
+                except Exception as error:
+                    print(f'foreign tasks of {name}: {type(error).__name__}: {error}', flush=True)
+                    found = []
+                memo[key] = (time.time(), found)
+            reasons.extend(f'{name}: {reason} — не перебивать чужую работу: решение на доске, затем '
+                           f'package_busy.py allow {name} --task N' for reason in found)
         return reasons
 
     def branch_test_blockers(self, item, live):
@@ -1763,7 +1792,7 @@ class Board:
         if task not in listed and not (live and '[test-only]' in live['subtasks']):
             return 400, {'error': f'задачи {task} нет в списке на согласование'}
         item = listed.get(task) or {'task': task, 'packages': re.findall(r'(\S+?)(?:\.git)?=\S+', live['subtasks'])}
-        reasons = self.commit_blockers(item, live)
+        reasons = self.commit_blockers(item, live, fresh=True)
         if reasons:
             return 409, {'error': '\n'.join(reasons), 'reasons': reasons}
         result = subprocess.run(['gita', 'commit', str(task)] + (['-m', message] if message else []),

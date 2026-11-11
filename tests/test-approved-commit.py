@@ -31,7 +31,7 @@ class ApprovedCommit(unittest.TestCase):
         self.branches = []
         for mock in (patch.object(self.instance, 'gita_ls', lambda force=False: (self.rows, None)),
                      patch.object(self.instance, 'review', lambda: []),
-                     patch.object(self.instance, 'commit_blockers', lambda item, live: list(self.blockers)),
+                     patch.object(self.instance, 'commit_blockers', lambda item, live, fresh=False: list(self.blockers)),
                      patch.object(self.instance, 'commit', self.commit),
                      patch.object(board.settings, 'flag', lambda key, default=False: default),
                      patch.object(board.settings, 'get_list', lambda key: self.branches)):
