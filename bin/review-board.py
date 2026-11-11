@@ -1733,8 +1733,14 @@ class Board:
         reasons = []
         # A package new in the branch has nothing to upgrade from: its clean run is the whole test
         # (wayswitch #439668: Commit was refused for a missing upgrade run of a new package)
+        # the same forms as board-card.py new_package(): «NAME -> VER» (a new package card made
+        # --from-task), «NAME new -> VER», «NAME (new) -> VER», «NAME VER (new package)»;
+        # mermaid-rs-renderer #440747 and matrix-nio #440448 were refused Commit for a missing upgrade run
         new = {entry.split()[0] for entry in item.get('packages') or []
-               if isinstance(entry, str) and len(entry.split()) > 1 and entry.split()[1] == 'new'}
+               if isinstance(entry, str) and len(entry.split()) > 1 and (
+                   entry.split()[1] == 'new'
+                   or re.match(r'\S+ (\((new|new package)\) |new |- )?-> ', entry)
+                   or re.match(r'\S+ \S+ \(new package\)', entry))}
         for name, record in self.docker_tests({**item, 'live': live}).items():
             runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
             run = f'BRANCH={branch} TASKS={item["task"]} scripts/package-docker-test.sh {name}'
