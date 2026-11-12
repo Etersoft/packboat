@@ -257,9 +257,14 @@ def update_job(tx, ident, **fields):
 CVE = re.compile(r'\bCVE-\d{4}-\d{4,}\b')
 
 
+SECURITY_WORD = re.compile(r'\bsecurity\b|безопасност', re.I)
+
+
 def security(row):
-    """A job about a vulnerability: a CVE id in its description or prompt."""
-    return bool(CVE.search(str(row.get('description') or '')) or CVE.search(str(row.get('prompt') or '')))
+    """A job about a vulnerability: a CVE id in its description or prompt, or «security» in the description
+    (a security release without CVE ids yet: roundcube 1.7.6, certbot 5.10.0)."""
+    description = str(row.get('description') or '')
+    return bool(CVE.search(description) or CVE.search(str(row.get('prompt') or '')) or SECURITY_WORD.search(description))
 
 
 def queued(tx):

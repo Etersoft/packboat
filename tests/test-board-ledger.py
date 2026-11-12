@@ -75,7 +75,8 @@ class LedgerTest:
             ledger.enqueue(tx, self.job('urgent', ['maui']), first=True)
             ledger.enqueue(tx, {**self.job('cve', ['node']), 'description': 'node 22.23.5 security, CVE-2026-123863'})
             ledger.enqueue(tx, {**self.job('cve-prompt', ['node24']), 'prompt': 'fixes CVE-2026-126051'})
-            self.assertEqual([r['id'] for r in ledger.queued(tx)], ['cve', 'cve-prompt', 'urgent', 'plain'])
+            ledger.enqueue(tx, {**self.job('no-ids', ['roundcube']), 'description': 'roundcube 1.7.6 security release'})
+            self.assertEqual([r['id'] for r in ledger.queued(tx)], ['cve', 'cve-prompt', 'no-ids', 'urgent', 'plain'])
             self.assertEqual(ledger.claim(tx, limit=3)['id'], 'cve')
 
     def test_event_budget_one_unattended_and_one_per_answer(self):
