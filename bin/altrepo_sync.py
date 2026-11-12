@@ -115,8 +115,11 @@ async def _pace(delay=0.0):
         await asyncio.sleep(slot - now)
 
 
-async def _call(target, method, args, kwargs, timeout, semaphore):
-    """One request with retries; the semaphore is held only while the request is in flight."""
+async def _call(target, method, args, kwargs, timeout, semaphore, caller=None):
+    """One request with retries; the semaphore is held only while the request is in flight.
+    CALLER: netlog.where() of the thread that asked (the request runs in the loop's thread)."""
+    if caller:
+        netlog.CALLER.set(caller)
     async def once():
         if method == 'get':  # list values as repeated parameters (state=A&state=B), not comma-joined
             path, params = args[0], (args[1] if len(args) > 1 else kwargs.get('params'))
@@ -145,7 +148,9 @@ async def _call(target, method, args, kwargs, timeout, semaphore):
 
 
 def _run(target, method, args, kwargs, timeout, semaphore=None):
-    return asyncio.run_coroutine_threadsafe(_call(target, method, args, kwargs, timeout, semaphore), _loop).result()
+    caller = netlog.where()
+    return asyncio.run_coroutine_threadsafe(_call(target, method, args, kwargs, timeout, semaphore, caller),
+                                            _loop).result()
 
 
 def run(function, timeout=120):
@@ -166,6 +171,7 @@ def rdb_many(method, items, *, args=lambda item: ((item,), {}), concurrency=None
     args(item) -> (args, kwargs)."""
     items = list(items)
     repo = _client()
+    caller = netlog.where()
 
     async def gather():
         limit = asyncio.Semaphore(concurrency) if concurrency else None
@@ -173,9 +179,9 @@ def rdb_many(method, items, *, args=lambda item: ((item,), {}), concurrency=None
         async def one(item):
             a, kw = args(item)
             if limit is None:
-                return await _call(repo.api, method, a, kw, timeout, _semaphore)
+                return await _call(repo.api, method, a, kw, timeout, _semaphore, caller)
             async with limit:
-                return await _call(repo.api, method, a, kw, timeout, _semaphore)
+                return await _call(repo.api, method, a, kw, timeout, _semaphore, caller)
         results = await asyncio.gather(*(one(item) for item in items), return_exceptions=True)
         return dict(zip(items, results))
     return asyncio.run_coroutine_threadsafe(gather(), _loop).result()
