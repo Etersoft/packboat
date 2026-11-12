@@ -156,7 +156,12 @@ def _run(target, method, args, kwargs, timeout, semaphore=None):
 def run(function, timeout=120):
     """Run `await function(repo)` (repo: the shared altrepo.ALTRepo) and return its result,
     e.g. to gather several requests concurrently."""
-    return asyncio.run_coroutine_threadsafe(asyncio.wait_for(function(_client()), timeout), _loop).result()
+    caller = netlog.where()
+
+    async def attributed(repo):
+        netlog.CALLER.set(caller)  # the requests of FUNCTION are logged with the thread that asked
+        return await function(repo)
+    return asyncio.run_coroutine_threadsafe(asyncio.wait_for(attributed(_client()), timeout), _loop).result()
 
 
 def rdb(method, *args, timeout=120, **kwargs):
