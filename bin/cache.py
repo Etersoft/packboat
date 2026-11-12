@@ -46,6 +46,8 @@ TTL = {
     'gitery-tag': 900,              # tag object id of a package release in the personal gitery repo (branch-watch links)              # the build queue of all users (girar_queue.py, polled every minute)
     'taskoteka-tasks': 20,          # our task list (gita ls): changes with every action
     'taskoteka-task': 60,           # one task: state/try
+    'taskoteka-search': 10 * 60,    # tasks of a package, all users (package_busy.girar_tasks)
+    'taskoteka-open': 10 * 60,      # open tasks of a branch, all users, per state (package_busy.open_tasks)
     'taskoteka-final': None,        # DONE/DELETED tasks never change
     'taskoteka-full': 120,          # full record of a TESTED/EPERM task (approvals)
     'girar-events': None,           # events.TRY.ITER.log of a run
@@ -133,13 +135,58 @@ def _backoff(state, ttl):
     return min(wait, ttl or DAY)
 
 
+# Adaptive lifetime (lav 2026-11-12: «если изменений нет, удваивай интервал… сбросить по активности»; «не должны
+# одну и ту же информацию часто запрашивать»): a refetch that brings the same answer doubles the key's lifetime
+# (the multiplier is kept next to the entry in NAME.adapt, up to ADAPT_CAP); a changed answer brings it back
+# to 1. User activity on the board (poll_backoff.activity() touches ACTIVITY) also resets it: an entry
+# written before the last activity lives its base TTL only, so what the user looks at is current again.
+ADAPT_CAP = 64
+ACTIVITY = ROOT / 'board-activity'
+
+
+def _activity_time():
+    try:
+        return ACTIVITY.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def touch_activity():
+    ACTIVITY.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVITY.touch()
+
+
+def _mult(path):
+    """The lifetime multiplier of the entry at PATH (1 when unknown or the user was active since it was written)."""
+    try:
+        written = path.stat().st_mtime
+    except OSError:
+        return 1
+    if _activity_time() > written:
+        return 1
+    ok, state = _read(path.with_name(path.name + '.adapt'))
+    return max(1, int(state.get('mult', 1))) if ok and isinstance(state, dict) else 1
+
+
+def _adapt(path, ttl, had, old, new):
+    """After a fetch: same answer as before - double the multiplier, else reset it."""
+    if ttl is None:
+        return
+    mult = min(_mult(path) * 2, ADAPT_CAP) if had and old == new else 1
+    side = path.with_name(path.name + '.adapt')
+    if mult == 1:
+        side.unlink(missing_ok=True)
+    else:
+        _write(side, {'mult': mult})
+
+
 def status(namespace, key, *, path=None, ttl=..., text=False):
     """(has_value, value, fresh, failing) without fetching."""
     path = Path(path) if path else path_of(namespace, key, text)
     ttl = _ttl(namespace, ttl)
     has, value = _read(path, text)
     age = _age(path)
-    fresh = has and (ttl is None or (age is not None and age < ttl))
+    fresh = has and (ttl is None or (age is not None and age < ttl * _mult(path)))
     state = _fail_state(path)
     failing = bool(state) and time.time() - state.get('at', 0) < _backoff(state, ttl)
     return has, value, fresh, failing
@@ -176,6 +223,9 @@ def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False, text=Fal
             if fresh:
                 return value
         fail = path.with_name(path.name + '.fail')
+        previous = (has, value)
+        if not has:  # the entry another process left (or none)
+            previous = _read(path, text)
         try:
             value = fetch()
         except Exception as error:  # noqa: BLE001 - any failure of the service is remembered the same way
@@ -184,6 +234,11 @@ def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False, text=Fal
             if has and stale:
                 return value
             raise Unavailable(f'{namespace} {key}: {error}') from error
+        try:  # before the write: the multiplier of the old entry
+            _adapt(path, ttl, previous[0], json.dumps(previous[1], sort_keys=True, default=str) if not text else previous[1],
+                   json.dumps(value, sort_keys=True, default=str) if not text else value)
+        except (OSError, TypeError, ValueError):
+            pass
         _write(path, value, text)
         fail.unlink(missing_ok=True)
         return value
