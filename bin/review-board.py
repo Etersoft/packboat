@@ -62,10 +62,11 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cache  # noqa: E402
+import poll_backoff  # noqa: E402
 import host_env  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import USER, build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
+from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import screenshots  # noqa: E402
@@ -1059,8 +1060,18 @@ class Board:
                 self.ls_at = time.time()
             return self.ls_rows, self.ls_error
 
-    def subtask_ids(self, task):
-        """Subtask numbers from the girar build directory (girar_tasks.build_subtasks, cached 5 min) for log links."""
+    def subtask_ids(self, task, live=None):
+        """Subtask numbers from the girar build directory for log links. A finished try (not AWAITING/BUILDING...)
+        never changes its build directory: kept for good under task-try-iter (cache 'girar-build-ids'); the page
+        listed it again for every card on every refresh (2026-11-12, ~1300 requests an hour)."""
+        live = live or {}
+        state, attempt, iteration = live.get('state'), live.get('try'), live.get('iter')
+        if state and attempt and state not in RUNNING:
+            try:
+                return cache.cached('girar-build-ids', f'{task}-{attempt}-{iteration or 1}',
+                                    lambda: build_subtasks(task) or None, ttl=None)
+            except cache.Unavailable:
+                return []
         return build_subtasks(task)
 
     RDEPS_TASK = ROOT / 'scripts/rdeps-task.py'
@@ -1171,7 +1182,23 @@ class Board:
                                    capture_output=True, timeout=1800)
         threading.Thread(target=run, daemon=True).start()
 
+    STATE_SECONDS = 15
+
     def state(self, force=False):
+        """The review page's data. One build serves every tab and poll for STATE_SECONDS; requests arriving
+        while it is being built wait for it instead of building their own (each build reads girar/taskoteka
+        caches and the board files for every card: «Требуется решение» and «Задачи на проверку» waited on
+        concurrent builds, 2026-11-12). FORCE (the user's «обновить») builds anew."""
+        lock = self.__dict__.setdefault('_state_lock', threading.Lock())
+        with lock:
+            memo = self.__dict__.get('_state_memo')
+            if memo and not force and time.time() - memo[0] < self.STATE_SECONDS:
+                return memo[1]
+            result = self.build_state(force)
+            self._state_memo = (time.time(), result)
+            return result
+
+    def build_state(self, force=False):
         self.upstream_check()
         rows, error = self.gita_ls(force)
         by_task = {row['task']: row for row in rows}
@@ -1253,7 +1280,7 @@ class Board:
                 committed.append({**item, 'live': live, 'bugs': {'handled': self.bugs(item).get('handled', [])},
                                   'docker': self.docker_tests(item), 'cves': self.card_cves(item)})  # sent to commit: girar builds it for Sisyphus
                 continue
-            item['subtask_ids'] = self.subtask_ids(int(item['task']))
+            item['subtask_ids'] = self.subtask_ids(int(item['task']), live)
             item['rdeps'] = self.rdeps(card_packages(item))
             item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
             item['docker'] = self.docker_tests(item)
@@ -1293,13 +1320,13 @@ class Board:
                     review.append({'task': row['task'], 'test_rebuild': test_of, 'packages': re.findall(r'\S+=\S+', row['subtasks']),
                                    'level': '', 'comment': f'Тестовая пересборка зависимых для #{test_of} (rdeps-task.py): '
                                    'только проверка, не для коммита; удаляется сама после коммита основной задачи.',
-                                   'history': [], 'live': row, 'subtask_ids': self.subtask_ids(row['task'])})
+                                   'history': [], 'live': row, 'subtask_ids': self.subtask_ids(row['task'], row)})
                     continue
                 review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
                                'comment': ('Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.'
                                            if row['branch'] == 'sisyphus' else
                                            f"Задача в {row['branch']} требует внимания ({row['state']}): смотрите логи."),
-                               'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task']),
+                               'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task'], row),
                                'rdeps': self.rdeps(names), 'docker': self.docker_tests({'packages': names}),
                                'bugs': self.bugs({'packages': names})})
                 # a CVE in the changelog decides the branches to send to, with or without a card
@@ -3294,6 +3321,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.redirect_to_fqdn():
             return
         route = urllib.parse.urlsplit(self.path)
+        if not route.path.startswith(('/api/', '/static/')) or 'force=1' in route.query:
+            poll_backoff.activity()  # a page opened or refreshed by the user (not the page's own polling)
         if route.path in ('/api/agent-log', '/agent-logs', '/api/agent-activity'):
             if not self.authenticate():
                 return
@@ -3584,6 +3613,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {'error': 'cross-origin request rejected'})
         if not self.authenticate():
             return
+        poll_backoff.activity()  # a button, an answer - or the page reporting a click / the tab shown again
+        if self.path == '/api/activity':
+            return self.send(200, poll_backoff.status())
         host_env.refresh()  # buttons run gita/rpmbs over ssh; the service has no login agent
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
@@ -3895,6 +3927,15 @@ PAGE = r'''<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/static/icon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/static/icon-32.png">
 <title>Задачи на проверку</title>
 <script>
+// The page's periodic loads run only while the tab is visible (a hidden tab asked the board, and through it
+// git.altlinux.org / rdb.altlinux.org, every few seconds); user activity is reported so the board's own
+// polls go back to their base intervals (poll_backoff.py). A tab shown again loads at its next tick.
+(()=>{const si=window.setInterval.bind(window);
+ window.setInterval=(f,ms,...a)=>si(()=>{if(!document.hidden)(typeof f==='function'?f(...a):(0,eval)(f))},ms);
+ let last=0;const ping=()=>{const n=Date.now();if(n-last<30000)return;last=n;
+  try{fetch('/api/activity',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}};
+ ['click','keydown'].forEach(e=>addEventListener(e,ping,true));addEventListener('focus',ping);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});})();
 // Apply layout before the first paint; keep older navigation preferences usable.
 (()=>{let prefs={mode:'left',size:'labels'};
  try{const saved=JSON.parse(localStorage.getItem('rbNavigation')||'{}');
@@ -5957,63 +5998,63 @@ def main():
     servers = [ThreadingHTTPServer(('127.0.0.1' if host == 'localhost' else host, args.port), Handler)
                for host in hosts]
 
-    def watch_queue():  # the girar queue of all users, every minute: build times per branch (girar_queue.py)
-        while True:
-            try:
-                girar_queue.poll()
-            except Exception as error:
-                print(f'girar queue: {type(error).__name__}: {error}', flush=True)
-            time.sleep(60)
-    threading.Thread(target=watch_queue, daemon=True).start()
+    # Periodic polls of external services: an unchanged result doubles the interval (up to 64 times), user
+    # activity on the board resets every interval (poll_backoff; lav 2026-11-12: «если изменений нет, удваивай
+    # интервал… сбросить по активности пользователя»). The answers themselves are cached adaptively too (cache.py).
+    def watch(name, base, work, delay_first=False):
+        backoff = poll_backoff.Backoff(name, base)
+        changes = poll_backoff.Changes()
 
-    def watch_orders():  # a sent order whose girar task reached the repository is done (every 10 min)
-        while True:
-            try:
-                Handler.board.close_built_orders()
-                Handler.board.orphaned_orders()
-            except Exception as error:
-                print(f'orders: {type(error).__name__}: {error}', flush=True)
-            time.sleep(600)
-    threading.Thread(target=watch_orders, daemon=True).start()
+        def loop():
+            if delay_first:
+                backoff.sleep()
+            while True:
+                try:
+                    changed = changes.changed(work())
+                except Exception as error:
+                    print(f'{name}: {type(error).__name__}: {error}', flush=True)
+                    changed = False
+                backoff.done(changed)
+                backoff.sleep()
+        threading.Thread(target=loop, name=f'watch-{name}', daemon=True).start()
 
-    def watch_approved():  # our TESTED task someone approved is committed (every 2 min)
-        while True:
-            try:
-                Handler.board.approved_commits()
-            except Exception as error:
-                print(f'auto-commit: {type(error).__name__}: {error}', flush=True)
-            try:  # a question waiting for a task to be committed is answered once the task is DONE
-                for ident in Handler.board.answer_done_waits():
-                    print(f'decision {ident}: answered, its task is DONE', flush=True)
-            except Exception as error:
-                print(f'task-done questions: {type(error).__name__}: {error}', flush=True)
-            time.sleep(120)
-    threading.Thread(target=watch_approved, daemon=True).start()
+    def queue_poll():  # the girar queue of all users: build times per branch (girar_queue.py)
+        girar_queue.poll()
+        return json.loads(Path(girar_queue.state_file()).read_text()).get('tasks')
+    watch('girar-queue', 60, queue_poll)
 
-    def watch_docker_tests():  # every 10 min: run the docker tests TESTED tasks miss for Commit (never-run only:
-        # a failed test needs a fix, not a rerun); a task must not wait on the board for a test nobody ran
+    def orders_poll():  # a sent order whose girar task reached the repository is done
+        Handler.board.close_built_orders()
+        Handler.board.orphaned_orders()
+        return (Handler.board.directory.parent / 'orders.json').read_text() \
+            if (Handler.board.directory.parent / 'orders.json').exists() else None
+    watch('orders', 600, orders_poll)
+
+    def approved_poll():  # our TESTED task someone approved is committed; questions waiting for a DONE task
+        Handler.board.approved_commits()
+        answered = Handler.board.answer_done_waits()
+        for ident in answered:
+            print(f'decision {ident}: answered, its task is DONE', flush=True)
+        rows, _ = Handler.board.gita_ls()
+        return [rows, answered]
+    watch('approved', 120, approved_poll)
+
+    def docker_tests_poll():  # run the docker tests TESTED tasks miss for Commit (never-run only: a failed test
+        # needs a fix, not a rerun); a task must not wait on the board for a test nobody ran
         # (mermaid-rs-renderer #440747, sword/ton/bsign after a resend, branch tasks)
         script = Path(__file__).with_name('branch-docker-tests.py')
-        while True:
-            time.sleep(600)
-            try:
-                result = subprocess.run([sys.executable, str(script), '--run', '--missing-only'],
-                                        capture_output=True, text=True, timeout=4 * 3600)
-                if result.stdout.strip():
-                    print(f'docker tests:\n{result.stdout.strip()}', flush=True)
-            except Exception as error:
-                print(f'docker tests: {type(error).__name__}: {error}', flush=True)
-    threading.Thread(target=watch_docker_tests, daemon=True).start()
+        result = subprocess.run([sys.executable, str(script), '--run', '--missing-only'],
+                                capture_output=True, text=True, timeout=4 * 3600)
+        if result.stdout.strip():
+            print(f'docker tests:\n{result.stdout.strip()}', flush=True)
+        return result.stdout.strip() or None
+    watch('docker-tests', 600, docker_tests_poll, delay_first=True)
 
-    def watch_quota():  # gitery/gyle quota every 30 min: the top bar warns in red (girar_quota.py)
-        while True:
-            try:
-                girar_quota.quotas()
-                Handler.board.gitery_scan()  # once a day: what can be removed from gitery (gitery-cleanup.py)
-            except Exception as error:
-                print(f'girar quota: {type(error).__name__}: {error}', flush=True)
-            time.sleep(30 * 60)
-    threading.Thread(target=watch_quota, daemon=True).start()
+    def quota_poll():  # gitery/gyle quota: the top bar warns in red (girar_quota.py)
+        quotas = girar_quota.quotas()
+        Handler.board.gitery_scan()  # once a day: what can be removed from gitery (gitery-cleanup.py)
+        return quotas
+    watch('quota', 30 * 60, quota_poll)
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     for host in hosts:

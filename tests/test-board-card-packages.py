@@ -87,7 +87,7 @@ class CardPackagesTest(unittest.TestCase):
                      patch.object(board.STANDS, 'load', return_value=[]), \
                      patch.object(board.screenshots, 'records', return_value=[]), \
                      patch.object(board, 'repo_ahead', return_value=[]):
-                    state = board.Board.state(instance)
+                    state = board.Board.build_state(instance)  # state() only shares one build between requests
                 result = state['review' if test_only else 'committed'][0]
                 self.assertEqual(board.card_packages(result), ['dotnet8'])
                 self.assertEqual(list(result['docker']), ['dotnet8'])
