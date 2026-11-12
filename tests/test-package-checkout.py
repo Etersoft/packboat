@@ -326,6 +326,18 @@ class CheckoutTests(unittest.TestCase):
             with self.assertRaisesRegex(checkout.CheckoutError, 'identity mismatch'):
                 checkout.prepare(self.spec, self.log)
 
+    def test_spec_named_otherwise_with_personal_package_remote(self):
+        # libwebsockets22 keeps libwebsockets.spec (EBU get_gear_spec finds it); its personal gitery
+        # repository proves the identity (lav 2026-11-12: find the spec whatever its name)
+        path = self.repo(self.root / 'other/sample', name='upstream-name')
+        self.real_run(['git', '-C', str(path), 'remote', 'set-url', 'gear',
+                       'gitery:/people/lav/packages/sample.git'], check=True)
+        self.assertEqual(checkout.validate(path, 'sample', [self.root]), path.resolve())
+        self.real_run(['git', '-C', str(path), 'remote', 'set-url', 'gear',
+                       'gitery:/people/lav/packages/other.git'], check=True)
+        with self.assertRaisesRegex(checkout.CheckoutError, 'identity mismatch'):
+            checkout.validate(path, 'sample', [self.root])
+
     def test_existing_nonrepo_preserved(self):
         target = self.root / 'main/sample'
         target.mkdir(parents=True)

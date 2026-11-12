@@ -176,7 +176,11 @@ def validate(path, name, roots):
         raise CheckoutError(f'Package identity mismatch: selected spec is not tracked: {selected}')
     if not any(Path(item).name == name + '.spec' for item in files):
         remotes = git(path, 'remote', '-v').splitlines()
-        provenance = any(re.search(rf'/(?:gears|srpms)/[^/ ]+/{re.escape(name)}\.git\s', line) for line in remotes)
+        # the spec name need not match the package (EBU get_gear_spec finds it: libwebsockets22 keeps
+        # libwebsockets.spec); the package repository remote proves the identity instead: /gears or /srpms,
+        # or the personal gitery repository /people/USER/packages/NAME.git (lav 2026-11-12)
+        provenance = any(re.search(rf'/(?:(?:gears|srpms)/[^/ ]+|people/[^/ ]+/packages)/{re.escape(name)}\.git\s', line)
+                         for line in remotes)
         if not provenance or not any(item.endswith('.spec') for item in files):
             raise CheckoutError(f'Package identity mismatch: no named spec or package remote with tracked spec in {path}')
     git(path, 'rev-parse', '--verify', 'HEAD')
