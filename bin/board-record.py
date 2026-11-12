@@ -18,6 +18,9 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       link); the card shows its status, Commit asks for a confirmation while it is open (bug_deps.py)
   board-record.py order ID --status requested|working|sent|done|needs-user|rejected [--task N] [--note TEXT]
       STATE_DIR/manifests/orders.json: progress of build order ID (Заказы page, «В сборку» in the queue)
+  board-record.py ignore PKG --reason TEXT
+      the update queue never checks PKG again (manual-overrides.json status «ignored», as the «Не проверять»
+      button; the /ignored page lists them and «Вернуть» brings one back): a package that is not ours, or by decision
   board-record.py plan PKG [--text TEXT]
       STATE_DIR/manifests/build-plan.json: a note in «План на сборку» (Заказы page); nothing starts until
       the user presses «Собрать» there (the item becomes a build order)
@@ -116,6 +119,9 @@ def main():
     p = sub.add_parser('order-check', help='narrow an idle build order to investigation; preserve its ID')
     p.add_argument('id', type=int)
     p.add_argument('--note', required=True)
+    p = sub.add_parser('ignore')
+    p.add_argument('package')
+    p.add_argument('--reason', required=True)
     p = sub.add_parser('plan')
     p.add_argument('package')
     p.add_argument('--text', default='')
@@ -277,6 +283,20 @@ def main():
                     stream.write(f"- Заказ #{args.id}: переведён в check-order; {text(args.note)}\n")
             control['updated'] = now()
         print(f'order #{args.id}: check-order')
+    elif args.command == 'ignore':
+        with locked(directory / 'manual-overrides.json', {}) as overrides:
+            row = overrides.setdefault(args.package, {})
+            for key in ('execution', 'build', 'review', 'existing_task'):
+                row.pop(key, None)
+            row.update(status='ignored', user_hold=True, reason='User: do not check: ' + ' '.join(args.reason.split()))
+        history = settings.history_dir() / f'{args.package}.md'
+        if history.parent.is_dir():
+            with open(history, 'a') as stream:
+                stream.write(f"- Не проверять ({now()[:16].replace('T', ' ')} UTC): {' '.join(args.reason.split())}\n")
+        import subprocess
+        subprocess.run([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(directory)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=600)
+        print(f'{args.package}: ignored ({args.reason})')
     elif args.command == 'plan':
         with locked(settings.build_plan_file(), []) as plan:
             item = {'id': max((p['id'] for p in plan), default=0) + 1, 'package': args.package,

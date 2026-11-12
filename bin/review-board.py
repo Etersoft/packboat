@@ -1396,6 +1396,31 @@ class Board:
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def ignored(self):
+        """Packages the update queue never checks («не проверять»: not ours or the user's decision)."""
+        try:
+            overrides = json.loads((self.directory / 'manual-overrides.json').read_text())
+        except (OSError, ValueError):
+            return []
+        return sorted(({'package': name, 'reason': re.sub(r'^User: do not check:? ?', '', row.get('reason') or ''),
+                        'target': row.get('target_version')}
+                       for name, row in overrides.items() if isinstance(row, dict) and row.get('status') == 'ignored'),
+                      key=lambda row: row['package'])
+
+    def unignore(self, name):
+        """«Вернуть»: the package is checked again by the update queue."""
+        with locked(self.directory / 'manual-overrides.json', {}) as overrides:
+            row = overrides.get(name)
+            if not isinstance(row, dict) or row.get('status') != 'ignored':
+                return False
+            for key in ('status', 'user_hold', 'reason'):
+                row.pop(key, None)
+            if not row:
+                overrides.pop(name)
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+
     def watch_mismatch(self, name, version, url, reason, user):
         """«Ложная версия»: record the watcher candidate as false, re-render the queue without it."""
         record = watch_mismatches.add(name, version, reason, url=url, user=user or '')
@@ -3447,6 +3472,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, girar_queue.stats())
         elif self.path == '/ftbfs':
             self.send(200, FTBFS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/ignored':
+            self.send(200, IGNORED_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/api/ignored':
+            self.send(200, {'packages': self.board.ignored()})
         elif self.path == '/api/ftbfs' or self.path.startswith('/api/ftbfs?'):
             self.send(200, self.board.ftbfs_page())
         elif self.path.startswith('/ftbfs-log/') or self.path.startswith('/api/ftbfs-reason/'):
@@ -3831,6 +3860,16 @@ class Handler(BaseHTTPRequestHandler):
                              + (f": {' '.join(text.split())}" if text else '') + "\n")
             self.board.ignore(name, text)
             return self.send(200, self.board.event('ignore', None, package=name, text=text, user=self.user))
+        if self.path == '/api/package-unignore':  # «Вернуть» on /ignored: the queue checks the package again
+            name = str(body.get('package', ''))
+            if not re.fullmatch(r'[\w.+-]+', name):
+                return self.send(400, {'error': 'нужен пакет'})
+            if not self.board.unignore(name):
+                return self.send(404, {'error': f'{name} нет в списке «Не проверять»'})
+            stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+            with open(HISTORY / f'{name}.md', 'a') as stream:
+                stream.write(f"- Снова проверять (пользователь{' ' + self.user if self.user else ''}, {stamp})\n")
+            return self.send(200, self.board.event('unignore', None, package=name, user=self.user))
         if self.path == '/api/package-hold':
             name, text = str(body.get('package', '')), str(body.get('text', '')).strip()
             if not re.fullmatch(r'[\w.+-]+', name) or not text:
@@ -5666,6 +5705,32 @@ AGENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п
 </main><script src="/agent-journal.js" defer></script></body></html>"""
 
 
+IGNORED_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Не проверять</title>') + r"""
+.ig{width:100%;border-collapse:collapse}.ig td{font-size:14px;padding:5px 8px;border-top:1px solid var(--line);vertical-align:top}
+.ig td.p{font-weight:600;white-space:nowrap}.addig{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.addig input{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
+</style></head><body><main>
+@@NAV /ignored Перечитать список@@
+<header><h1>Не проверять<span id="n"></span></h1><span class="spacer"></span><input id="f" type="search" placeholder="отбор по пакету или причине"></header>
+<p class="mute" style="margin-top:0">Пакеты, которые очередь обновлений не проверяет и агенты не берут: не наши (у них свой сопровождающий) или отложенные по решению. «Вернуть» — пакет снова проверяется. Из очереди обновлений сюда добавляет кнопка «Не проверять».</p>
+<form class="addig" id="add"><input id="pkg" placeholder="пакет" required pattern="[A-Za-z0-9_.+-]+"><input id="why" placeholder="причина (например: не наш пакет)" size="50"><button>Добавить</button></form>
+<table class="ig"><thead><tr><th>Пакет</th><th>Причина</th><th>Версия, которую не берём</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="4" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+<script>
+const $=s=>document.querySelector(s);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let P=[];
+function render(){const f=$('#f').value.trim().toLowerCase();const rows=P.filter(p=>!f||(p.package+' '+p.reason).toLowerCase().includes(f));
+ $('#n').textContent=' · '+rows.length+(f?' из '+P.length:'');
+ $('#rows').innerHTML=rows.map(p=>`<tr><td class="p"><a href="/updates#pkg-${esc(p.package)}">${esc(p.package)}</a></td><td>${esc(p.reason||'')}</td><td class="mute">${esc(p.target||'')}</td>`+
+  `<td><button data-p="${esc(p.package)}" title="Снова проверять этот пакет в очереди обновлений">Вернуть</button></td></tr>`).join('')||'<tr><td colspan="4" class="mute">пусто</td></tr>'}
+async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const j=await r.json().catch(()=>({}));if(!r.ok)alert(j.error||('ошибка '+r.status));return r.ok}
+async function load(){const r=await fetch('/api/ignored');P=(await r.json()).packages||[];render()}
+$('#rows').onclick=async e=>{const b=e.target.closest('button[data-p]');if(!b)return;b.disabled=true;if(await post('/api/package-unignore',{package:b.dataset.p}))load();else b.disabled=false};
+$('#add').onsubmit=async e=>{e.preventDefault();if(await post('/api/package-ignore',{package:$('#pkg').value.trim(),text:$('#why').value.trim()})){$('#pkg').value='';$('#why').value='';load()}};
+$('#f').oninput=render;$('#refresh').onclick=load;load();setInterval(load,60000);
+</script></main></body></html>"""
+
+
 EVENTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Журнал событий доски</title>') + r"""
 .ev{width:100%;border-collapse:collapse}.ev td{vertical-align:top;font-size:13px;padding:4px 6px;border-top:1px solid var(--line)}
 .ev td.t{white-space:nowrap;color:var(--mute)}.ev td.k{white-space:nowrap;font-weight:600}.ev td.s{word-break:break-word}
@@ -5719,6 +5784,7 @@ NAV_TABS = [('/', 'Главная', 'Агенты в работе, решени�
             ('/branch-tasks', 'Задачи веток', 'Наши задачи в ветках: какой релиз Сизифа несут, отставание, «Обновить из Сизифа»'),
             ('/mentees', 'Подопечные', 'Задачи подопечных: одобрение и ревью'),
             ('/ftbfs', 'FTBFS', 'Пакеты Sisyphus, которые не собираются (beehive)'),
+            ('/ignored', 'Не проверять', 'Пакеты, которые мы не обновляем: не наши или по решению; вернуть в очередь'),
             ('/prs', 'PR', 'Наши pull request-ы в апстрим'),
             ('/tests', 'Журнал тестов', 'Что нашли тесты пакетов: воспроизведённые баги, ошибки; покрытие специфическими тестами'),
             ('/agents', 'Журнал агентов', 'История запусков агентов, задания и расход токенов'),
@@ -5738,6 +5804,7 @@ NAV_ICONS = {
     '/branch-tasks': '<path d="M6 3v18m0-8h8V7h7M14 13v6h7"/>',
     '/mentees': '<circle cx="9" cy="7" r="4"/><path d="M2 21v-3a7 7 0 0 1 14 0v3m0-18a4 4 0 0 1 0 8m3 3a6 6 0 0 1 3 5v2"/>',
     '/ftbfs': '<path d="m12 3 10 18H2zm0 6v5m0 3h.01"/>',
+    '/ignored': '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
     '/prs': '<circle cx="6" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="19" r="3"/><path d="M6 8v8m12 0V8c0-3-3-3-5-3m2-2-2 2 2 2"/>',
     '/tests': '<path d="M8 3h8m-6 0v7L4 20h16l-6-10V3M7 15h10"/>',
     '/agents': '<circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3M8 17h8"/>',
@@ -5928,7 +5995,7 @@ PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace(
                                                                             '<title>Packboat</title>', 1)
 PAGE = PAGE.replace('<div id="stands"></div>', '<section id="dispatcher" aria-label="Диспетчер агентов"></section><div id="stands"></div>', 1)
 PAGE = PAGE.replace('</body>', '<script src="/dispatcher-ui.js" defer></script></body>', 1)
-for _name in ('PAGE', 'UPDATES_PAGE', 'BUGS_PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+for _name in ('PAGE', 'UPDATES_PAGE', 'BUGS_PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'IGNORED_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
               'ARCHIVE_PAGE', 'TESTS_PAGE', 'AGENTS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
     # window title: «Packboat · page»
