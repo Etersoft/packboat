@@ -2,7 +2,8 @@
 """Questions for the user on the review board ("Требуется решение").
 
 Usage:
-  board-decision.py add --title T --text TEXT [--option O ...] [--package P ...] [--task N] [--id ID] [UPDATE_QUEUE]
+  board-decision.py add --title T --text TEXT [--option O ...] [--package P ...] [--task N] [--id ID]
+                        [--until-done TASK [--done-option O]] [UPDATE_QUEUE]
   board-decision.py list [--all] [UPDATE_QUEUE]
   board-decision.py close ID [UPDATE_QUEUE]
   board-decision.py rework-done TASK --note TEXT [UPDATE_QUEUE]
@@ -18,6 +19,12 @@ every resend that answers a rework. `rework-note` puts an answer on the card at 
 (status «в работе»: the answer to a question in the request, what is being done). Every request keeps its
 answer on the card (`answers`, keyed by the request time): older ones stay under «Прежние переделки», so the
 result is read on the card, not in the history. UPDATE_QUEUE defaults to the newest manifests/updates-*.
+
+A question that waits for a girar task to be committed («ответь, когда #N закоммитят») names it with
+--until-done N: the board answers it itself with --done-option (default: the first option) once the task is
+DONE (user «auto:task-done»), and the answer goes on as the usual «decision» event. Without it the board
+still recognizes an option «Закоммитил #N …». perl-HTTP-Body: the question waited for #440263 long after
+it was DONE (lav 2026-11-12: «нет связи между вопросом и задачей»).
 """
 
 import argparse
@@ -84,6 +91,8 @@ def main():
     add.add_argument('--source-event', help='original execution event fingerprint')
     add.add_argument('--source-job', help='original dispatcher job ID')
     add.add_argument('--diagnostic-job', help='read-only diagnostic job ID')
+    add.add_argument('--until-done', type=int, help='girar task: answer the question by itself once it is DONE')
+    add.add_argument('--done-option', help='the answer given when --until-done is DONE (default: the first option)')
     add.add_argument('directory', nargs='?')
     show = sub.add_parser('list')
     show.add_argument('--all', action='store_true', help='answered ones too')
@@ -155,6 +164,9 @@ def main():
                           'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
         if args.source_event:
             decisions[-1]['source_event'] = args.source_event
+        if args.until_done:
+            decisions[-1]['until_done'] = args.until_done
+            decisions[-1]['done_option'] = args.done_option or (args.option[0] if args.option else 'задача закоммичена')
         if os.environ.get('PACKBOAT_JOB'):
             # a dispatcher worker: its answer resumes this job. The environment wins over a typed
             # --source-job: a worker once mistyped the long id and the executor, not finding the

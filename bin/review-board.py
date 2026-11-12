@@ -1940,6 +1940,33 @@ class Board:
             pass
         return result
 
+    @staticmethod
+    def waited_task(item):
+        """(task, option) a question waits to be committed: --until-done, or an option «Закоммитил #N ...»."""
+        if item.get('until_done'):
+            return int(item['until_done']), item.get('done_option') or (item.get('options') or ['задача закоммичена'])[0]
+        for option in item.get('options') or []:
+            if match := re.match(r'\s*[Зз]акоммитил[аи]?\s+#?(\d{5,})', option):
+                return int(match[1]), option
+        return None
+
+    def answer_done_waits(self, state=None):
+        """Answer the open questions waiting for a girar task once it is DONE (every 2 minutes)."""
+        state = state or (lambda task: (task_info(task) or {}).get('state'))
+        try:
+            decisions = json.loads((self.directory / 'review-board.json').read_text()).get('decisions', [])
+        except (OSError, ValueError):
+            return []
+        answered = []
+        for item in decisions:
+            waited = not item.get('answer') and self.waited_task(item)
+            if waited and state(waited[0]) == 'DONE':
+                code, _ = self.answer_decision(item['id'], waited[1], f'задача #{waited[0]} закоммичена (DONE)',
+                                               user='auto:task-done')
+                if code == 200:
+                    answered.append(item['id'])
+        return answered
+
     def answer_decision(self, ident, answer, text, user=None):
         """User's answer to a "decision required" question: stored in review-board.json, logged as an event."""
         path = self.directory / 'review-board.json'
@@ -5955,6 +5982,11 @@ def main():
                 Handler.board.approved_commits()
             except Exception as error:
                 print(f'auto-commit: {type(error).__name__}: {error}', flush=True)
+            try:  # a question waiting for a task to be committed is answered once the task is DONE
+                for ident in Handler.board.answer_done_waits():
+                    print(f'decision {ident}: answered, its task is DONE', flush=True)
+            except Exception as error:
+                print(f'task-done questions: {type(error).__name__}: {error}', flush=True)
             time.sleep(120)
     threading.Thread(target=watch_approved, daemon=True).start()
 
