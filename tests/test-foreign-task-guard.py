@@ -28,7 +28,7 @@ class ForeignTasks(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tasks = [FOREIGN, OURS]
         self.allowed = Path(self.tmp.name) / 'foreign-allowed.json'
-        for mock in (patch.object(package_busy, 'girar_tasks', lambda name, every=False, repo=None: list(self.tasks)),
+        for mock in (patch.object(package_busy, 'open_tasks', lambda branch='sisyphus': {'python3-module-playwright': list(self.tasks)}),
                      patch.object(package_busy, 'allowed_path', lambda: self.allowed),
                      patch.object(package_busy.settings, 'gitery_user', lambda: 'lav'),
                      patch.object(package_busy, 'datetime', type('D', (), {

@@ -81,7 +81,8 @@ def girar_tasks(name, every=False, repo=None):
     params = {'state': 'ALL', 'q': name}
     if repo:
         params['repo'] = repo
-    tasks = cache.cached('taskoteka-tasks', json.dumps(params, sort_keys=True),
+    # its own namespace: 'taskoteka-tasks' (our own list) lives 20 s, a package's tasks don't need that
+    tasks = cache.cached('taskoteka-search', json.dumps(params, sort_keys=True),
                          lambda: taskoteka('get', '/tasks', params), stale=False) or []
     found, old = [], str(datetime.now() - STALE_FAILED)
     for task in tasks:
@@ -111,6 +112,35 @@ def allow(name, task, reason):
     allowed_path().write_text(json.dumps(data, ensure_ascii=False, indent=1) + '\n')
 
 
+def open_tasks(branch='sisyphus'):
+    """{package name: [task, ...]} of every open girar task of BRANCH (all users), from one taskoteka request
+    per branch (~2400 tasks, 0.2 s) cached 10 min, longer while nothing changes (scripts/cache.py adaptive).
+    The board asked taskoteka once per package of every card instead: thousands of requests an hour (2026-11-12)."""
+    import cache
+    from altrepo_sync import taskoteka
+    tasks = []
+    for state in FOREIGN_OPEN:  # taskoteka takes one state per request (a repeated state= keeps the last only)
+        tasks += cache.cached('taskoteka-open', f'{branch}-{state}',
+                              lambda state=state: taskoteka('get', '/tasks', {'state': state, 'repo': branch}),
+                              ttl=600, stale=True) or []
+    index = {}
+    for task in tasks:
+        subs = task.get('subtasks') or []
+        subs = subs.values() if isinstance(subs, dict) else subs
+        kinds = {}
+        for sub in subs:
+            name = subtask_name(sub)
+            if name:
+                kinds.setdefault(name, set()).add(sub.get('type') or 'build')
+        for name, types in kinds.items():
+            index.setdefault(name, []).append({
+                'task': task['id'], 'state': task['state'], 'repo': task['repo'], 'owner': task.get('owner'),
+                'try': task.get('try'), 'test_only': bool(task.get('test_only')), 'subtasks': len(subs),
+                'kinds': sorted(types), 'message': task.get('message') or '',
+                'time': task.get('build_time') or task.get('created') or ''})
+    return index
+
+
 def foreign(names, branch='sisyphus', user=None):
     """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
     and other deletes are left out: they don't build the package; tasks the user allowed us to build over too)."""
@@ -119,7 +149,7 @@ def foreign(names, branch='sisyphus', user=None):
     permitted = allowed()
     for name in names:
         try:
-            tasks = girar_tasks(name, repo=branch)
+            tasks = open_tasks(branch).get(name, [])
         except Exception as error:  # no taskoteka: say so instead of claiming there is nothing
             result[name] = [f'чужие задачи не проверены: {type(error).__name__}: {error}']
             continue
