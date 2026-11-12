@@ -69,6 +69,12 @@ class AdaptiveCache(unittest.TestCase):
         cache.cached('t', 'k', lambda: 2, ttl=100)
         self.assertEqual(cache._mult(self.path), 1)
 
+    def test_volatile_fields_do_not_count_as_a_change(self):
+        cache.cached('t', 'k', lambda: {'state': 'TESTED', 'updated': 1}, ttl=100)
+        self.age(150)
+        cache.cached('t', 'k', lambda: {'state': 'TESTED', 'updated': 2}, ttl=100)
+        self.assertEqual(cache._mult(self.path), 2)
+
     def test_activity_after_the_entry_brings_back_the_base_lifetime(self):
         cache.cached('t', 'k', lambda: 1, ttl=100)
         self.age(150)

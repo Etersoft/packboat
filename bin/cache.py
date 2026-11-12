@@ -168,6 +168,19 @@ def _mult(path):
     return max(1, int(state.get('mult', 1))) if ok and isinstance(state, dict) else 1
 
 
+# fields a service changes on every answer without the data changing (taskoteka 'updated' is its indexing time,
+# 'age' the seconds since): left out when deciding whether an answer is the same
+VOLATILE = {'updated', 'age'}
+
+
+def stable(value):
+    if isinstance(value, dict):
+        return {k: stable(v) for k, v in value.items() if k not in VOLATILE}
+    if isinstance(value, list):
+        return [stable(v) for v in value]
+    return value
+
+
 def _adapt(path, ttl, had, old, new):
     """After a fetch: same answer as before - double the multiplier, else reset it."""
     if ttl is None:
@@ -235,8 +248,9 @@ def cached(namespace, key, fetch, *, path=None, ttl=..., refresh=False, text=Fal
                 return value
             raise Unavailable(f'{namespace} {key}: {error}') from error
         try:  # before the write: the multiplier of the old entry
-            _adapt(path, ttl, previous[0], json.dumps(previous[1], sort_keys=True, default=str) if not text else previous[1],
-                   json.dumps(value, sort_keys=True, default=str) if not text else value)
+            _adapt(path, ttl, previous[0],
+                   json.dumps(stable(previous[1]), sort_keys=True, default=str) if not text else previous[1],
+                   json.dumps(stable(value), sort_keys=True, default=str) if not text else value)
         except (OSError, TypeError, ValueError):
             pass
         _write(path, value, text)
