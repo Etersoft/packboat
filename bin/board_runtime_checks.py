@@ -10,6 +10,9 @@ import tempfile
 from urllib.parse import urlsplit
 
 
+NEW_PACKAGE_PROBE = 'https://git.altlinux.org/gears/r/rpm.git'
+
+
 class CheckoutPreflightError(ValueError):
     """A checkout configuration problem, not evidence of a shared outage."""
 
@@ -44,9 +47,13 @@ def checks(checkout, results=None):
     remote_name = next((name for name in preferred if name in remotes), None)
     if not remote_name and remotes:
         remote_name = sorted(remotes)[0]
-    if not remote_name:
-        raise CheckoutPreflightError('No configured Git remote for network read probe')
-    remote = git('remote', 'get-url', remote_name)
+    if remote_name:
+        remote = git('remote', 'get-url', remote_name)
+    else:
+        # a new package that was never pushed has no remote yet (koharu, 2026-11-12): its own repository
+        # cannot be probed, so the network read is checked on a public Sisyphus gear instead
+        remote = NEW_PACKAGE_PROBE
+        results.append('No Git remote yet (new package): network read probed on ' + remote)
     parsed = urlsplit(remote)
     host = parsed.hostname if parsed.scheme in ('ssh', 'http', 'https', 'git') else None
     if not host and '://' not in remote and re.fullmatch(r'(?:[\w.-]+@)?[\w.-]+:[^\s]+', remote):
