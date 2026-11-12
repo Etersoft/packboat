@@ -68,6 +68,16 @@ class LedgerTest:
             self.assertEqual(ledger.claim(tx, limit=3)['id'], 'same-package')
             self.assertIsNone(ledger.claim(tx, limit=2))  # two active jobs fill the limit
 
+    def test_security_jobs_go_first(self):
+        # lav 2026-11-12: «пакеты с CVE были в очереди первыми» - even before a --first job
+        with self.tx() as tx:
+            ledger.enqueue(tx, self.job('plain', ['cmake']))
+            ledger.enqueue(tx, self.job('urgent', ['maui']), first=True)
+            ledger.enqueue(tx, {**self.job('cve', ['node']), 'description': 'node 22.23.5 security, CVE-2026-123863'})
+            ledger.enqueue(tx, {**self.job('cve-prompt', ['node24']), 'prompt': 'fixes CVE-2026-126051'})
+            self.assertEqual([r['id'] for r in ledger.queued(tx)], ['cve', 'cve-prompt', 'urgent', 'plain'])
+            self.assertEqual(ledger.claim(tx, limit=3)['id'], 'cve')
+
     def test_event_budget_one_unattended_and_one_per_answer(self):
         row = ledger.new_event('e' * 64, line=7, kind='ftbfs-fix', package='zombie-imp')
         ledger.spend(row, 'diagnostics')

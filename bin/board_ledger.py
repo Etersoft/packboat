@@ -25,6 +25,7 @@ handler: the main session's, by the board-events.py cursor).
 """
 
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -253,8 +254,19 @@ def update_job(tx, ident, **fields):
     return row
 
 
+CVE = re.compile(r'\bCVE-\d{4}-\d{4,}\b')
+
+
+def security(row):
+    """A job about a vulnerability: a CVE id in its description or prompt."""
+    return bool(CVE.search(str(row.get('description') or '')) or CVE.search(str(row.get('prompt') or '')))
+
+
 def queued(tx):
-    return sorted(tx.jobs(state='queued'), key=lambda r: (-r.get('priority', 0), r.get('seq', 0)))
+    """Waiting jobs in the order they are taken: security fixes (a CVE id in the job) first, before any other
+    job even one put to the head with --first (lav 2026-11-12: «пакеты с CVE были в очереди первыми»);
+    then priority, then the order of arrival."""
+    return sorted(tx.jobs(state='queued'), key=lambda r: (not security(r), -r.get('priority', 0), r.get('seq', 0)))
 
 
 def running(tx):
