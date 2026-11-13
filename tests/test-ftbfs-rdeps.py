@@ -133,5 +133,42 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
         subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
 
 
+class FtbfsQuestion(unittest.TestCase):
+    """The FTBFS row links to its own board question (lav 2026-11-13: «Ссылка вопрос на главной не имеет
+    персонализации»): an open one by its anchor, an answered one shows the answer."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=settings.tmp_dir())
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name)
+        self.board = board.Board(self.queue)
+
+    def test_open_question_wins_then_latest_answer(self):
+        import json
+        (self.queue / 'review-board.json').write_text(json.dumps({'decisions': [
+            {'id': 'old', 'packages': ['perl-B-C'], 'answer': 'patch', 'answered_at': '2026-10-01T00:00:00+00:00'},
+            {'id': 'perl-b-c', 'packages': ['perl-B-C'], 'answer': 'Remove', 'answered_at': '2026-10-13T19:23:54+00:00'},
+            {'id': 'open', 'packages': ['xpra']},
+            {'id': 'done', 'packages': ['xpra'], 'answer': 'yes', 'answered_at': '2026-11-01T00:00:00+00:00'},
+        ]}))
+        questions = self.board.ftbfs_questions()
+        self.assertEqual(questions['perl-B-C']['id'], 'perl-b-c')
+        self.assertEqual(questions['xpra']['id'], 'open')
+        self.assertNotIn('file', questions)
+
+    def test_link_html(self):
+        functions = board.js_blocks(board.FTBFS_PAGE, ('function ftbfsQuestion',))
+        js = r"""
+const assert=require('assert');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+""" + functions + r"""
+assert(ftbfsQuestion({id:'perl b/c',title:'t',answer:''}).includes('href="/#dq-perl%20b%2Fc"'));
+const done=ftbfsQuestion({id:'x',title:'t',answer:'Remove <b>',answered_at:'2026-10-13T19:23:54'});
+assert(done.includes('решено: Remove &lt;b&gt;'));assert(!done.includes('href'));
+assert(ftbfsQuestion(null).includes('вопроса нет'));
+"""
+        subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
+
+
 if __name__ == '__main__':
     unittest.main()

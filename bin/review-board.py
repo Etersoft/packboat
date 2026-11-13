@@ -2541,6 +2541,23 @@ class Board:
         path = self.ftbfs_log_path(arch, name)
         return self.log_reason(path) if path else ''
 
+    def ftbfs_questions(self):
+        """{package: the board question about it}: an open one first, else the latest answer - the FTBFS row
+        links to that very question, not to the whole «Требуется решение» (lav 2026-11-13, perl-B-C)."""
+        try:
+            decisions = json.loads((self.directory / 'review-board.json').read_text()).get('decisions', [])
+        except (OSError, ValueError):
+            return {}
+        result = {}
+        for d in decisions:
+            item = {'id': d.get('id'), 'title': d.get('title', ''), 'answer': d.get('answer') or '',
+                    'answered_at': d.get('answered_at') or '', 'at': d.get('at') or ''}
+            for name in d.get('packages') or []:
+                known = result.get(name)
+                if not known or (known['answer'] and (not item['answer'] or item['answered_at'] > known['answered_at'])):
+                    result[name] = item
+        return result
+
     def ftbfs_page(self, fetch=True):
         """Sisyphus FTBFS from beehive (cached locally), with error logs per arch."""
         base = self.FTBFS_CACHE
@@ -2575,6 +2592,7 @@ class Board:
             listed[arch] = {urllib.parse.unquote(href) for href in re.findall(r'href="([^"/?]+)"', html)}
         mine = {MAINTAINER_NICK} | set(UPDATE_ALSO_FOR)
         requests = self.ftbfs_requests()
+        questions = self.ftbfs_questions()
         rows_ls, _ = self.gita_ls()
         rows = []
         for line in joined:
@@ -2601,7 +2619,7 @@ class Board:
                      if re.search(rf'(^|\s){re.escape(name)}(\.git)?=', row['subtasks'])]
             rows.append({'name': name, 'evr': evr, 'weeks': int(weeks) if weeks.isdigit() else weeks, 'acl': acl,
                          'reason': reason, 'since': since.get(name, ''), 'logs': logs, 'mine': who,
-                         'tasks': tasks, 'request': requests.get(name)})
+                         'tasks': tasks, 'request': requests.get(name), 'question': questions.get(name)})
         rows.sort(key=lambda row: (-(row['weeks'] if isinstance(row['weeks'], int) else 0), row['name']))
         stamp = (base / 'ftbfs-joined').stat().st_mtime
         return {'rows': rows, 'branch': 'sisyphus', 'me': MAINTAINER_NICK, 'also': UPDATE_ALSO_FOR, 'asks': self.ftbfs_asks()[::-1][:30],
@@ -5270,12 +5288,15 @@ async function toggleFtbfsRdeps(btn){const panel=btn.nextElementSibling,open=btn
  panel.innerHTML='<span class="spin"></span> Загрузка зависимых пакетов…';
  try{const r=await fetch('/api/package-rdeps?'+new URLSearchParams({name:btn.dataset.package,branch:btn.dataset.branch}));const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);panel.innerHTML=ftbfsRdepsHtml(d)}
  catch(e){panel.textContent='Ошибка загрузки: '+e.message+'. Закройте и откройте список, чтобы повторить.'}}
+function ftbfsQuestion(d){if(!d)return '<span class="mute sub" title="вопроса о пакете на доске нет">вопроса нет</span>';
+ if(!d.answer)return `<a class="sub" href="/#dq-${encodeURIComponent(d.id)}" title="${esc(d.title)}">вопрос на главной</a>`;
+ return `<span class="sub" title="${esc(d.title+'\nотвечено '+d.answered_at.slice(0,16).replace('T',' '))}">решено: ${esc(d.answer)}</span>`}
 function row(r){const q=r.request;const st={requested:'исправление запрошено',working:'в работе',sent:'отправлено',fixed:'исправлено',held:'ждёт решения'};
  return `<tr><td><a href="${PKGURL}${encodeURIComponent(r.name)}/" target="_blank"><b>${esc(r.name)}</b></a> <a class="mute" href="https://repology.org/tools/project-by?repo=altsisyphus&name_type=srcname&target_page=project_versions&name=${encodeURIComponent(r.name)}" target="_blank" title="Repology: версии во всех дистрибутивах (проект находится по нашему имени исходника)">repology</a><div class="mute">${esc(r.evr)}</div>${ftbfsRdepsButton(r)}${r.tasks.map(t=>`<div><a href="/review#card-${t.task}" title="Карточка задачи на доске">#${t.task}</a> <a class="mute" href="${TASKURL}${t.task}/" target="_blank" title="Задача в girar">↗</a> <span class="st ${esc(t.state)}">${esc(t.state)}</span> ${esc(t.branch)}</div>`).join('')}</td>
  <td>${esc(r.weeks)}<div class="mute">${esc(r.since)}</div></td>
  <td class="acl">${r.acl.map(a=>`<span class="${a===r.mine?'me':''}">${esc(a)}</span>`).join(', ')}</td>
  <td>${r.reason?`<details><summary>${esc((r.reason.split('\n').pop()||'').slice(0,110))}</summary><pre>${esc(r.reason)}</pre></details>`:Object.keys(r.logs).length?`<details ontoggle="loadReason(this,'${esc(Object.keys(r.logs)[0])}','${esc(Object.values(r.logs)[0].file)}')"><summary title="скачать лог с beehive в кеш и показать строки с ошибками">причина (загрузить лог)</summary><pre class="mute">…</pre></details>`:'<span class="mute">лога в beehive нет</span>'}<div class="mute">${Object.entries(r.logs).map(([a,l])=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${a}/latest/error/${encodeURIComponent(l.file)}" target="_blank" title="полный лог ${a} на beehive">${a}</a>`).join(' · ')||'—'}</div></td>
- <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}</span>${q.task?` <a href="/review#card-${parseInt(q.task,10)}" title="карточка задачи на доске">#${parseInt(q.task,10)}</a> <a class="mute" href="${TASKURL}${parseInt(q.task,10)}/" target="_blank" title="задача в girar">↗</a>`:''}${q.status==='held'?`${q.note?`<div class="mute sub">${esc(q.note)}</div>`:''}<a class="sub" href="/#decsec" title="вопрос исполнителя — в «Требуется решение» на главной">вопрос на главной</a> · <a class="sub" href="/events" title="события доски и задания по ним">события</a> <button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Продолжить исправление: новый запрос агенту (комментарий — что делать дальше)">Продолжить</button>`:''}`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Отправить FTBFS-пакет на исправление обычным путём: сначала новая версия, затем патч; своя задача girar">Исправить</button>`}</td></tr>`}
+ <td>${q?`<span class="badge" title="${esc((q.user||'')+' '+(q.at||'').slice(0,16).replace('T',' ')+(q.note?'\n'+q.note:''))}">${esc(st[q.status]||q.status)}</span>${q.task?` <a href="/review#card-${parseInt(q.task,10)}" title="карточка задачи на доске">#${parseInt(q.task,10)}</a> <a class="mute" href="${TASKURL}${parseInt(q.task,10)}/" target="_blank" title="задача в girar">↗</a>`:''}${q.status==='held'?`${q.note?`<div class="mute sub">${esc(q.note)}</div>`:''}${ftbfsQuestion(r.question)} · <a class="sub" href="/events" title="события доски и задания по ним">события</a> <button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Продолжить исправление: новый запрос агенту (комментарий — что делать дальше)">Продолжить</button>`:''}`:`<button class="sm fix" onclick="fix('${esc(r.name)}','${esc(r.evr)}',this)" title="Отправить FTBFS-пакет на исправление обычным путём: сначала новая версия, затем патч; своя задача girar">Исправить</button>`}</td></tr>`}
 function render(){const f=FF.trim().toLowerCase();const all=DATA.rows||[];
  const cnt={mine:all.filter(r=>r.mine===DATA.me).length,also:all.filter(r=>r.mine&&r.mine!==DATA.me).length,all:all.length};
  $('#chips').innerHTML=[['mine','Мои'],['also','За других'+(DATA.also&&DATA.also.length?' ('+DATA.also.join(', ')+')':'')],['all','Все']].map(([m,l])=>`<span class="${MODE===m?'on':''}" onclick="setMode('${m}')">${esc(l)} · ${cnt[m]}</span>`).join('');
