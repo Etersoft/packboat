@@ -79,6 +79,7 @@ class CardPackagesTest(unittest.TestCase):
                 instance.gita_ls.return_value = ([self.row()], None)
                 instance.review.side_effect = lambda key='tasks': [self.card] if key == 'tasks' else []
                 instance.group_running = None
+                instance.card_checks = lambda *args: board.Board.card_checks(instance, *args)
                 instance.archived_tasks.return_value = []
                 instance.unsent_upstream.return_value = []
                 instance.bugs.return_value = {}
@@ -93,6 +94,14 @@ class CardPackagesTest(unittest.TestCase):
                 self.assertEqual(list(result['docker']), ['dotnet8'])
                 self.assertEqual(result['history'], ['dotnet10', 'dotnet8'])
                 self.assertEqual(len(self.card['packages']), 2)
+                if test_only:  # lite: the card comes without its checks and cannot be committed until they load
+                    with patch.object(board.FINDINGS, 'load', return_value=[]), \
+                         patch.object(board.STANDS, 'load', return_value=[]), \
+                         patch.object(board.screenshots, 'records', return_value=[]):
+                        lite = board.Board.build_state(instance, lite=True)['review'][0]
+                    self.assertTrue(lite['lazy'])
+                    self.assertNotIn('docker', lite)
+                    self.assertEqual(lite['commit_blockers'], ['карточка ещё загружается'])
 
 
 if __name__ == '__main__':

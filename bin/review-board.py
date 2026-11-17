@@ -432,6 +432,7 @@ class Board:
         self.ls_at = 0
         self.ls_rows = []
         self.ls_error = None
+        self.ls_refreshing = False
         self.cleaning = set()
         self.mentee_lock = threading.Lock()
 
@@ -1049,8 +1050,15 @@ class Board:
             self.note_history(task, text, user)
             return 200, {'ok': True, 'message': 'Задача возвращена в очередь обработки', 'event': event}
 
-    def gita_ls(self, force=False):
-        """Own tasks as `taskoteka` lists them, from taskoteka (girar_tasks.task_rows), cached."""
+    def gita_ls(self, force=False, wait=True):
+        """Own tasks as `taskoteka` lists them, from taskoteka (girar_tasks.task_rows), cached.
+        wait=False (the page): a stale list is returned at once and refreshed in the background; every
+        10 min the full records of ~140 tasks expire together and the page waited 2 min for them (2026-11-18)."""
+        if not wait and not force and self.ls_at:
+            if time.time() - self.ls_at > CACHE_SECONDS and not self.ls_refreshing:
+                self.ls_refreshing = True
+                threading.Thread(target=self.gita_ls_background, daemon=True, name='gita-ls').start()
+            return self.ls_rows, self.ls_error
         with self.lock:
             if force or time.time() - self.ls_at > CACHE_SECONDS:
                 try:
@@ -1059,6 +1067,12 @@ class Board:
                     self.ls_error = str(error) or type(error).__name__
                 self.ls_at = time.time()
             return self.ls_rows, self.ls_error
+
+    def gita_ls_background(self):
+        try:
+            self.gita_ls()
+        finally:
+            self.ls_refreshing = False
 
     def subtask_ids(self, task, live=None):
         """Subtask numbers from the girar build directory for log links. A finished try (not AWAITING/BUILDING...)
@@ -1184,23 +1198,61 @@ class Board:
 
     STATE_SECONDS = 15
 
-    def state(self, force=False):
+    def state(self, force=False, lite=False):
         """The review page's data. One build serves every tab and poll for STATE_SECONDS; requests arriving
         while it is being built wait for it instead of building their own (each build reads girar/taskoteka
         caches and the board files for every card: «Требуется решение» and «Задачи на проверку» waited on
-        concurrent builds, 2026-11-12). FORCE (the user's «обновить») builds anew."""
+        concurrent builds, 2026-11-12). FORCE (the user's «обновить») builds anew.
+        LITE: review cards without their checks (lazy), the page loads them one by one (review_card)."""
         lock = self.__dict__.setdefault('_state_lock', threading.Lock())
         with lock:
-            memo = self.__dict__.get('_state_memo')
+            memo = self.__dict__.setdefault('_state_memos', {}).get(lite)
             if memo and not force and time.time() - memo[0] < self.STATE_SECONDS:
                 return memo[1]
-            result = self.build_state(force)
-            self._state_memo = (time.time(), result)
+            result = self.build_state(force, lite)
+            self._state_memos[lite] = (time.time(), result)
             return result
 
-    def build_state(self, force=False):
+    def review_card(self, task):
+        """One card of «Задачи на проверку» with all its checks, or None when it is not on review."""
+        item = next((dict(i) for i in self.state(lite=True)['review'] if int(i['task']) == task), None)
+        if item and item.pop('lazy', None):
+            rows, _ = self.gita_ls(wait=False)
+            live = {row['task']: row for row in rows}.get(task)
+            self.card_checks(item, live, rows, FINDINGS.load(), screenshots.records(self.directory))
+            item['commit_blockers'] = self.commit_blockers(item, item.get('live'))
+        return item
+
+    def card_checks(self, item, live, rows, findings, shot_records):
+        """The slow part of a review card: rdeps, docker tests, findings, CVEs, bugs, ACL, branch copies."""
+        item['subtask_ids'] = self.subtask_ids(int(item['task']), live)
+        item['rdeps'] = self.rdeps(card_packages(item))
+        item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
+        item['docker'] = self.docker_tests(item)
+        item['findings'] = self.card_findings(item, findings)
+        item['distros'] = self.distros(item)
+        item['branch_copies'] = self.branch_copies(item)
+        item['security_missing'] = self.security_missing(item, live, rows)
+        item['cves'] = self.card_cves(item)
+        item['security_absent'] = self.security_absent(item) if item['cves'] else []
+        # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
+        item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
+        item['bugs'] = self.bugs(item)
+        item['branch_bug_missing'] = self.branch_bugs_missing(item, live, rows)
+        item['branch_bugs'] = self.branch_bugs(int(item['task']))
+        # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
+        item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
+        item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
+        covered = {r['package'] for r in shot_records if r['task'] == int(item['task'])}
+        item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
+                                       if w.split(':', 1)[0] not in covered]
+
+    def build_state(self, force=False, lite=False):
         self.upstream_check()
-        rows, error = self.gita_ls(force)
+        rows, error = self.gita_ls(force, wait=False)
+        # lite: cards with an open question keep their checks, the question is answered on them
+        questioned = {int(d['task']) for d in self.review('decisions')
+                      if not d.get('answer') and str(d.get('task') or '').isdigit()} if lite else set()
         by_task = {row['task']: row for row in rows}
         requests, asked, commits, groups, cleaned = {}, {}, {}, {}, set()
         try:
@@ -1280,27 +1332,10 @@ class Board:
                 committed.append({**item, 'live': live, 'bugs': {'handled': self.bugs(item).get('handled', [])},
                                   'docker': self.docker_tests(item), 'cves': self.card_cves(item)})  # sent to commit: girar builds it for Sisyphus
                 continue
-            item['subtask_ids'] = self.subtask_ids(int(item['task']), live)
-            item['rdeps'] = self.rdeps(card_packages(item))
-            item['rdeps_task'] = self.rdeps_tasks().get(str(item['task']))
-            item['docker'] = self.docker_tests(item)
-            item['findings'] = self.card_findings(item, findings)
-            item['distros'] = self.distros(item)
-            item['branch_copies'] = self.branch_copies(item)
-            item['security_missing'] = self.security_missing(item, live, rows)
-            item['cves'] = self.card_cves(item)
-            item['security_absent'] = self.security_absent(item) if item['cves'] else []
-            # a branch task's own card: its copies vs Sisyphus, «Обновить из Сизифа» when a newer release is there
-            item['branch_link'] = getattr(self, 'branch_links', {}).get(int(item['task']))
-            item['bugs'] = self.bugs(item)
-            item['branch_bug_missing'] = self.branch_bugs_missing(item, live, rows)
-            item['branch_bugs'] = self.branch_bugs(int(item['task']))
-            # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
-            item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
-            item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
-            covered = {r['package'] for r in shot_records if r['task'] == int(item['task'])}
-            item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
-                                           if w.split(':', 1)[0] not in covered]
+            if lite and int(item['task']) not in questioned:
+                item['lazy'] = True
+            else:
+                self.card_checks(item, live, rows, findings, shot_records)
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в taskoteka (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
@@ -1337,7 +1372,9 @@ class Board:
         for item in review:
             if (item.get('rework') or {}).get('status') in ('requested', 'working'):
                 item['rework']['execution'] = executions.get(int(item['task']))
-            item['commit_blockers'] = self.commit_blockers(item, item.get('live'))
+            # a lazy card is never committable before its checks arrive (review_card)
+            item['commit_blockers'] = (['карточка ещё загружается'] if item.get('lazy')
+                                       else self.commit_blockers(item, item.get('live')))
             if item.get('bug_deps'):  # cached Bugzilla status; the board loop refreshes it (bug_deps.poll)
                 item['bug_deps'] = [{**bug_deps.info(d['bug']), **d} for d in item['bug_deps']]
         review.sort(key=lambda item: int(item['task']), reverse=True)  # newest tasks first
@@ -3577,7 +3614,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith('/api/branches'):
             self.send(200, self.board.branches('force=1' in self.path))
         elif self.path.startswith('/api/state'):
-            self.send(200, self.board.state(force='force=1' in self.path))
+            self.send(200, self.board.state(force='force=1' in self.path, lite='lite=1' in self.path))
+        elif self.path.startswith('/api/review-card?'):  # one lazy card of /api/state?lite=1 with its checks
+            task = urllib.parse.parse_qs(route.query).get('task', [''])[0]
+            card = self.board.review_card(int(task)) if task.isdigit() else None
+            self.send(200, card) if card else self.send(404, {'error': f'#{task} is not on review'})
         elif self.path.startswith('/api/card-ids'):  # tasks having a board card: history links go to /review#card-N
             self.send(200, {'tasks': [t['task'] for t in self.board.review() if isinstance(t, dict) and str(t.get('task', '')).isdigit()]})
         elif self.path.startswith('/api/girar-task-sizes'):  # «10 самых больших задач» in the quota table
@@ -4322,7 +4363,19 @@ function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUI
  const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog:modal');
  if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
-async function load(force){const r=await fetch('/api/state'+(force?'?force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);
+// review cards come lite (without their checks) and are loaded one by one: the whole state took minutes (2026-11-18)
+const CARDS={};let CARDGEN=0,CARDDRAW=0;
+function cardLater(){if(!CARDDRAW)CARDDRAW=setTimeout(()=>{CARDDRAW=0;renderReview()},250)}
+function fillCards(s,force){const gen=++CARDGEN,now=Date.now(),queue=[];
+ s.review.forEach((t,i)=>{if(!t.lazy)return;const key=JSON.stringify(t),c=CARDS[t.task];
+  if(c&&c.key===key&&!force&&now-c.at<120000)s.review[i]=c.card;else{if(c)s.review[i]={...c.card,live:t.live,rework:t.rework,commit_blockers:t.commit_blockers,lazy:true};queue.push([t.task,key])}});
+ if(!$('#review'))return;
+ const next=async()=>{while(queue.length&&gen===CARDGEN){const [task,key]=queue.shift();
+  try{const r=await fetch('/api/review-card?task='+task);if(!r.ok)continue;const card=await r.json();
+   if(gen!==CARDGEN)return;CARDS[task]={key,card,at:Date.now()};
+   const i=LASTS.review.findIndex(x=>x.task===task);if(i>=0){LASTS.review[i]=card;cardLater()}}catch(e){}}};
+ for(let k=0;k<3;k++)next()}
+async function load(force){const r=await fetch('/api/state?lite=1'+(force?'&force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);fillCards(s,force);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка получения задач: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
@@ -4691,7 +4744,7 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
  el.innerHTML=st.length?`<header><h1>Стенды в работе · ${st.length}</h1></header><div class="card quotacard"><span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
