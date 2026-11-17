@@ -4931,9 +4931,19 @@ async function agentBump(id,btn){btn.disabled=true;const r=await fetch('/api/age
  toast(r.ok?'Задание '+id+' первое в очереди':'Ошибка: '+(j.error||r.status));loadWork()}
 let WORKACT={jobs:[],live:{}},WORKOPEN=new Set(),WORKBUSY=false;
 function workToggle(el){if(el.open)WORKOPEN.add(el.dataset.job);else WORKOPEN.delete(el.dataset.job)}
-function workUsageHtml(names){
- const jobs=(WORKACT.jobs||[]).filter(j=>(j.packages||[]).some(p=>names.includes(p)));
- if(!jobs.length)return '';
+function usageTotals(jobs){
+ const sum=key=>{const values=jobs.map(j=>j.usage?.[key]).filter(Number.isFinite);return values.length?values.reduce((a,b)=>a+b,0):null};
+ const uncached=jobs.map(j=>j.usage).filter(u=>Number.isFinite(u?.input_tokens)&&Number.isFinite(u?.cached_input_tokens)).map(u=>u.input_tokens-u.cached_input_tokens);
+ return {input:sum('input_tokens'),output:sum('output_tokens'),fresh:uncached.length?uncached.reduce((a,b)=>a+b,0):null}
+}
+function workUsageHtml(names,task){
+ const all=(WORKACT.jobs||[]).filter(j=>(j.packages||[]).some(p=>names.includes(p)));
+ // a card counts the work of its own girar task (and the other jobs of the same board events); the package total separately
+ const events=new Set(task?all.filter(j=>(j.tasks||[]).includes(Number(task))).map(j=>j.event):[]);
+ const jobs=task?all.filter(j=>events.has(j.event)):all;
+ const total=task&&all.length>jobs.length?usageTotals(all):null;
+ const totalHtml=total?`<div class="work-tokens sub mute" title="Все работы с пакетами карточки за всё время, включая прошлые обновления">Всего по пакету: вход ${(total.input??0).toLocaleString('ru-RU')} · без кэша ${(total.fresh??0).toLocaleString('ru-RU')} · выход ${(total.output??0).toLocaleString('ru-RU')} · работ: ${all.length}</div>`:'';
+ if(!jobs.length)return totalHtml;
  const sum=key=>{const values=jobs.map(j=>j.usage?.[key]).filter(Number.isFinite);return values.length?values.reduce((a,b)=>a+b,0):null};
  const input=sum('input_tokens'),output=sum('output_tokens');
  const calls=jobs.filter(j=>j.cli_calls>0).sort((a,b)=>(a.started||'').localeCompare(b.started||''));
@@ -4942,14 +4952,14 @@ function workUsageHtml(names){
  const fresh=uncached.length?uncached.reduce((a,b)=>a+b,0):null;
  const fmt=n=>n===null?'—':n.toLocaleString('ru-RU');
  const shared=jobs.some(j=>(j.packages||[]).length>1);
- return `<div class="work-cli-count">Запусков CLI: <b>${calls.length}</b></div><details class="work-cli-list" data-dk="cli:${esc(names.join(','))}"><summary>Запуски CLI</summary><ol>${calls.map((j,i)=>`<li class="work-cli"><b>Запуск CLI #${i+1}</b> · ${esc(j.started?new Date(j.started).toLocaleString('ru-RU'):'время неизвестно')} · ${esc(j.status||'')} <a href="/agent-logs?job=${encodeURIComponent(j.id)}">журнал</a></li>`).join('')}</ol></details><div class="work-tokens sub" title="Без кэша — входные токены минус кэшированные. Сумма по всем работам с пакетами карточки; каждая попытка учтена один раз.">Токены: вход ${missing?'≥ ':''}${fmt(input)} · без кэша ${uncached.length<jobs.length?'≥ ':''}${fmt(fresh)} · выход ${missing?'≥ ':''}${fmt(output)}<span class="mute"> · работ: ${jobs.length}${missing?' · без полного расхода: '+missing:''}${shared?' · есть общие работы с другими пакетами':''}</span></div>`
+ return `<div class="work-cli-count">Запусков CLI: <b>${calls.length}</b></div><details class="work-cli-list" data-dk="cli:${esc(names.join(','))}"><summary>Запуски CLI</summary><ol>${calls.map((j,i)=>`<li class="work-cli"><b>Запуск CLI #${i+1}</b> · ${esc(j.started?new Date(j.started).toLocaleString('ru-RU'):'время неизвестно')} · ${esc(j.status||'')} <a href="/agent-logs?job=${encodeURIComponent(j.id)}">журнал</a></li>`).join('')}</ol></details><div class="work-tokens sub" title="Без кэша — входные токены минус кэшированные. ${task?'Работы этой задачи girar (и другие попытки тех же событий доски)':'Сумма по всем работам с пакетами карточки'}; каждая попытка учтена один раз.">${task?'Токены задачи':'Токены'}: вход ${missing?'≥ ':''}${fmt(input)} · без кэша ${uncached.length<jobs.length?'≥ ':''}${fmt(fresh)} · выход ${missing?'≥ ':''}${fmt(output)}<span class="mute"> · работ: ${jobs.length}${missing?' · без полного расхода: '+missing:''}${shared?' · есть общие работы с другими пакетами':''}</span></div>${totalHtml}`
 }
 function cardUsageHtml(t){
  const names=[...new Set([...(t.history||[]),...(t.packages||[]).map(p=>String(p).split(' ')[0])])];
- return `<div data-usage-packages="${esc(JSON.stringify(names))}">${workUsageHtml(names)}</div>`
+ return `<div data-usage-packages="${esc(JSON.stringify(names))}" data-usage-task="${esc(t.task||'')}">${workUsageHtml(names,t.task)}</div>`
 }
 function refreshCardUsage(){document.querySelectorAll('[data-usage-packages]').forEach(el=>{
- try{patch(el,workUsageHtml(JSON.parse(el.dataset.usagePackages)))}catch(e){}
+ try{patch(el,workUsageHtml(JSON.parse(el.dataset.usagePackages),el.dataset.usageTask))}catch(e){}
 })}
 function workActivityHtml(a){
  if(a.waiting)return workUsageHtml(a.packages||[]);

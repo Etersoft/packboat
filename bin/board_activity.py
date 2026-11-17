@@ -26,6 +26,19 @@ _ACTIONS = (
 )
 
 
+
+def job_tasks(queue, path):
+    """girar tasks a job reports (#NNNNNN in its result): the card counts the work of its own task."""
+    result = journal_json(queue, path / 'result.json', {})
+    text = json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else ''
+    return sorted({int(n) for n in re.findall(r'#(\d{6})\b', text)})
+
+
+def job_event(name):
+    """The board event a job serves (exec, diagnose and resume jobs of one event share it)."""
+    m = re.match(r'event-(?:exec|diagnose|resume)-([0-9a-f]{24})', name)
+    return m[1] if m else name
+
 def stamp(value):
     return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat()
 
@@ -133,7 +146,8 @@ def snapshot(directory):
                         cli = bool(worker.get('pid')) and not (metadata.get('contract') or {}).get('runtime_preflight')
                         record = {'id': path.name, 'packages': names, 'usage': usage,
                                   'cli_calls': int(cli), 'started': worker.get('started') or state.get('started'),
-                                  'usage_source': source, 'status': state.get('status', 'unknown')}
+                                  'usage_source': source, 'status': state.get('status', 'unknown'),
+                                  'tasks': job_tasks(queue, path), 'event': job_event(path.name)}
                         cached['records'][path.name] = (signature, record)
                     jobs.append(cached['records'][path.name][1])
                     seen.add(path.name)
