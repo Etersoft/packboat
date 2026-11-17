@@ -130,6 +130,12 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         + (decision_step(event) if kind == 'decision' else KIND_STEPS[kind]) +
         f'4. Сборка: `{repo}/scripts/hasher-build.py --package {package} -- rpmbsh`. '
         'Логи — только grep. Три неудачных цикла подряд — остановись и задай вопрос.\n'
+        '**Ожидание долгих команд** (rpmrb, сборка, docker-тест, rpmbs): каждый вызов команды заново '
+        'отправляет весь контекст, поэтому не опрашивай `sleep 30; tail` — так одно обновление съедает '
+        'миллионы токенов. Запусти команду в фоне '
+        '(`setsid -f nohup bash -c \'КОМАНДА > LOG 2>&1; echo "rc=$?" >> LOG\'`) и жди одним вызовом '
+        f'`{repo}/scripts/wait-job.py PID LOG` (блокирует до 9 минут; код 3 — ещё идёт, вызови снова; '
+        'таймаут команды ставь не меньше 600 с). Короткую команду просто выполняй на переднем плане.\n'
         f'Текст для add_changelog формируй через `python3 {repo}/scripts/changelog-lint.py '
         '--format-entry SPEC -e "- текст"`: общий алгоритм взвешивает последние 15 записей '
         'по давности. Для форматирования дополнения уже созданной записи передавай `--current` '
