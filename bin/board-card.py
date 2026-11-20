@@ -101,6 +101,23 @@ def task_packages(task):
     return lines, data.get('message') or '', notes
 
 
+def with_versions(task, packages):
+    """A bare «NAME» (an agent passed --package NAME) becomes the task's «NAME OLD -> NEW» line: the card
+    showed «perl-DateTime -> 1.68-alt1» as if it were a new package (#440584, 2026-11-20)."""
+    try:
+        lines = task_packages(task)[0]
+    except (SystemExit, Exception) as error:  # network: keep the name, say why the versions are missing
+        print(f'WARNING: task {task}: versions unknown ({error}); pass --package "NAME OLD -> NEW"', file=sys.stderr)
+        return packages
+    by_name = {line.split()[0]: line for line in lines}
+    result = []
+    for line in packages:
+        if len(line.split()) == 1 and line not in by_name:
+            print(f'WARNING: {line}: not in task {task}; pass --package "NAME OLD -> NEW"', file=sys.stderr)
+        result.append(by_name.get(line, line) if len(line.split()) == 1 else line)
+    return result
+
+
 def changelog_since(name, tag, current, branch):
     """%changelog entries of the spec at TAG that are newer than the version in BRANCH: what the task
     brings, for a card made after the fact (local checkout of the package; '' without one)."""
@@ -170,6 +187,8 @@ def main():
     elif not args.hide and not (args.package and args.level and args.comment):
         parser.error('--package, --level and --comment are required (or --from-task)')
     args.package = args.package or []
+    if not args.hide and any(len(line.split()) == 1 for line in args.package):
+        args.package = with_versions(args.task, args.package)
     if args.hide:  # the card is dropped: nothing of it is needed
         args.comment, args.level = args.comment or '', args.level or 'version'
     directory = Path(args.directory) if args.directory else settings.require_queue()
