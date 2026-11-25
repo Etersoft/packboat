@@ -460,6 +460,17 @@ def main():
             if not row or row['state'] in ('queued', 'dropped'):
                 sys.exit(f'no agent {args.id}')
             board_ledger.update_job(tx, args.id, note=args.text, noted=now())
+    if args.command == 'done' and row:
+        packages = set(row.get('packages') or [])
+        try:
+            stands = json.loads((settings.queues_dir() / 'test-stands.json').read_text())
+        except (OSError, ValueError):
+            stands = []
+        for stand in stands:
+            if stand.get('status') == 'active' and not stand.get('keep') and packages & set(stand.get('packages') or []):
+                print(f"stand #{stand['id']} {stand.get('kind')} {stand.get('name')} is still active for "
+                      f"{', '.join(stand.get('packages') or [])}: stop/delete it and `board-stand.py remove {stand['id']}` "
+                      'unless the next job needs it', file=sys.stderr)
     if args.command == 'done' and args.next:
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))
     return 0

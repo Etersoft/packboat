@@ -16,6 +16,8 @@ Sources (each with the time of the request):
   agent-queue a job waiting in the agent queue (the job ledger)
   agent       a registration without a recent explicit start/note
   event       review-events.jsonl lines the session has not marked seen
+  stand       a test stand (VM/container) nobody works on: its task is closed, or no running agent for
+              STAND_IDLE_HOURS (board-stand.py idle; lav 2026-11-26: stands must not hang)
 
 An item is stuck when its request and every later sign of life of its packages (history/PKG.md, the git of
 the package checkout, the docker test) are older than --hours (STUCK_HOURS, default 3), and no recently
@@ -185,6 +187,15 @@ def stuck(directory, hours):
                        'last_activity': row['last_activity'], 'work_last_activity': row['work_last_activity'],
                        'reason': row['reason'], 'hours': round(row['minutes'] / 60, 1),
                        'key': f"agent:{row['id']}:{row['last_activity']}"})
+    stands = importlib.util.spec_from_file_location('board_stand_idle', SCRIPTS / 'board-stand.py')
+    board_stand = importlib.util.module_from_spec(stands)
+    stands.loader.exec_module(board_stand)
+    for row in board_stand.idle(directory):
+        s = row['stand']
+        result.append({'kind': 'stand', 'title': f"стенд #{s['id']} {board_stand.describe(s)} висит: {row['reason']}",
+                       'packages': s.get('packages') or [], 'task': s.get('task'), 'since': s.get('created', ''),
+                       'hours': round((time.time() - (ts(s.get('created')) or time.time())) / 3600, 1),
+                       'reason': row['reason'], 'key': f"stand:{s['id']}:{row['reason']}"})
     for item in collect(directory):
         since = ts(item['since'])
         if not since or since > limit:
