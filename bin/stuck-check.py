@@ -16,6 +16,8 @@ Sources (each with the time of the request):
   agent-queue a job waiting in the agent queue (the job ledger)
   agent       a registration without a recent explicit start/note
   event       review-events.jsonl lines the session has not marked seen
+  task-failed our girar task in FAILED (board-events `failed:` tells the session only once; a missed line was lost:
+              tdlib #439737, xarray #437038, iprange #425653, libsnappy #438818 hung for weeks, found 2026-11-26)
   stand       a test stand (VM/container) nobody works on: its task is closed, or no running agent for
               STAND_IDLE_HOURS (board-stand.py idle; lav 2026-11-26: stands must not hang)
 
@@ -79,9 +81,20 @@ def collect(directory):
     board = __import__('board_store').read(directory / 'review-board.json')
     try:  # a rework counts only for a task still in girar (cards of DONE/removed tasks stay in the file)
         from girar_tasks import task_rows
-        live = {int(r['task']) for r in task_rows()}
+        rows = task_rows()
+        live = {int(r['task']) for r in rows}
     except Exception:
-        live = None
+        rows, live = [], None
+    waiting = {str(d.get('task')) for d in board.get('decisions', []) if d.get('task') and not d.get('answer')}
+    waiting |= {m for d in board.get('decisions', []) if not d.get('answer')
+                for m in __import__('re').findall(r'#(\d{6})', f"{d.get('title', '')} {d.get('text', '')}")}
+    for row in rows:
+        if row.get('state') == 'FAILED' and str(row['task']) not in waiting:  # a question on the board waits
+            packages = sorted({i.get('pkgname') for i in row.get('items') or [] if i.get('pkgname')})
+            items.append({'kind': 'task-failed', 'title': f"задача #{row['task']} {row.get('branch')} FAILED "
+                          f"(try {row.get('try')}): разобрать лог, исправить и переотправить",
+                          'task': int(row['task']), 'packages': packages,
+                          'since': row.get('build_time') or row.get('created') or ''})
     upstream_asked = {}
     for e in events:
         if e.get('kind') in ('upstream-pr', 'upstream-pr-link') and e.get('task') is not None:
