@@ -114,7 +114,9 @@ def sync(directory, dry_run=False):
         # a release-only build (bug fix, NMU: 6.0.2-alt1 -> 6.0.2-alt2) is in Sisyphus only with its release
         in_sisyphus = (sisyphus_version(name, release=True) == evr if '-alt' in evr
                        else sisyphus_version(name) == version)
-        status = 'done' if state == 'DONE' or in_sisyphus else 'tested'
+        if state == 'DELETED' and not in_sisyphus:
+            continue  # a removed task proves nothing; the rows loop below frees the package
+        status = 'done' if state == 'DONE' or in_sisyphus else 'failed' if state == 'FAILED' else 'tested'
         if row.get('status') == status and str(row.get('existing_task')) == str(task):
             continue
         row.update(status=status, existing_task=str(task), target_version=version,
@@ -123,12 +125,29 @@ def sync(directory, dry_run=False):
         row.pop('user_hold', None)
         changed.append(f'{name} {version} -> {status} #{task}')
     # tested rows without a card (earlier rounds): done once their task is DONE
-    carded_names = {name for name, *_ in cards(board)}
+    # a card names its own task: a row recording another (newer) task of the package is followed here too
+    # (taskflow: card #436453, row #440594 DONE stayed «tested»)
+    carded_names = {name for name, _version, task, _evr in cards(board)
+                    if str(task) == str(overrides.get(name, {}).get('existing_task') or '').split(',')[0]}
     for name, row in overrides.items():
         task = str(row.get('existing_task') or '').split(',')[0]
-        if row.get('status') == 'tested' and name not in carded_names and task.isdigit() and task_state(task) == 'DONE':
+        if row.get('status') not in ('tested', 'failed') or not task.isdigit():
+            continue
+        state = task_state(task)
+        if state == 'DONE' and name not in carded_names:
             row.update(status='done', reason=f'girar task {task} (done)')
             changed.append(f'{name} tested -> done #{task}')
+        elif state == 'DELETED':
+            # lav 2026-11-26 («может таких пометок много?»): quazip-qt6, perl-podlators kept «tested» for a
+            # removed task; the package returns to the generated status (ready/up-to-date) of the next refresh
+            for key in ('status', 'existing_task', 'execution', 'build', 'review'):
+                row.pop(key, None)
+            row['reason'] = f'girar task {task} was removed'
+            changed.append(f'{name} -> free (task #{task} removed)')
+        elif state == 'FAILED' and row.get('status') != 'failed':
+            # xarray, tdlib: a FAILED task is not «tested»: show it as failed so the work is picked up again
+            row.update(status='failed', reason=f'girar task {task} FAILED: fix and resend into it')
+            changed.append(f'{name} tested -> failed #{task}')
     # packages published some other way (earlier rounds, by hand): Sisyphus already has the target
     queue = queue_module()
     carded = {name for name, *_ in cards(board)}
