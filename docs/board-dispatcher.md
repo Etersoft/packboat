@@ -201,7 +201,7 @@ no other contract fields change. Snapshot mode requires `sandbox: read-only`.
 Use `.claude/agents/board-routing.md` as `role_file` for new routing contracts,
 or keep the previous role when measuring the same job with snapshots.
 
-The aggregate limit is **32 KiB (32768 original UTF-8 bytes)** across all inputs,
+The aggregate limit is **128 KiB (131072 original UTF-8 bytes)** across all inputs,
 including repeated entries. Files must be regular UTF-8 text; final-component
 symlinks, directories, FIFOs, invalid UTF-8 and binary control characters are
 rejected. Tab, CR and LF are allowed. Oversized or changing-during-read inputs
@@ -297,7 +297,7 @@ package changes and builds require a separate request.
 
 Before a package-build model starts, `package_worker_context.py` selects task
 card fields, operator decisions, the FTBFS request and cached bug summaries.
-The bounded snapshot (32 KiB maximum, never silently truncated) is appended to
+The bounded snapshot (128 KiB maximum, never silently truncated) is appended to
 the effective prompt, including for previously queued contracts. Package workers
 are explicitly forbidden to consult agent journals or earlier CLI transcripts;
 build/test logs and package artifacts remain available. `worker-evidence.py`

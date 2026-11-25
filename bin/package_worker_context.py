@@ -28,6 +28,8 @@ Report SYSTEM_BLOCKER only with the failing command and actual error from this a
 
 
 CARD_COMMENT = 2000
+# lav 2026-11-26: 32 KiB left the worker too little of the card history; prompts are cached anyway
+CONTEXT_LIMIT = 128 * 1024
 
 
 def read_json(path, default):
@@ -65,20 +67,20 @@ def snapshot(queue, packages):
         result['bugs'][package] = {k: bugs[k] for k in ('checked_at', 'bugs') if k in bugs}
         if package in requests:
             result['requests'][package] = requests[package]
-    if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
+    if len(json.dumps(result, ensure_ascii=False).encode()) > CONTEXT_LIMIT:
         # long card comments (security summaries of every branch copy) are context, not decisions:
         # shorten them before giving up (roundcube: 4 cards of 10-13 KiB lost its rework job)
         for card in result['cards']:
             if len(card.get('comment') or '') > CARD_COMMENT:
                 card['comment'] = card['comment'][:CARD_COMMENT] + ' … (сокращено; полностью — карточка в review-board.json)'
-    if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
+    if len(json.dumps(result, ensure_ascii=False).encode()) > CONTEXT_LIMIT:
         # the open bugs of a big package are context too (apt: 129 bugs, 35 KiB): number, status, title;
         # the rest is in evidence/bugs/PKG.md and Bugzilla
         for entry in result['bugs'].values():
             entry['bugs'] = [{k: bug[k] for k in ('id', 'status', 'summary') if k in bug}
                              for bug in entry.get('bugs') or [] if isinstance(bug, dict)]
-    if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
-        raise ValueError('Selected package card evidence exceeds 32 KiB; narrow the task, do not truncate decisions')
+    if len(json.dumps(result, ensure_ascii=False).encode()) > CONTEXT_LIMIT:
+        raise ValueError(f'Selected package card evidence exceeds {CONTEXT_LIMIT // 1024} KiB; narrow the task, do not truncate decisions')
     return result
 
 

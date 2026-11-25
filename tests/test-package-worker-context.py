@@ -121,13 +121,13 @@ class ContextTest(unittest.TestCase):
 
     def test_context_never_silently_truncates_decisions(self):
         self.write('review-board.json', {'decisions': [
-            {'id': 'huge', 'packages': ['prelink'], 'answer_text': 'x' * 40000}]})
-        with self.assertRaisesRegex(ValueError, '32 KiB'):
+            {'id': 'huge', 'packages': ['prelink'], 'answer_text': 'x' * (context.CONTEXT_LIMIT + 1)}]})
+        with self.assertRaisesRegex(ValueError, '128 KiB'):
             context.snapshot(self.root, ['prelink'])
 
     def test_long_card_comments_are_shortened_not_the_job(self):
         self.write('review-board.json', {'tasks': [
-            {'task': n, 'packages': ['roundcube 1 -> 2'], 'comment': 'y' * 13000} for n in range(4)]})
+            {'task': n, 'packages': ['roundcube 1 -> 2'], 'comment': 'y' * 40000} for n in range(4)]})
         cards = context.snapshot(self.root, ['roundcube'])['cards']
         self.assertEqual(len(cards), 4)
         self.assertTrue(all(len(c['comment']) < 2200 and 'сокращено' in c['comment'] for c in cards))

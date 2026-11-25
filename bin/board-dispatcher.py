@@ -29,7 +29,7 @@ agents = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(agents)
 EXECUTOR = 'codex-cli'
 STATUSES = ('done', 'blocked', 'needs-input', 'failed')
-SNAPSHOT_LIMIT = 32 * 1024  # Aggregate original UTF-8 bytes, never truncated.
+SNAPSHOT_LIMIT = 128 * 1024  # Aggregate original UTF-8 bytes, never truncated.
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'properties': {
