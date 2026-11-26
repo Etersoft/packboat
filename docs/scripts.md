@@ -202,6 +202,7 @@ binary RPM целевой ветки также подходит; SRPM-файл�
 
 ## Скриншоты GUI
 
+- `scripts/gui-smoke-test.sh NAME [RPM ...]` — GUI smoke-тест в docker (docs/gui-testing.md); после ALL-TESTS-PASSED при известной задаче (`TASKS` из одной задачи или `SHOT_TASK=N`) снимает окно приложения `gui-screenshot.sh --single` и регистрирует `screenshots.py add-shot` на карточку; `GUI_SHOT=0` — без снимка, неудачный снимок — только предупреждение.
 - `scripts/gui-screenshot.sh NAME --steps FILE --output DIR [--lang ru,en] [--backend x11|wayland] [--after-task N] [RPM ...]` — два изолированных прогона и склейка; формат шагов в docs/gui-testing.md.
   `--single [--steps FILE] [--packages "P ..."]` — один прогон (RPM, `--after-task`, `TASKS` или репозиторий) → `DIR/LANG.png`; без `--steps` шаги даёт `scripts/gui-screenshot-steps.py`: запуск `COMMAND` из gui-tests/NAME.py (иначе Exec его .desktop), ожидание видимого окна; нет окна — ненулевой код, без снимка.
 - `scripts/screenshots.py [--queue DIR] add --package P --task N --title T --before PNG --after PNG [--comparison PNG] [--bug N] [--upstream TITLE] [--pr URL]` — проверка PNG, хранение, история, связи с доской; `list` — индекс.
