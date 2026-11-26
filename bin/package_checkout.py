@@ -85,6 +85,15 @@ def synchronize(path, name, log):
     expected = rf'/(?:gears|srpms)/[{re.escape(name[0].lower() + name[0])}]/{re.escape(name)}\.git/?'
     if host not in ('git.altlinux.org', 'git.alt', 'gitery.altlinux.org', 'gitery') or not re.fullmatch(expected, remote_path):
         raise CheckoutError(f'gear is not the canonical ALT package repository: {remote}')
+    # a package that moved to src.rpm builds keeps a stale /gears repo (only old/sisyphus there): pull
+    # from /srpms instead (perl-SQL-Abstract 2026-11-26: `gpull -r gear` failed on the stale gear)
+    if '/gears/' in remote_path:
+        source = source_for(name)
+        if isinstance(source, dict) and source.get('source') == 'srpm':
+            srpms = remote.replace('/gears/', '/srpms/', 1)
+            print(f'[checkout] {name} is built from src.rpm: gear remote {remote} -> {srpms}', file=log, flush=True)
+            git(path, 'remote', 'set-url', 'gear', srpms)
+            remote = srpms
     before = git(path, 'rev-parse', 'HEAD')
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true')
     # A prepared update already built on gear/sisyphus needs no rebase: rebasing a merge of an
