@@ -10,7 +10,7 @@ Usage:
                                              agents to start now
   board-agents.py list                       running agents
   board-agents.py slots                      free places: AGENT_CONCURRENCY minus running agents
-  board-agents.py enqueue ID --description TEXT --prompt-file F [--package P ...] [--kind K]
+  board-agents.py enqueue ID --description TEXT --prompt-file F [--package P ...] [--kind K] [--continue JOB]
                           [--model sonnet|opus|haiku] [--type update|build|general-purpose|...]
                           [--first]          put an agent job into the queue (the prompt is stored in it);
                                              --first: to the head (direct requests of the user);
@@ -288,6 +288,10 @@ def main():
     enqueue.add_argument('--first', action='store_true', help='to the head of the queue (a direct request of the user)')
     enqueue.add_argument('--decision', help='board question (board-decision.py id) whose answer this job carries out: '
                          'the «В работе» row shows the question and the answer')
+    enqueue.add_argument('--continue', dest='continue_job', metavar='JOB',
+                         help='continue the Codex session of finished job JOB (a worker that stopped early): the prompt '
+                              'file is sent into that session; it must still be self-contained, a fresh session gets it '
+                              'when the old one cannot be resumed')
     nxt = sub.add_parser('next')
     nxt.add_argument('--json', action='store_true')
     nxt.add_argument('--max-start', type=int, help='available session worker slots, including review/research')
@@ -345,6 +349,14 @@ def main():
                      'use a new id')
         contract = dispatcher.contract(board_queue.execution_contract(job))
         job.update(contract=contract, role_text=Path(contract['role_file']).read_text())
+        if args.continue_job:
+            # NetworkManager-sstp (2026-11-26): a Codex worker ended its turn after five commands with
+            # «blocked: continue»; a fresh session re-reads everything, the old one keeps its context
+            session = dispatcher.session_from(directory, args.continue_job, job['prompt'])
+            if session:
+                job['session'] = session
+            else:
+                print(f'{args.id}: no session of {args.continue_job} to continue; a fresh session', file=sys.stderr)
         with board_ledger.ledger(directory) as tx:
             old = tx.job(args.id)
             if old and old.get('executor') == 'codex-cli' and old['state'] not in ('dropped',):
