@@ -199,7 +199,9 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
         if not agents.board_queue_health.tick(directory):
             board_event_execution.tick(directory)
     import board_ledger
-    queue = board_ledger.queue_rows(directory)
+    # a job waiting for its prerequisite task (branch send after the Sisyphus TESTED) is not startable: it must not
+    # wake the session every 10 min with «slot: ... take them» while `next` has nothing to start (2026-11-26)
+    queue = [job for job in board_ledger.queue_rows(directory) if agents.board_queue.ready(job)]
     running = board_ledger.agent_rows(directory)
     building = [job for job in queue if job.get('kind') not in agents.FREE_KINDS]
     free = 0 if agents.busy_host() else agents.limit() - len(agents.running(running))
