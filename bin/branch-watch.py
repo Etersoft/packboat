@@ -795,14 +795,14 @@ def newer_branches(branch):
 
 
 def dependency_allowed(task, dep, gita_rows, log=None):
-    """May TASK wait for DEP? Only for a task of a newer branch, and never into a cycle (roundcube
+    """May TASK wait for DEP? Only for a task of the same or a newer branch, and never into a cycle (roundcube
     2026-11-26: p11 #442460 waited for p10 #437759 and p10 for p11, so neither ever built)."""
     rows = {int(r['task']): r for r in gita_rows}
     mine, other = rows.get(int(task)), rows.get(int(dep))
     if not mine or not other:
         return True  # unknown (e.g. a committed Sisyphus task): girar answers «not found» itself
     reason = None
-    if other['branch'] not in newer_branches(mine['branch']):
+    if other['branch'] not in [mine['branch'], *newer_branches(mine['branch'])]:
         reason = f'{other["branch"]} is not newer than {mine["branch"]}'
     else:
         seen, todo = set(), [int(dep)]
