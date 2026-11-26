@@ -1243,7 +1243,7 @@ class Board:
         # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
         item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
         item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
-        covered = {r['package'] for r in shot_records if r['task'] == int(item['task'])}
+        covered = {r['package'] for r in screenshots.pairs(shot_records) if r['task'] == int(item['task'])}
         item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
                                        if w.split(':', 1)[0] not in covered]
 

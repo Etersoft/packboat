@@ -220,7 +220,7 @@ def new_package(line):
 
 
 def screenshot_warnings(card, queue):
-    covered = {r['package'] for r in screenshots.records(queue) if r['task'] == card['task']}
+    covered = {r['package'] for r in screenshots.pairs(screenshots.records(queue)) if r['task'] == card['task']}
     warnings = []
     for directory in card.get('dirs', []):
         path = Path(directory)
