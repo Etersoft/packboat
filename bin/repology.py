@@ -127,10 +127,25 @@ def packages(name, project=None):
     """(how, packages) for our package NAME: by its Sisyphus srcname, else NAME/PROJECT as the project name."""
     if project:
         return f'project {project}', by_project(project)
-    found = by_package(ALT_REPO, name)
-    if found:
-        return 'Sisyphus srcname', found
-    found = by_project(name.lower())
+    # both lookups at once (lav 2026-11-26: the Sisyphus srcname lookup timed out before the project one started);
+    # the srcname answer wins, the project one is used when it is empty or failed
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        ours, theirs = pool.submit(by_package, ALT_REPO, name), pool.submit(by_project, name.lower())
+        try:
+            found = ours.result()
+        except cache.Unavailable as error:
+            found, failed = [], error
+        else:
+            failed = None
+        if found:
+            return 'Sisyphus srcname', found
+        try:
+            found = theirs.result()
+        except cache.Unavailable:
+            if failed:
+                raise failed
+            raise
     return (f'project {name.lower()}', found) if found else ('not found', [])
 
 
