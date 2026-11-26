@@ -208,6 +208,10 @@ def prompt_for(job):
         'with exit 143/130 was cut by that limit: check the state it left before anything else.\n'
         # fonttools #442406/#442407, kubo #442426/#442427 (2026-11-26): `rpmbs -B -u` in backticks inside an
         # unquoted heredoc that appended to the history ran the submission a second time
+        # nfs-ganesha (2026-11-26): a worker asked to start someone else's powered-off VM 612 for its test
+        'VMs: never start, stop, change or log into a VM that is not yours (name without the lav- prefix), not even a '
+        'powered-off one that looks suitable; a VM stand is always your own linked clone of a template named '
+        'lav-PACKAGE-OS (docs/vm-testing.md), registered with board-stand.py. Prefer docker tests.\n'
         'Write files (history, notes) with a quoted heredoc (<<\'EOF\') or with python, never with an unquoted '
         '<<EOF: backticks and $(...) in the text run as commands there (a quoted `rpmbs -B -u` sent a duplicate '
         'girar task).\n'
