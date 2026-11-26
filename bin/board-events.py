@@ -52,6 +52,16 @@ SLOT_WAKE_MAX = 3600  # optional backoff applies only to unchanged queue reminde
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
 
 
+def neighbour_only(task):
+    """branch-watch.neighbour_failure(TASK): it failed only on girar's neighbour version check."""
+    try:
+        spec = importlib.util.spec_from_file_location('branch_watch', Path(__file__).with_name('branch-watch.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.neighbour_failure(task)
+    except Exception:  # an unreadable log keeps the ordinary «fix and resend»
+        return False
+
 def paths(directory):
     return directory / 'review-events.jsonl', directory / 'evidence/events-watch.json'
 
@@ -194,6 +204,12 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
     for t in new_failed:
         subs = ' '.join(sorted({(x.get('pkgname') or x.get('dir', '').rsplit('/', 1)[-1].removesuffix('.git'))
                                 for x in (t.get('subtasks') or {}).values() if isinstance(x, dict)} - {''}))
+        if t.get('repo') != 'sisyphus' and neighbour_only(t['id']):
+            # mediawiki p11 #442411 (2026-11-26): «fix and resend» sent the session to a log with nothing to fix
+            lines.append(f"failed: #{t['id']} {t.get('repo')} try {t['try']} FAILED ({subs}): only the neighbour version "
+                         'check (Sisyphus task not committed yet) - nothing to fix: branch-watch.py chain links it '
+                         'to the Sisyphus task (the board does it every 10 min)')
+            continue
         lines.append(f"failed: #{t['id']} {t.get('repo')} try {t['try']} FAILED ({subs}): read the log, fix and resend "
                      '(rework into the same task)')
     if new_failed:
