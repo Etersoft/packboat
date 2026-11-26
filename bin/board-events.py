@@ -39,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings  # noqa: E402
+import lavtomate_agent  # noqa: E402
 from jsonstore import locked  # noqa: E402
 
 # kinds the board completes itself: logged for history, nothing for the session to do
@@ -50,6 +51,26 @@ CHECK = 120      # s: how often the wait looks at the agent queue and silent age
 SLOT_WAKE = 600  # s: a free place in the agent queue wakes the session at most this often
 SLOT_WAKE_MAX = 3600  # optional backoff applies only to unchanged queue reminders
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
+
+
+def lavtomate_beat(directory):
+    """Keep the session's Lavtomate address online (it goes offline between the session's own calls) and
+    return a wake-up line when unread mail is waiting; told once per unread count."""
+    try:
+        beat = lavtomate_agent.heartbeat()
+    except Exception as error:  # Lavtomate down must never stop the watch over board events
+        print(f'lavtomate heartbeat: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+        return ''
+    if not beat:
+        return ''
+    name, unread = beat
+    told = state(directory).get('lavtomate_unread_told', 0)
+    if unread != told:
+        update(directory, lavtomate_unread_told=unread)
+    if unread > told:
+        return (f'lavtomate: {unread} unread message(s) for {name} - read them: agent_inbox as={name}, '
+                'answer or act, then start the wait again')
+    return ''
 
 
 def neighbour_only(task):
@@ -233,8 +254,14 @@ def agent_wakeups(directory, queue_slots=None, slot_backoff=False):
 def wait(directory, start, agent=None, queue_slots=None, slot_backoff=False):
     # the seen mark moves only with `seen N` after the events are handled: a restarted wait shows them again
     update(directory, pid=os.getpid(), heartbeat=now(), **({'agent': agent} if agent else {}))
-    checked = 0
+    checked = beat = 0
     while True:
+        if time.time() - beat > lavtomate_agent.BEAT:
+            beat = time.time()
+            mail = lavtomate_beat(directory)
+            if mail:
+                print(mail)
+                return 0
         found = events(directory, start)
         if found:
             # A concurrently appended event must not be acknowledged without being printed.
