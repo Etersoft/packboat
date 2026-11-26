@@ -4322,8 +4322,13 @@ function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowe
  const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
  const parentOf=t=>t.test_rebuild&&ids.has(parseInt(t.test_rebuild,10))?parseInt(t.test_rebuild,10)
   :(t.live||{}).state==='POSTPONED'?((t.live.depends||[]).map(x=>parseInt(x,10)).find(x=>ids.has(x)&&x!==parseInt(t.task,10))):undefined;
- shown.forEach(t=>{const p=parentOf(t);if(p)(kids[p]=kids[p]||[]).push(t)});
- const top=shown.filter(t=>!parentOf(t));
+ // nest under the topmost ancestor: a chain (p10 waits for p11, which waits for Sisyphus) stays visible,
+ // and a dependency cycle (p11 and p10 waiting for each other) puts its tasks on top instead of hiding them
+ const byId={};shown.forEach(t=>byId[parseInt(t.task,10)]=t);
+ const rootOf=t=>{const seen=new Set([parseInt(t.task,10)]);let p=parentOf(t),r;
+  while(p&&!seen.has(p)){seen.add(p);r=p;p=parentOf(byId[p])}return p?undefined:r};
+ shown.forEach(t=>{const r=rootOf(t);if(r)(kids[r]=kids[r]||[]).push(t)});
+ const top=shown.filter(t=>!rootOf(t));
  const html=top.length?top.map(t=>reviewCard(t)+((kids[t.task]||[]).length?`<div class="kids">${kids[t.task].map(k=>reviewCard(k)).join('')}</div>`:'')).join('')
   :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER||BFILTER?'Нет задач с этим отбором.':'Нет задач на согласование.'}</div>`;
  if(plain)$('#review').innerHTML=html;else patch($('#review'),html);
