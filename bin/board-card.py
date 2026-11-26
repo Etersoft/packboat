@@ -175,7 +175,7 @@ def main():
         packages, message, notes = task_packages(args.task)
         try:  # an existing card keeps its comment: the default text is only for a task without a card
             existing = any(int(t['task']) == args.task for t in __import__('board_store').read(
-                (Path(args.directory) if args.directory else settings.require_queue()) / 'review-board.json').get('tasks', []))
+                settings.queue_arg(args.directory) / 'review-board.json').get('tasks', []))
         except (OSError, ValueError):
             existing = False
         args.package = (args.package or []) + packages
@@ -191,7 +191,7 @@ def main():
         args.package = with_versions(args.task, args.package)
     if args.hide:  # the card is dropped: nothing of it is needed
         args.comment, args.level = args.comment or '', args.level or 'version'
-    directory = Path(args.directory) if args.directory else settings.require_queue()
+    directory = settings.queue_arg(args.directory)
     path = directory / 'review-board.json'
     try:
         args.source_warnings = [] if args.hide else source_warnings(args.task)

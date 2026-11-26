@@ -276,6 +276,19 @@ orders_file = SETTINGS.orders_file
 build_plan_file = SETTINGS.build_plan_file
 queues, latest_queue, update_queue = SETTINGS.queues, SETTINGS.latest_queue, SETTINGS.update_queue
 require_queue = SETTINGS.require_queue
+
+
+def queue_arg(directory):
+    """An explicit UPDATE_QUEUE argument, or the latest queue: a directory that is not a queue (no
+    review-board.json) exits - a stray positional made scripts write review-board.json into package
+    checkouts (taskflow, wine, 2026-11-26)."""
+    if not directory:
+        return require_queue()
+    path = Path(directory)
+    if not (path / 'review-board.json').exists():
+        sys.exit(f'{directory}: not an update queue (no review-board.json); an extra positional argument? '
+                 'omit it to use the current queue')
+    return path
 tmp_dir = SETTINGS.tmp_dir
 tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
 

@@ -53,8 +53,7 @@ def answered_ids(queue, source_event):
     return set((row or {}).get('answers') or [])
 
 def board_path(directory):
-    directory = directory or settings.require_queue()
-    return Path(directory) / 'review-board.json'
+    return settings.queue_arg(directory) / 'review-board.json'
 
 
 _LOCK = None
