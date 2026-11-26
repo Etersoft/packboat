@@ -206,6 +206,11 @@ def prompt_for(job):
         # at once, leaving an empty log
         'Plain `nohup CMD &` is killed together with your command. A command killed '
         'with exit 143/130 was cut by that limit: check the state it left before anything else.\n'
+        # fonttools #442406/#442407, kubo #442426/#442427 (2026-11-26): `rpmbs -B -u` in backticks inside an
+        # unquoted heredoc that appended to the history ran the submission a second time
+        'Write files (history, notes) with a quoted heredoc (<<\'EOF\') or with python, never with an unquoted '
+        '<<EOF: backticks and $(...) in the text run as commands there (a quoted `rpmbs -B -u` sent a duplicate '
+        'girar task).\n'
         'scripts/*.sh are bash scripts: run them directly (scripts/review-task.sh ...), never with python3; '
         'a SyntaxError from python3 on a .sh file is your invocation error, not a broken tool.\n'
         'Do not expand scope or commit girar tasks. Publication is forbidden except what authorized_actions\n'
