@@ -203,6 +203,7 @@ binary RPM целевой ветки также подходит; SRPM-файл�
 ## Скриншоты GUI
 
 - `scripts/gui-screenshot.sh NAME --steps FILE --output DIR [--lang ru,en] [--backend x11|wayland] [--after-task N] [RPM ...]` — два изолированных прогона и склейка; формат шагов в docs/gui-testing.md.
+  `--single [--steps FILE] [--packages "P ..."]` — один прогон (RPM, `--after-task`, `TASKS` или репозиторий) → `DIR/LANG.png`; без `--steps` шаги даёт `scripts/gui-screenshot-steps.py`: запуск `COMMAND` из gui-tests/NAME.py (иначе Exec его .desktop), ожидание видимого окна; нет окна — ненулевой код, без снимка.
 - `scripts/screenshots.py [--queue DIR] add --package P --task N --title T --before PNG --after PNG [--comparison PNG] [--bug N] [--upstream TITLE] [--pr URL]` — проверка PNG, хранение, история, связи с доской; `list` — индекс.
   `add-shot --package P --task N --title T --image PNG [--source gui-test]` — одиночный снимок запущенного приложения (файл `…-shot.png`, хеш в имени — повторный прогон не перезаписывает), карточка задачи показывает миниатюру со ссылкой на полный размер; предупреждение «GUI-исправление без скриншотов до/после» снимает только пара.
 - `scripts/screenshot-publish.py RECORD --target github|gitlab|bugzilla --number N [--repo OWNER/REPO] --output PLAN.json` — подготовка штатных lavtomate вызовов, без самостоятельной публикации.
