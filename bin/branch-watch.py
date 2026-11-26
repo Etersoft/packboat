@@ -777,6 +777,48 @@ def format_check(result):
 NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
 
 
+CERT_BASE = {'c11f1': 'p11', 'c10f2': 'p10', 'c10f1': 'p10', 'c9f2': 'p9'}
+
+
+def newer_branches(branch):
+    """Branches a task of BRANCH may wait for: the newer p-branches up to Sisyphus (a c-branch: its
+    p-branch and those above it)."""
+    chain, current = [], CERT_BASE.get(branch)
+    if current:
+        chain.append(current)
+    else:
+        current = branch
+    while current in NEWER_BRANCH:
+        current = NEWER_BRANCH[current]
+        chain.append(current)
+    return chain or ['sisyphus']
+
+
+def dependency_allowed(task, dep, gita_rows, log=None):
+    """May TASK wait for DEP? Only for a task of a newer branch, and never into a cycle (roundcube
+    2026-11-26: p11 #442460 waited for p10 #437759 and p10 for p11, so neither ever built)."""
+    rows = {int(r['task']): r for r in gita_rows}
+    mine, other = rows.get(int(task)), rows.get(int(dep))
+    if not mine or not other:
+        return True  # unknown (e.g. a committed Sisyphus task): girar answers «not found» itself
+    reason = None
+    if other['branch'] not in newer_branches(mine['branch']):
+        reason = f'{other["branch"]} is not newer than {mine["branch"]}'
+    else:
+        seen, todo = set(), [int(dep)]
+        while todo:
+            current = todo.pop()
+            if current == int(task):
+                reason = f'#{dep} already waits for #{task}'
+                break
+            if current not in seen:
+                seen.add(current)
+                todo += [int(x) for x in (rows.get(current) or {}).get('depends') or []]
+    if reason and log is not None:
+        log.append(f'gita deps {task} add {dep}: skipped, {reason}')
+    return not reason
+
+
 def above_newer_branch(name, evr, branch, gita_rows):
     """(refusal, task): a p-branch must not get a release newer than the next branch has (RDB) or gets from
     our open task there; refusal is why sending NAME EVR to BRANCH is refused (None when allowed), task is
@@ -890,7 +932,10 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         result = add_srpm(new, what, log) if kind == 'srpm' else run(['gita', 'add', str(new), kind, what], log)
         if result.returncode:
             return result.returncode, new, log
+    rows = gita_rows + [{'task': new, 'branch': branch, 'depends': []}] if into is None else gita_rows
     for task in sorted(deps):
+        if not dependency_allowed(new, task, rows, log):
+            continue
         result = run(['gita', 'deps', str(new), 'add', str(task)], log)
         # the Sisyphus task got committed meanwhile («task #N not found»): nothing to wait for
         if result.returncode and 'not found' not in result.stdout + result.stderr:
@@ -1035,7 +1080,8 @@ def chain(records, gita_rows, done=None, dry_run=False):
         if not missing or (row['state'] == 'FAILED' and not neighbour_failure(row['task'])):
             continue
         log = []
-        commands = [['gita', 'deps', str(row['task']), 'add', str(t)] for t in missing]
+        commands = [['gita', 'deps', str(row['task']), 'add', str(t)] for t in missing
+                    if dependency_allowed(row["task"], t, gita_rows, log)]
         commands.append(['gita', 'run', str(row['task'])] + (['-m', row['message']] if row.get('message') else []))
         rc = 0
         for command in commands:
@@ -1112,6 +1158,8 @@ def resync(task, gita_rows, dry_run=False):
     if not deps and not any(p['newer'] for p in record['packages']):
         return 0, log + ['nothing stale']
     for dep in sorted(deps):
+        if not dependency_allowed(task, dep, gita_rows, log):
+            continue
         if dry_run:
             log.append(f'gita deps {task} add {dep}')
         else:
