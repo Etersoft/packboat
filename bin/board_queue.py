@@ -66,7 +66,12 @@ def execution_contract(job):
     build = kind in ('build', 'update')
     packages = job.get('packages', [])
     if build and len(packages) != 1:
-        raise ValueError('Package jobs require exactly one package')
+        # an update of a package group (package_groups.py) may cover the other members of the first
+        # package's group: the group rules want them in one girar task (matrix-synapse + MAS, order #233)
+        import package_groups
+        if not (kind == 'update' and packages
+                and set(packages[1:]) <= package_groups.partners(packages[0], required=False)):
+            raise ValueError('Package jobs require exactly one package (or members of one package group for update)')
     cwd = settings.path('PACKAGE_ROOT') if build else root
     spec = dict(id=job['id'], description=job['description'], cwd=str(cwd),
                 role_file=str(root / '.claude/agents' / (roles[kind] + '.md')),
