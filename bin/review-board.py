@@ -4188,7 +4188,7 @@ body.noauth textarea,body.noauth #addname{opacity:.5;cursor:not-allowed}
 .card.bwait{opacity:.7;border-left:4px solid var(--ok)}.card.bwait .bw{font-weight:600;margin-bottom:6px;color:var(--ok)}
 .card.ingroup .igroup{filter:none;font-weight:600;margin-bottom:6px}
 body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,body.noauth #gcommit,body.noauth .bw button,body.noauth #mybugs button.fix{opacity:.45;pointer-events:none}
-.decision.busy{opacity:.55;cursor:progress}.decision.busy *{cursor:progress}.decision .comment{white-space:pre-wrap;margin:4px 0}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.decision.busy{opacity:.55;cursor:progress}.decision.busy *{cursor:progress}.decision .comment{white-space:pre-wrap;margin:4px 0}.decision .comment.md{white-space:normal}.decision textarea{min-height:44px;margin:8px 0 0}.decision .opts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .groupbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;font-size:14px}.card .sel{width:18px;height:18px;margin:0 2px 0 0;vertical-align:-3px;cursor:pointer}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.15);display:none;white-space:pre-wrap}
 .legend{display:flex;gap:8px;flex-wrap:wrap}
@@ -4655,7 +4655,9 @@ async function groupCommit(btn){const list=[...SEL].sort();
 // a task without a card on the board (another user's task) links straight to girar
 const hasCard=n=>[...((LASTS||{}).review||[]),...((LASTS||{}).in_work||[])].some(t=>parseInt(t.task,10)===+n)||ARCH().has(+n);
 const refLinks=s=>esc(s).replace(/#(\d{4,6})\b/g,(m,n)=>n.length===6?(hasCard(n)?`<a href="/review#card-${n}" onclick="return goCard(${n})" title="карточка задачи">${m}</a>`:`<a href="${TASKURL}${n}/" target="_blank" title="задача в girar (карточки на доске нет)">${m}</a>`):`<a href="https://bugzilla.altlinux.org/${n}" target="_blank" title="баг ALT Bugzilla">${m}</a>`);
-function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="rework decision"><b>Требуется решение: ${refLinks(d.title)}</b>${d.source_event?` · <a href="/events#blocked">событие</a>`:''}${d.source_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.source_job)}">исходная попытка</a>`:''}${d.diagnostic_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.diagnostic_job)}">проверка</a>`:''} · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment">${refLinks(d.text||'')}</div>
+// decision texts are markdown: render them with the history renderer, flat (## sections as plain headings)
+const mdHtml=s=>{try{return HX.parse(String(s).replace(/^## /gm,'### '),{has:hasCard},false)}catch(e){return refLinks(s)}};
+function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="rework decision"><b>Требуется решение: ${refLinks(d.title)}</b>${d.source_event?` · <a href="/events#blocked">событие</a>`:''}${d.source_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.source_job)}">исходная попытка</a>`:''}${d.diagnostic_job?` · <a href="/agent-logs?job=${encodeURIComponent(d.diagnostic_job)}">проверка</a>`:''} · ${esc((d.at||'').replace('T',' ').slice(0,16))}<div class="comment md">${mdHtml(d.text||'')}</div>
   <div class="opts">${(d.options||[]).map((o,i)=>`<button ${i===0?'class="primary" title="рекомендация"':''} onclick="decide('${esc(d.id)}',this.dataset.o,this)" data-o="${esc(o)}">${esc(o)}</button>`).join('')}<button class="dsend" onclick="decide('${esc(d.id)}','',this)" title="Ctrl+Enter">Ответить комментарием</button></div>
   <textarea id="${inCard?'dtc':'dt'}-${esc(d.id)}" ${document.body.classList.contains('noauth')?'disabled title="нужен вход через Kerberos"':''} placeholder="Комментарий или свой вариант… (Ctrl+Enter — отправить)"></textarea></div>`}
 function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).state||'';
@@ -4785,6 +4787,8 @@ const HX=(()=>{
  function inl(raw,K){
   toks=[];let s=E(raw);
   s=s.replace(/`([^`]+)`/g,(m,c)=>stash(`<code>${c}</code>`));
+  // [label](url): an absolute link becomes an anchor, a relative one (a repo path) just its label
+  s=s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g,(m,t,u)=>/^https?:\/\//.test(u)?stash(`<a class="hu-link" href="${u.replace(/&amp;/g,'&').replace(/&/g,'&amp;')}" target="_blank" rel="noopener">${t}</a>`):t);
   s=s.replace(/https?:\/\/[^\s<>\u0001]+/g,u=>{let t='';for(;;){const m=u.match(/(&quot;|[.,;:!?\]»'])$/)||(!u.includes('(')&&u.match(/\)$/));if(!m)break;t=m[0]+t;u=u.slice(0,-m[0].length)}
    const g=u.match(/^https?:\/\/github\.com\/([^\/]+\/[^\/]+)\/(?:pull|issues)\/(\d+)/);const lab=g?g[1]+'#'+g[2]:u.replace(/^https?:\/\//,'');
    return stash(`<a class="hu-link" href="${u.replace(/&amp;/g,'&').replace(/&/g,'&amp;')}" target="_blank" rel="noopener">${lab}</a>`)+t});
