@@ -300,8 +300,10 @@ def prepare(spec, log):
     if spec.get('sandbox') != 'workspace-write' or 'package-build' not in spec.get('authorized_actions', []):
         return None
     packages = spec.get('packages', [])
-    if len(packages) != 1 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', packages[0]):
-        raise CheckoutError('Package bootstrap requires exactly one safe package name')
+    # a group update (board_queue.execution_contract) lists the group members after the main package:
+    # the cwd is the main package's checkout, the worker reaches the others by dirs_search
+    if not packages or not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', str(p)) for p in packages):
+        raise CheckoutError('Package bootstrap requires safe package names')
     name = packages[0]
     root = settings.path('PACKAGE_ROOT')
     if not root or not root.is_dir():
