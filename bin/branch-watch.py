@@ -932,9 +932,9 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
         result = add_srpm(new, what, log) if kind == 'srpm' else run(['gita', 'add', str(new), kind, what], log)
         if result.returncode:
             return result.returncode, new, log
-    rows = gita_rows + [{'task': new, 'branch': branch, 'depends': []}] if into is None else gita_rows
+    known = gita_rows + [{'task': new, 'branch': branch, 'depends': []}] if into is None else gita_rows
     for task in sorted(deps):
-        if not dependency_allowed(new, task, rows, log):
+        if not dependency_allowed(new, task, known, log):
             continue
         result = run(['gita', 'deps', str(new), 'add', str(task)], log)
         # the Sisyphus task got committed meanwhile («task #N not found»): nothing to wait for
