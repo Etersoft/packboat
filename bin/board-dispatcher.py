@@ -477,6 +477,11 @@ def supervise(path, lock_fd, executable):
                 return 0
         host_env.refresh(max_age=0)
         env = dict(os.environ, PACKBOAT_JOB=path.name)  # board-decision.py add links its questions to this job
+        if not env.get('TMPDIR'):
+            # the systemd user service has no login TMPDIR; workers must stop without one (global CLAUDE.md)
+            private = Path('/tmp/.private') / (os.environ.get('USER') or Path.home().name)
+            if private.is_dir() and os.access(private, os.W_OK):
+                env['TMPDIR'] = str(private)
         with (path / 'prompt.txt').open() as prompt, (path / 'events.jsonl').open('w') as events, \
                 (path / 'stderr.log').open('w') as errors:
             try:
