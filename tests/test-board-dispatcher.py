@@ -198,13 +198,15 @@ class DispatcherTest(unittest.TestCase):
             argv = dispatcher.argv_for({'contract': spec}, self.path, str(self.fake))
             self.assertIn('--skip-git-repo-check', argv)
             self.assertEqual(argv[argv.index('--sandbox') + 1], 'workspace-write')
-            self.assertFalse({'--dangerously-bypass-approvals-and-sandbox',
-                              '--dangerously-bypass-hook-trust', '--ignore-rules',
+            self.assertFalse({'--dangerously-bypass-approvals-and-sandbox', '--ignore-rules',
                               '--ignore-user-config'} & set(argv))
+            # the rpmbs guard hooks run without TUI trust (lav, board codex-hooks-trust)
+            self.assertIn('--dangerously-bypass-hook-trust', argv)
             self.assertEqual(argv[argv.index('--add-dir') + 1], str(SCRIPT.parent.parent))
             self.assertEqual(argv.count('--add-dir'), 1)
             generic = dispatcher.argv_for({'contract': self.spec}, self.path, str(self.fake))
             self.assertNotIn('--skip-git-repo-check', generic)
+            self.assertIn('--dangerously-bypass-hook-trust', generic)
             self.assertNotIn('--add-dir', generic)
             readonly = dispatcher.argv_for({'contract': dict(spec, sandbox='read-only')}, self.path, str(self.fake))
             self.assertNotIn('--add-dir', readonly)

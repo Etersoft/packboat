@@ -407,9 +407,12 @@ def argv_for(job, path, executable):
                 seen.add(directory)
     # A missing checkout is cloned under the configured root, which need not be Git.
     # This flag changes only the repository-presence check, never sandbox/approval policy.
-    root_flags = ['--skip-git-repo-check'] if (
+    # ~/.codex/hooks.json holds only our rpmbs guards (scripts/codex-hooks-sync.py); persisted trust is per
+    # file hash and needs the TUI, so the workers run them without it (lav, board codex-hooks-trust, 2026-11-27)
+    hook_flags = ['--dangerously-bypass-hook-trust']
+    root_flags = hook_flags + ['--skip-git-repo-check'] if (
         'package-build' in spec.get('authorized_actions', []) and package_root
-        and Path(spec['cwd']).resolve() == package_root.resolve()) else []
+        and Path(spec['cwd']).resolve() == package_root.resolve()) else hook_flags
     # Explicit opt-in only: automatic review retains workspace-write and conflicts
     # with --sandbox in Codex. Never infer this policy from package authorization.
     permission_flags = ['--approve-for-me'] if approval_routing(spec) == 'automatic-review' else [
