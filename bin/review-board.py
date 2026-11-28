@@ -2514,6 +2514,7 @@ class Board:
                             'days': DONE_DAYS, 'max': DONE_SHOWN}
                            for status in sorted(groups, key=lambda st: order.index(st) if st in order else 99)],
                 'refresh': {'last_success': state.get('last_success'), 'error': state.get('error'),
+                            'skipped': state.get('skipped') or [],
                             'running': getattr(self, 'refreshing', False) or state.get('running', False)}}
 
     # top level only: bundled/vendored trees carry their own *.patch files
@@ -5075,7 +5076,7 @@ function qmatch(i,f){return !f||[i.name,i.for?'за '+i.for:'',i.reason,i.catego
 function hl(t,f){t=esc(t);if(!f)return t;const k=t.toLowerCase().indexOf(f);return k<0?t:t.slice(0,k)+'<mark>'+t.slice(k,k+f.length)+'</mark>'+t.slice(k+f.length)}
 function renderQueue(){if(!QDATA)return;const f=QF.trim().toLowerCase();
  $('#qmode').innerHTML=ownChips('q',QDATA.groups.flatMap(g=>g.items));const q={...QDATA,groups:QDATA.groups.map(g=>({...g,items:g.items.filter(i=>ownIn('q',i))}))};
- const rf=q.refresh||{};$('#qrefresh').innerHTML=(rf.running?'<span class="spin"></span>обновляется… ':'')+'манифест: '+esc((rf.last_success||'—').replace('T',' ').slice(0,16))+(rf.error?' · <span class="bad" title="'+esc(rf.error)+'">ошибка</span>':'')+' <button class="sm" onclick="refreshManifest(this)" title="Пересобрать манифест очереди сейчас (RDB: watch, версии, ACL, задачи; может занять десятки минут)">Обновить манифест</button>';
+ const rf=q.refresh||{};$('#qrefresh').innerHTML=(rf.running?'<span class="spin"></span>обновляется… ':'')+'манифест: '+esc((rf.last_success||'—').replace('T',' ').slice(0,16))+(rf.error?' · <span class="bad" title="'+esc(rf.error)+'">ошибка</span>':'')+((rf.skipped||[]).length?' · <span style="color:#a60" title="'+esc(rf.skipped.join('\n'))+'">пропущено: '+rf.skipped.length+'</span>':'')+' <button class="sm" onclick="refreshManifest(this)" title="Пересобрать манифест очереди сейчас (RDB: watch, версии, ACL, задачи; может занять десятки минут)">Обновить манифест</button>';
  const groups=q.groups.map(g=>({...g,items:g.items.filter(i=>qmatch(i,f))})).filter(g=>!f||g.items.length);
  const total=q.groups.reduce((n,g)=>n+g.items.length,0),shown=groups.reduce((n,g)=>n+g.items.length,0);
  $('#qtitle').textContent='Очередь обновлений · '+(f?shown+' из '+total:total);

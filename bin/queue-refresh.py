@@ -74,6 +74,9 @@ def refresh(directory):
                      synced=[line for line in sync.stdout.splitlines() if line][:50])
     else:
         state['error'] = (queue.stderr or queue.stdout).strip()[-1000:]
+    # packages the refresh went past (e.g. RDB has nothing for them yet): the board shows them, the rest of
+    # the queue is refreshed anyway (lav 2026-11-28: «идти мимо и только подсвечивать проблему»)
+    state['skipped'] = [line for line in (queue.stderr or '').splitlines() if line.endswith(', skipped')][:50]
     state['running'] = False
     save_state(directory, state)
     return queue.returncode

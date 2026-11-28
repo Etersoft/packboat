@@ -171,7 +171,10 @@ def refresh_inputs(directory, nickname, specs, selected=None, also_for=None):
         tasks = tasks_found[name] or {'length': 0, 'tasks': []}  # find_tasks answers 404 when none match
         if not isinstance(current, dict) or not isinstance(current.get('versions'), list) \
                 or not isinstance(tasks.get('tasks'), list):
-            raise ValueError(f'{name}: incomplete RDB response')
+            # one package RDB has nothing for (cowrie: built only in our TESTED task, not in Sisyphus yet)
+            # must not stop the refresh of the whole queue (it failed for a day, 2026-11-27..28)
+            print(f'{name}: incomplete RDB response, skipped', file=sys.stderr)
+            continue
         if tasks['length'] >= 10000:
             raise ValueError(f'{name}: task response may be truncated')
         results.append((name, current, tasks))
