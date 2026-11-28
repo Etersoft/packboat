@@ -31,6 +31,8 @@ import json
 import os
 import re
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -42,6 +44,7 @@ import settings  # noqa: E402
 FINAL = ('DONE', 'DELETED')
 FOREIGN_OPEN = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTING', 'FAILING', 'TESTED', 'EPERM')
 STALE_FAILED = timedelta(days=14)  # an older FAILED task is history (cleaner/reminder tasks repeat weekly)
+_OPEN_MEMO = {}  # branch -> (monotonic time, cache file mtimes, index): open_tasks()
 ABANDONED = timedelta(days=60)  # a foreign task not built for this long is abandoned, not work in progress
 QUEUE_BUSY = ('in-progress', 'built', 'needs-review', 'tested', 'pending')
 ORDER_OPEN = ('requested', 'working', 'attached', 'waiting', 'needs-user')
@@ -118,11 +121,26 @@ def open_tasks(branch='sisyphus'):
     The board asked taskoteka once per package of every card instead: thousands of requests an hour (2026-11-12)."""
     import cache
     from altrepo_sync import taskoteka
-    tasks = []
-    for state in FOREIGN_OPEN:  # taskoteka takes one state per request (a repeated state= keeps the last only)
-        tasks += cache.cached('taskoteka-open', f'{branch}-{state}',
-                              lambda state=state: taskoteka('get', '/tasks', {'state': state, 'repo': branch}),
-                              ttl=600, stale=True) or []
+    # the board asks once per package of every card (70+ times a build): the index is kept while the cached
+    # answers stay the same files, for a minute (a stale answer is refetched after it)
+    def stamps():
+        result = []
+        for state in FOREIGN_OPEN:
+            try:
+                result.append(cache.path_of('taskoteka-open', f'{branch}-{state}').stat().st_mtime)
+            except OSError:
+                result.append(None)
+        return tuple(result)
+    memo = _OPEN_MEMO.get(branch)
+    if memo and memo[1] == stamps() and time.monotonic() - memo[0] < 60:
+        return memo[2]
+
+    def fetch(state):  # taskoteka takes one state per request (a repeated state= keeps the last only)
+        return cache.cached('taskoteka-open', f'{branch}-{state}',
+                            lambda: taskoteka('get', '/tasks', {'state': state, 'repo': branch}),
+                            ttl=600, stale=True) or []
+    with ThreadPoolExecutor(len(FOREIGN_OPEN)) as pool:  # a cold board fetched the states one by one: 14 s
+        tasks = [task for answer in pool.map(fetch, FOREIGN_OPEN) for task in answer]
     index = {}
     for task in tasks:
         subs = task.get('subtasks') or []
@@ -138,6 +156,7 @@ def open_tasks(branch='sisyphus'):
                 'try': task.get('try'), 'test_only': bool(task.get('test_only')), 'subtasks': len(subs),
                 'kinds': sorted(types), 'message': task.get('message') or '',
                 'time': task.get('build_time') or task.get('created') or ''})
+    _OPEN_MEMO[branch] = (time.monotonic(), stamps(), index)
     return index
 
 
