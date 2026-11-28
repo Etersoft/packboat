@@ -7,6 +7,9 @@ ConditionHost=@HOST@
 [Service]
 WorkingDirectory=@REPO@
 Environment=PATH=@PATH@
+# glibc gives each thread its own malloc arena and never returns their freed pages: the request
+# threads of the board grew 145 arenas and 2.5 GB (lav 2026-11-28); two arenas are enough
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/usr/bin/python3 @REPO@/scripts/review-board.py
 # always: a SIGTERM from outside (kill PID) exits 0 and must not leave the board down;
 # systemctl stop still stops it for good
