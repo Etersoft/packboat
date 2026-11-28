@@ -3,7 +3,7 @@
 
   rdeps-task.py create MAIN [--runtime-only|--build-only] [--sample N] [--dry-run] [--force] [--queue UPDATE_QUEUE]
       new Sisyphus task: the gear subtasks of MAIN (same repos and tags) + `rebuild NAME` for each
-      package that depends on MAIN's packages (scripts/package-rdeps.py: BuildRequires and Requires;
+      package that depends on MAIN's packages (bin/package-rdeps.py: BuildRequires and Requires;
       @norebuild ACL users skipped), started test-only with the message "test rebuild".
       More than RDEPS_TASK_MAX consumers (settings, default 100; perl-podlators has ~1000) is refused
       with exit code 5 unless --force: that is a decision for the user, not a button press.
@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'bin'))
 import netlog  # noqa: E402
 import settings  # noqa: E402
 from jsonstore import locked  # noqa: E402
@@ -35,7 +35,7 @@ MESSAGE = 'test rebuild'
 
 
 def rdeps_module():
-    spec = importlib.util.spec_from_file_location('package_rdeps', ROOT / 'scripts/package-rdeps.py')
+    spec = importlib.util.spec_from_file_location('package_rdeps', ROOT / 'bin/package-rdeps.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

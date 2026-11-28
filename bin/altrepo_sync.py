@@ -9,7 +9,7 @@
 
 altrepo is asynchronous (aiohttp). One event loop runs in a daemon thread with one client session
 per process, so synchronous calls reuse connections (also from several threads of the board).
-Requests are written to the netlog (scripts/netlog.py) through an aiohttp trace hook.
+Requests are written to the netlog (bin/netlog.py) through an aiohttp trace hook.
 RDB requests share one semaphore (ALTREPO_CONCURRENCY, default 4), are spaced ALTREPO_INTERVAL s apart
 (default 0.15: RDB answers 429 above ~8 requests/s after a short burst) and are retried on 429 (waits
 15/30/45 s), 5xx, network errors and timeouts; 404 gives None.
@@ -199,7 +199,7 @@ def taskoteka(method, *args, timeout=60, **kwargs):
 
 
 def versions(names, ttl=...):
-    """{name: RDB source_package_versions answer (None for 404)} through scripts/cache.py ('rdb-versions',
+    """{name: RDB source_package_versions answer (None for 404)} through bin/cache.py ('rdb-versions',
     10 min unless TTL): cached answers are reused, the missing ones fetched together; a name RDB fails on
     keeps its last answer, or is left out."""
     import cache

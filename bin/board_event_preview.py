@@ -11,7 +11,10 @@ import settings
 from jsonstore import locked
 from board_dispatcher_service import journal_json, journal_usage, now
 
-REPO = Path(__file__).resolve().parent.parent
+# the instructions and the working directory of the workers (alt-packaging-agents: .claude/agents, docs/instructions);
+# the board's own scripts are BIN
+REPO = settings.agents_dir()
+BIN = Path(__file__).resolve().parent
 ACTIONS = {'specialist', 'wait', 'needs-input'}
 SPECIALISTS = {'none', 'build', 'update', 'review', 'soname', 'coordinator'}
 CONSTRAINTS = (
@@ -58,7 +61,7 @@ def constraints(event):
 
 
 def module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, REPO / 'scripts' / filename)
+    spec = importlib.util.spec_from_file_location(name, BIN / filename)
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result

@@ -14,8 +14,8 @@ Every task sent to girar for review needs a card: without it the task is only
 in "Остальные задачи", the queue does not learn about it (queue-sync-tasks.py
 reads the cards) and the package stays "built"/"in progress". The card is
 replaced when the task is already on the board. --history defaults to the
-package names. Then run scripts/queue-sync-tasks.py. A package built in Sisyphus
-from src.rpm (scripts/package-source.py) but sent from git is marked on the card
+package names. Then run bin/queue-sync-tasks.py. A package built in Sisyphus
+from src.rpm (bin/package-source.py) but sent from git is marked on the card
 and the exit code is 3: resend it with rpmbs -B -a TASK -S. A task the user put on hold
 and that must not show up as "Карточка не заведена": --hide (drops the card).
 """
@@ -34,11 +34,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
-screenshots = settings.stapel_import('screenshots.py')  # packboat-stapel (STAPEL_DIR)
+import stapel_data  # noqa: E402 - screenshots and package tests of packboat-stapel: data only
+OWN_REPOS = {ROOT, settings.agents_dir(), settings.stapel_dir()}  # the board's and its agents' repositories
 
 
 def source_warnings(task):
-    """Packages built in Sisyphus from src.rpm (scripts/package-source.py) but sent to TASK from git."""
+    """Packages built in Sisyphus from src.rpm (bin/package-source.py) but sent to TASK from git."""
     import importlib.util
     from girar_tasks import task_full
     spec = importlib.util.spec_from_file_location('package_source', Path(__file__).resolve().parent / 'package-source.py')
@@ -220,12 +221,14 @@ def new_package(line):
 
 
 def screenshot_warnings(card, queue):
-    covered = {r['package'] for r in screenshots.pairs(screenshots.records(queue)) if r['task'] == card['task']}
+    covered = {r['package'] for r in stapel_data.screenshot_pairs(stapel_data.screenshots(queue))
+               if r['task'] == card['task']}
+    index = stapel_data.tests_index()
     warnings = []
     for directory in card.get('dirs', []):
         path = Path(directory)
         name = path.name
-        gui = (settings.stapel_dir() / 'tests/gui' / (name + '.py')).is_file()
+        gui = (stapel_data.specific_test(name, index) or ('',))[0] == 'gui'
         tracked = subprocess.run(['git', '-C', directory, 'ls-files'], capture_output=True, text=True)
         gui = gui or any(f.endswith('.desktop') for f in tracked.stdout.splitlines())
         if not gui or name in covered:
@@ -243,12 +246,14 @@ def screenshot_warnings(card, queue):
     return warnings
 
 
-def diff_level(line, dirs):
-    """The level the packaging diff of «NAME OLD -> NEW» needs at least, as update-facts.py decides it:
-    'rework' (big spec diff touching BuildRequires/%files/Patch/Source, or a broken commit structure),
+def diff_level(line, dirs, queue=None):
+    """The level the packaging diff of «NAME OLD -> NEW» needs at least, as update-facts.py of alt-packaging-agents
+    decided it: 'rework' (big spec diff touching BuildRequires/%files/Patch/Source, or a broken commit structure),
     'spec' (any spec change besides Version/Release, or commits besides import + spec), else 'version'.
-    None when unknown (no checkout, no tag of OLD). An agent may not call such an update «simple»
-    (python3-module-cliff #438794: three patches dropped, .gear/rules changed, card said «простое обновление»)."""
+    Read from the facts it saved (`update-facts.py PKGDIR BASE --queue UPDATE_QUEUE`: evidence/facts/NAME.json) for
+    the current HEAD of the checkout; None when unknown (no checkout, no facts or facts of another commit).
+    An agent may not call such an update «simple» (python3-module-cliff #438794: three patches dropped,
+    .gear/rules changed, card said «простое обновление»)."""
     match = re.match(r'(\S+)\s+(\S+)\s*->', line)
     if not match:
         return None
@@ -256,14 +261,17 @@ def diff_level(line, dirs):
     directory = next((d for d in dirs if Path(d).name == name), None) or settings.package_dir(name)
     if not directory:
         return None
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('update_facts', ROOT / 'scripts/update-facts.py')
-    facts = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(facts)
-        diff = facts.spec_diff_facts(facts.spec_at(directory, old, name), facts.spec_at(directory, 'HEAD', name))
-        commits = facts.commits_facts(directory, old, 'HEAD')
-    except Exception:
+        facts = json.loads((Path(queue or settings.require_queue()) / 'evidence/facts' / f'{name}.json').read_text())
+        head = subprocess.run(['git', '-C', str(directory), 'rev-parse', 'HEAD'], capture_output=True,
+                              text=True).stdout.strip()
+    except (OSError, ValueError, SystemExit):
+        return None
+    if not head or not head.startswith(str(facts.get('head') or '-')) or \
+            not str(facts.get('old') or '').split(':')[-1].startswith(old.split(':')[-1].split('-alt')[0]):
+        return None
+    diff, commits = facts.get('spec_diff') or {}, facts.get('commits') or {}
+    if diff.get('error') or commits.get('error'):
         return None
     if diff.get('heavy') or commits.get('structure_broken'):
         return 'rework'
@@ -281,9 +289,9 @@ def update_card(board, args):
     args.dir = [str(Path(d).resolve()) for d in args.dir]
     # the board's own repository (an agent passes it when it adds a package test there) is not a package:
     # «Diff коммита» would show the board's last commit
-    for d in [d for d in args.dir if Path(d) == ROOT]:
+    for d in [d for d in args.dir if Path(d) in OWN_REPOS]:
         print(f'WARNING: --dir {d} is the board repository, not a package checkout: dropped', file=sys.stderr)
-    args.dir = [d for d in args.dir if Path(d) != ROOT]
+    args.dir = [d for d in args.dir if Path(d) not in OWN_REPOS]
     # «Diff коммита» needs package checkouts: a group directory (dotnet/9.0) or a non-git path shows nothing
     for d in [d for d in args.dir if not (Path(d) / '.git').exists()]:
         print(f'WARNING: --dir {d} is not a git checkout of a package: «Diff коммита» will be empty; '
@@ -291,10 +299,14 @@ def update_card(board, args):
     if args.level in ('version', 'spec'):  # the diff decides the floor, not the agent's word
         order = ('version', 'spec', 'rework')
         for line in args.package:
-            floor = diff_level(line, args.dir)
+            floor = diff_level(line, args.dir, args.screenshot_queue)
+            if not floor and re.match(r'\S+\s+\S+\s*->', line):
+                print(f'WARNING: {line}: no update-facts evidence for the current HEAD, level {args.level} is unchecked: '
+                      f'run update-facts.py PKGDIR BASE --queue {args.screenshot_queue} (alt-packaging-agents) '
+                      'and this command again', file=sys.stderr)
             if floor and order.index(floor) > order.index(args.level):
                 print(f'WARNING: {line}: level {args.level} -> {floor}: the packaging diff is more than '
-                      f'{"a version bump" if args.level == "version" else "spec fixes"} (scripts/update-facts.py)',
+                      f'{"a version bump" if args.level == "version" else "spec fixes"} (update-facts.py of alt-packaging-agents)',
                       file=sys.stderr)
                 args.level = floor
     card = {'task': args.task, 'packages': args.package, 'dirs': args.dir, 'level': args.level,
@@ -315,7 +327,7 @@ def update_card(board, args):
             card['level'] = 'new'  # a reworked new package is still a new package
         names = {line.split()[0] for line in card['packages']}
         card['packages'] =[line for line in old.get('packages', []) if line.split()[0] not in names] + card['packages']
-        card['dirs'] = [d for d in dict.fromkeys(old.get('dirs', []) + card['dirs']) if Path(d) != ROOT]
+        card['dirs'] = [d for d in dict.fromkeys(old.get('dirs', []) + card['dirs']) if Path(d) not in OWN_REPOS]
         card['history'] = list(dict.fromkeys(old.get('history', []) + card['history']))
         if old.get('comment') and card['comment'] not in old['comment']:  # each package adds its note
             card['comment'] = old['comment'] + '\n\n' + card['comment']

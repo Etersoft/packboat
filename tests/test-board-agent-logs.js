@@ -20,7 +20,7 @@ elements['log-file'].value = 'events.jsonl'; elements['log-live'].checked = true
 const timers = [], requests = [];
 let content = Buffer.from('<script>unsafe()</script> Привет\n{"partial":');
 let identity = '1:2', status = 200, chunkSize = 29;
-vm.runInNewContext(fs.readFileSync(__dirname + '/board-static/agent-logs.js', 'utf8'), {
+vm.runInNewContext(fs.readFileSync(__dirname + '/../web/agent-logs.js', 'utf8'), {
   document: {getElementById: id => elements[id], createElement: tag => new Element(tag)}, location: {search: '?job=test'},
   URLSearchParams, AbortSignal, TextDecoder, TextEncoder, Uint8Array, atob,
   fetch: async (url, options) => {
@@ -99,6 +99,6 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(elements['log-content'].textContent, '');
   status = 403; await elements['log-next'].onclick();
   assert.match(elements['log-status'].textContent, /Kerberos/);
-  assert.doesNotMatch(fs.readFileSync(__dirname + '/board-static/agent-logs.js', 'utf8'), /innerHTML/);
+  assert.doesNotMatch(fs.readFileSync(__dirname + '/../web/agent-logs.js', 'utf8'), /innerHTML/);
   console.log('Full logs: formatted cards, grouped items, expanded output, raw toggle, safe text, UTF-8, partial JSONL, live append, bounded memory, navigation, replacement and errors passed');
 })().catch(error => {console.error(error); process.exitCode = 1;});

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Logging shim for external tools (eget, ssh): runs the real binary found after scripts/bin in PATH
+# Logging shim for external tools (eget, ssh): runs the real binary found after bin/netlog in PATH
 # and appends {at, who, tool, target, ms, rc} to ~/.cache/alt-packaging-agents/netlog.jsonl.
 tool=$(basename "$0")
 self=$(cd "$(dirname "$0")" && pwd)

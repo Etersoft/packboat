@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Report on the external request log (scripts/netlog.py, ~/.cache/alt-packaging-agents/netlog.jsonl).
+"""Report on the external request log (bin/netlog.py, ~/.cache/alt-packaging-agents/netlog.jsonl).
 
 Usage: netlog-report.py [--hours N] [--top N] [--who NAME] [--raw]
 

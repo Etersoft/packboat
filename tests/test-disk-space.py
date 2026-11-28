@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Free-space display and admission must agree on TMPDIR and threshold."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import os
 import unittest
 from unittest.mock import patch

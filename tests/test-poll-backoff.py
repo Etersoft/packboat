@@ -2,6 +2,7 @@
 """Offline checks: polls and cached answers back off while nothing changes and come back on user activity
 (lav 2026-11-12: «если изменений нет, удваивай интервал… сбросить по активности пользователя»)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import os
 from pathlib import Path
 import tempfile

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Offline tests of scripts/cache.py: TTL, failure backoff, stale value on failure, refresh, memo."""
+"""Offline tests of bin/cache.py: TTL, failure backoff, stale value on failure, refresh, memo."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import os
 import sys
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import cache  # noqa: E402
 
 

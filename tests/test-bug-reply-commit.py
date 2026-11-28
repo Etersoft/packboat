@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for independent reply decisions and task commit protection."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import settings
 
 
-spec = importlib.util.spec_from_file_location('reply_commit_board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('reply_commit_board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

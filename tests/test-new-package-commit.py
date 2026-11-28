@@ -2,6 +2,7 @@
 """Offline checks: a new package needs only a clean docker run for Commit, whatever form its card line has
 (mermaid-rs-renderer #440747, matrix-nio #440448: «NAME -> VER» cards were refused for a missing upgrade run)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import settings
 
 
-spec = importlib.util.spec_from_file_location('new_package_commit_board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('new_package_commit_board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

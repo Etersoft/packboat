@@ -81,14 +81,14 @@ CACHE = {}
 
 
 def queue_module():
-    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'scripts/package-update-queue.py')
+    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'bin/package-update-queue.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def config(key, default=''):
-    """A setting of config.md / config.local.md (scripts/settings.py)."""
+    """A setting of config.md / config.local.md (bin/settings.py)."""
     return settings.get(key) or default
 
 
@@ -351,7 +351,7 @@ def rpm_query(path, fmt=None, *options):
 
 
 def sisyphus_build_task(name, evr):
-    """girar task that built NAME-EVR in Sisyphus (RDB), or None; cached a day (scripts/cache.py)."""
+    """girar task that built NAME-EVR in Sisyphus (RDB), or None; cached a day (bin/cache.py)."""
     try:
         return cache.cached('rdb-build-task', f'{name}-{evr}', lambda: _sisyphus_build_task(name, evr), ttl=cache.DAY)
     except cache.Unavailable:

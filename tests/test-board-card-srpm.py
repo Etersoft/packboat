@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A card made before an srpm subtask is built names the package from the src.rpm file
 (perl-libnet branch tasks got cards without packages: no docker test, Commit not blocked)."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from pathlib import Path
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import altrepo_sync
 import girar_tasks
 
-spec = importlib.util.spec_from_file_location('board_card', Path(__file__).with_name('board-card.py'))
+spec = importlib.util.spec_from_file_location('board_card', BIN.joinpath('board-card.py'))
 card = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(card)
 

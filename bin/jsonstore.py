@@ -1,6 +1,6 @@
 """Shared JSON files of the review board: load under an exclusive lock, write back atomically.
 
-Used by scripts/review-board.py and scripts/board-record.py (and anything else that changes
+Used by bin/review-board.py and bin/board-record.py (and anything else that changes
 UPDATE_QUEUE/evidence/*.json or review-board.json), so concurrent writers don't lose records.
 """
 

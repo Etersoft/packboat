@@ -6,13 +6,13 @@ watch.altlinux.org (watch-total.txt): SRPMs of openSUSE/Fedora/Mageia matched by
 GitHub releases/tags of the spec's Url:, .watch files packed into the src.rpm, Repology.
 Sometimes a candidate is not a version of our package at all (another project in the same repo,
 a distribution's own numbering). Such a candidate is recorded here once, and
-scripts/package-update-queue.py drops it when choosing a target (all dropped -> held).
+bin/package-update-queue.py drops it when choosing a target (all dropped -> held).
 
 Storage: STATE_DIR/manifests/watch-mismatches.json, {package: [record, ...]}, a record is
 {version, url, source, reason, at, user, reported}; VERSION and URL may be globs (1.23*,
-https://tarballs.openstack.org/NAME/*), an empty URL matches any URL. Written only under scripts/jsonstore.py locked().
+https://tarballs.openstack.org/NAME/*), an empty URL matches any URL. Written only under bin/jsonstore.py locked().
 
-CLI (scripts/watch-mismatch.py is the same):
+CLI (bin/watch-mismatch.py is the same):
   watch-mismatch.py add PKG VERSION [--url URL] --reason TEXT [--source S] [--reported LINK] [--user U]
   watch-mismatch.py list [PKG...] [--json]
   watch-mismatch.py remove PKG [VERSION] [--url URL]

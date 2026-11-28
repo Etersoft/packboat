@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for investigation scope, order admission and reclassification."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import json
 import tempfile

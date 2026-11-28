@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline regressions for orphaned agent registrations and unrelated file activity."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import importlib.util
 import json
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 
 def module(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    spec = importlib.util.spec_from_file_location(name, BIN.joinpath(name + '.py'))
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result

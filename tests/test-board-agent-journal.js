@@ -13,7 +13,7 @@ class Element {
 const elements = Object.fromEntries(['journal-rows','journal-prev','journal-next','journal-status','journal-page','refresh'].map(id => [id, new Element('div')]));
 const requests = [], timers = [];
 const job = {id:'test',executor:'codex-cli',agent:'Codex CLI',model:'known-model',task_preview:'<img onerror=alert(1)>',packages:['pkg'],usage:{input_tokens:0},events:[{time:'now',event:'completed',exit_code:0}]};
-vm.runInNewContext(fs.readFileSync(__dirname + '/board-static/agent-journal.js', 'utf8'), {
+vm.runInNewContext(fs.readFileSync(__dirname + '/../web/agent-journal.js', 'utf8'), {
   document:{getElementById:id=>elements[id],createElement:tag=>new Element(tag)}, AbortSignal,
   fetch:async url=>{ requests.push(url); return {ok:true,json:async()=>({jobs:[job,{id:'old',executor:'legacy'}],total:101,has_more:true})}; },
   setInterval:fn=>timers.push(fn)
@@ -31,7 +31,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   await elements['journal-next'].onclick(); await settle();
   assert.match(requests.at(-1), /offset=50/);
   assert.equal(elements['journal-page'].textContent, '51–100 из 101');
-  const source = fs.readFileSync(__dirname + '/review-board.py','utf8');
+  const source = fs.readFileSync(__dirname + '/../bin/review-board.py','utf8');
   const watch = source.split("WATCH_JS = r'''<script>\n")[1].split('loadWatch();setInterval')[0];
   for (const [status,fresh,automatic] of [['running',true,true],['running',false,false],['stale',false,false],['stopped',false,false]]) {
     const el = {};

@@ -7,7 +7,7 @@ ConditionHost=@HOST@
 [Service]
 WorkingDirectory=@REPO@
 Environment=PATH=@PATH@
-ExecStart=/usr/bin/python3 @REPO@/scripts/board-dispatcher-service.py run
+ExecStart=/usr/bin/python3 @REPO@/bin/board-dispatcher-service.py run
 # Workers and their supervisors outlive a restart of the service: they keep
 # their package reservations and completion receipts.
 KillMode=process

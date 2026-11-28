@@ -5,8 +5,11 @@ prepared, the steps with exact commands, when to ask the user and what counts
 as done. Restrictions stay in the dispatcher header and the contract fields.
 """
 import json
+from pathlib import Path
 
 import settings
+
+BIN = Path(__file__).resolve().parent  # the board's scripts; {repo}/scripts/ are the packaging tools
 
 KIND_TITLE = {
     'ftbfs-fix': 'исправление FTBFS',
@@ -39,7 +42,7 @@ KIND_STEPS = {
     ),
     'rework': (
         '3. Работа. Сделай ровно то, что просит текст переделки, ничего сверх. Проверь задачу: '
-        '`python3 scripts/altrepo-query.py task ЗАДАЧА`. Если она ещё не DONE — релиз не выпущен: spec правь через `gamend` '
+        f'`python3 {BIN}/altrepo-query.py task ЗАДАЧА`. Если она ещё не DONE — релиз не выпущен: spec правь через `gamend` '
         '(тот же Release), исходники и патчи — отдельными коммитами перед spec-коммитом. '
         'Если задача уже DONE — новый Release и новая задача.\n'
     ),
@@ -64,9 +67,9 @@ def order_step(event, repo):
                 + (f", источник {found['source']}" if found.get('source') else '') + '). '
                 'Заказ не закрывай как устаревший: это решает только скрипт. Обнови до этой версии. '
                 'Если её нет у апстрима или она негодна (отозвана, пред-релиз), — needs-input с доказательством '
-                f'(ссылки, вывод команд). Проверь также другие задачи girar на пакет (`{repo}/scripts/girar_tasks.py`).\n')
+                f'(ссылки, вывод команд). Проверь также другие задачи girar на пакет (`{BIN}/girar_tasks.py`).\n')
     return ('2. Проверь, что запрос ещё актуален: нет ли уже новой версии/исправления в Sisyphus, '
-            f'нет ли другой задачи girar на этот пакет (`{repo}/scripts/girar_tasks.py`). '
+            f'нет ли другой задачи girar на этот пакет (`{BIN}/girar_tasks.py`). '
             'Устарел — заверши со статусом done и доказательством, ничего не собирая.\n')
 
 
@@ -77,7 +80,7 @@ def instruction(kind, event, repo):
         return ''
     return (f'**Указание пользователя:** «{text}». Оно главнее цели и шагов ниже: если оно просит '
             'другое (например, удалить пакет, а не чинить), выполняй указание, а не рецепт. Удаление '
-            f'из Сизифа — только после `{repo}/scripts/package-rdeps.py ПАКЕТ`: есть зависимые — '
+            f'из Сизифа — только после `{BIN}/package-rdeps.py ПАКЕТ`: есть зависимые — '
             'вопрос человеку; нет — задача `gita new`, `gita add ЗАДАЧА del ПАКЕТ`, '
             '`gita run ЗАДАЧА -m "причина"`.\n\n')
 
@@ -85,7 +88,7 @@ def instruction(kind, event, repo):
 def package_prompt(kind, package, event, record, queue, repo, role):
     """Return (prompt, scope) for a package-build worker."""
     task = event.get('task')
-    decision = (f'{repo}/scripts/board-decision.py add --source-event {record["sha256"]} '
+    decision = (f'{BIN}/board-decision.py add --source-event {record["sha256"]} '
                 f'--source-job {record["job_id"]} --package {package}'
                 + (f' --task {task}' if task else '')
                 + f' --title ... --text ... --option РЕКОМЕНДУЕМЫЙ --option ... {queue}')
@@ -148,14 +151,14 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'   - `{repo}/scripts/changelog-lint.py {package}.spec` (или имя spec из «Runtime checkout facts»)\n'
         f'   - `{repo}/scripts/patch-audit.py .`\n'
         f'   - `{repo}/scripts/bugs-addressed.py {package}`\n'
-        f'   - `{repo}/scripts/package-source.py {package}` — gear или src.rpm\n'
+        f'   - `{BIN}/package-source.py {package}` — gear или src.rpm\n'
         f'   - `{settings.stapel_dir()}/bin/package-docker-test.sh {package} last` и свой тест пакета '
         f'(`{settings.stapel_dir()}/bin/test-findings.py specific {package}`; нет теста — напиши его по роли)\n'
         f'6. Отправка: {send}. Отдельный `gpush` не нужен и запрещён: rpmbs сам ставит тег, '
         'пушит и создаёт или обновляет задачу. Никогда `gita commit` и `rpmbs -G`.\n'
-        f'7. Карточка: `{repo}/scripts/board-card.py ЗАДАЧА --package "{package} СТАРАЯ -> НОВАЯ" '
+        f'7. Карточка: `{BIN}/board-card.py ЗАДАЧА --package "{package} СТАРАЯ -> НОВАЯ" '
         '--dir . --level version|spec|rework --comment "что изменено, тесты, риски"`, '
-        f'затем `{repo}/scripts/queue-sync-tasks.py {queue}`.\n'
+        f'затем `{BIN}/queue-sync-tasks.py {queue}`.\n'
         f'8. Запиши в `{repo}/history/{package}.md`, что сделано, почему, номер задачи и тесты. Каждую запись начинай с даты и времени `YYYY-MM-DD HH:MM UTC` (текущее время получи командой `date -u`).\n\n'
         '## Когда спрашивать человека\n'
         'Если дальше нельзя без решения человека — не останавливайся с blocked, а задай вопрос:\n'

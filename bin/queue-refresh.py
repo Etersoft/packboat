@@ -65,10 +65,10 @@ def refresh(directory):
     state.update(last_attempt=datetime.now().isoformat(timespec='seconds'), last_attempt_ts=time.time(),
                  running=True, error=None)
     save_state(directory, state)
-    queue = subprocess.run([sys.executable, str(ROOT / 'scripts/package-update-queue.py'), str(directory),
+    queue = subprocess.run([sys.executable, str(ROOT / 'bin/package-update-queue.py'), str(directory),
                             '--fetch-current', '--refresh'], capture_output=True, text=True, timeout=3 * 3600)
     if queue.returncode == 0:
-        sync = subprocess.run([sys.executable, str(ROOT / 'scripts/queue-sync-tasks.py'), str(directory)],
+        sync = subprocess.run([sys.executable, str(ROOT / 'bin/queue-sync-tasks.py'), str(directory)],
                               capture_output=True, text=True, timeout=3600)
         state.update(last_success=datetime.now().isoformat(timespec='seconds'),
                      synced=[line for line in sync.stdout.splitlines() if line][:50])

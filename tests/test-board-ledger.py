@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """board_ledger.py: job transitions, claiming, the queue gate and event budgets, on every store."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import tempfile
 import unittest
 from pathlib import Path

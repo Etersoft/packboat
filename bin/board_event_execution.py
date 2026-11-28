@@ -35,7 +35,7 @@ from pathlib import Path
 import settings
 import board_ledger
 import worker_prompts
-from board_event_preview import REPO, digest, event_lines, module
+from board_event_preview import BIN, REPO, digest, event_lines, module
 from board_dispatcher_service import journal_json, journal_usage, now
 from board_worker_evidence import summary as worker_summary
 
@@ -286,7 +286,7 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
             if found and not found['target']:
                 note = f"Устарел (проверка скриптом): в Сизифе {found['current']}, очередь не знает версии новее"
                 if check_reservations:
-                    subprocess.run([sys.executable, str(REPO / 'scripts/board-record.py'), '--queue', str(queue),
+                    subprocess.run([sys.executable, str(BIN / 'board-record.py'), '--queue', str(queue),
                                     'order', str(event['id']), '--status', 'done', '--note', note], check=True)
                 raise ValueError(f'Build order no longer actionable: {note}')
             if found:
@@ -298,7 +298,7 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
             'automatic conversion to a build. Read existing spec/source and relevant upstream evidence; '
             'use utilities for spec discovery. Read-only network access follows the environment policy. '
             'If an actual user decision is indispensable, use board-decision.py with the source event/job. '
-            f'Write the answer to history/{package}.md and run scripts/board-record.py '
+            f'Write the answer to history/{package}.md and run {BIN}/board-record.py '
             f'--queue {queue} order {event["id"]} --status done --note ANSWER. '
             'Include the conclusion, evidence and limitations in ANSWER; the dispatcher automatically '
             'delivers it to the operator for approval in Требуется решение. '
@@ -343,7 +343,7 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
             f'Queue: {queue}. Repository: {REPO}; read {REPO}/docs/instructions/minimum.md once. '
             'You are a child worker: no daemon or waiter. Never gita commit or rpmbs -G. '
             'If a user decision is actually required, create or reuse a causally linked question via '
-            f'{REPO}/scripts/board-decision.py add --source-event {record["sha256"]} '
+            f'{BIN}/board-decision.py add --source-event {record["sha256"]} '
             f'--source-job {record["job_id"]} in this queue BEFORE finishing, recommended option first, '
             'and return needs-input with the question ID in next_action. '
             'Summaries for the user are in Russian. '
@@ -684,7 +684,7 @@ def diagnosed(ctx, row, job, result):
         # or ask; an order keeps the package as waiting (croaring #218, PyQt6-WebEngine #227, 2026-11-01)
         event = row['event']
         if event.get('kind') in ('build-order', 'check-order') and event.get('id'):
-            subprocess.run([sys.executable, str(REPO / 'scripts/board-record.py'), '--queue', str(ctx.queue), 'order',
+            subprocess.run([sys.executable, str(BIN / 'board-record.py'), '--queue', str(ctx.queue), 'order',
                             str(event['id']), '--status', 'waiting', '--note', f'Ждёт: {value["intervention"]}'[:TEXT]],
                            check=False)
         board_ledger.move(row, 'deferred', reason=f'Ждёт: {value["intervention"]}'[:TEXT])
@@ -745,7 +745,7 @@ def continuation(ctx, row):
     return ('\nThis continues the request after an earlier attempt. Recheck the current state before any '
             'mutation; never repeat a submission, publication or message the earlier attempt already made. '
             f'Its evidence: {ctx.queue}/evidence/cli-jobs/{previous} (do not dump whole traces). Read complete '
-            f'records with python3 {REPO}/scripts/board-context.py --event SHA or --decision ID; excerpts are '
+            f'records with python3 {BIN}/board-context.py --event SHA or --decision ID; excerpts are '
             'not authority.\n' + json.dumps(context, ensure_ascii=False))
 
 
@@ -856,7 +856,7 @@ def tick(queue):
 
 
 def board_decision(*args):
-    subprocess.run([sys.executable, str(REPO / 'scripts/board-decision.py'), *map(str, args)],
+    subprocess.run([sys.executable, str(BIN / 'board-decision.py'), *map(str, args)],
                    check=True, capture_output=True, text=True, timeout=30)
 
 

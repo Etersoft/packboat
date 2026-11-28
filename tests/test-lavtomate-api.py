@@ -1,12 +1,13 @@
 #!/usr/bin/python3
 """lavtomate_api: public bugs come from the anonymous REST API, lavtomate only when it cannot answer."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import lavtomate_api  # noqa: E402
 
 BUG = {'id': 7, 'summary': 's', 'status': 'NEW', 'resolution': '', 'product': 'Sisyphus', 'component': 'p'}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check local HTTP status without following canonical-host redirects."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -7,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('control', Path(__file__).with_name('review-board-control.py'))
+spec = importlib.util.spec_from_file_location('control', BIN.joinpath('review-board-control.py'))
 control = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
 

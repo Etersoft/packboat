@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local regression for untagged src.rpm task diffs."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Tests of bug_deps.py: a card waiting for an ALT Bugzilla bug."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 import sys
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import bug_deps  # noqa: E402
 import cache  # noqa: E402
 

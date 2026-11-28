@@ -64,7 +64,7 @@ def acl_access(members, groups, nickname):
 
 
 def config_value(name, default=None):
-    """A setting of config.md / config.local.md (scripts/settings.py)."""
+    """A setting of config.md / config.local.md (bin/settings.py)."""
     return settings.get(name) or default
 
 

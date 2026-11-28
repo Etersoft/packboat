@@ -2,6 +2,7 @@
 """Offline checks: another maintainer's open task with a package of ours blocks sending and Commit
 (lav 2026-11-12: python3-module-playwright of kuzmaav #435628 overtaken by our crawl4ai #439981)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import package_busy
 import settings
 
-HERE = Path(__file__).resolve().parent
+HERE = BIN
 spec = importlib.util.spec_from_file_location('foreign_guard_board', HERE / 'review-board.py')
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)

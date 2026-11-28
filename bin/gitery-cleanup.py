@@ -14,7 +14,7 @@ one (packages built from src.rpm). It is kept when:
   - it has no release tag.
 The personal repo is only staging: the published release stays in /gears, the local checkout keeps everything, and
 `rpmbs`/`gpush` recreate the repo on the next send. --delete runs `ssh gitery rm-db packages/NAME.git` per repo and
-appends to STATE_DIR/manifests/gitery-cleanup.jsonl. Quota: scripts/girar_quota.py.
+appends to STATE_DIR/manifests/gitery-cleanup.jsonl. Quota: bin/girar_quota.py.
 """
 
 import argparse
@@ -39,7 +39,7 @@ TAG = re.compile(r'^(?:\d+:)?[0-9][^-]*-alt[^-]*$')  # EVR release tags: 1.2.3-a
 
 
 def queue_module():
-    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'scripts/package-update-queue.py')
+    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'bin/package-update-queue.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

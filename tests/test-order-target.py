@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """order_target: the version of a queue build order is decided by script."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import order_target  # noqa: E402
 
 

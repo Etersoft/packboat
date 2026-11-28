@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The board and its dispatcher run only on BOARD_SERVICE_HOST: $HOME is shared by many hosts over NFS."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import unittest
 from unittest.mock import patch
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Offline route and browser checks: python3 scripts/test-board-navigation.py.
+"""Offline route and browser checks: python3 tests/test-board-navigation.py.
 
 Browser checks need selenium, chromium and chromedriver; otherwise they are skipped.
 The local fixture serves the real handlers/pages without accessing board state.
 """
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 from collections import Counter
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
@@ -18,7 +19,7 @@ import unittest
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

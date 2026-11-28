@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The board's own repository never becomes a package directory of a card («Diff коммита» would show it)."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import argparse
 import importlib.util
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('board_card', Path(__file__).with_name('board-card.py'))
+spec = importlib.util.spec_from_file_location('board_card', BIN.joinpath('board-card.py'))
 card = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(card)
 

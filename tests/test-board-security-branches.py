@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Security scope and dependency readiness without any external operations
 (event linking and decision waits: test-board-event-execution.py)."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 from pathlib import Path
 from types import SimpleNamespace

@@ -7,7 +7,7 @@ The default port is per user, 30000 + uid % 30000 (uid 502 -> 30502), so boards 
 several users on one host do not collide; REVIEW_BOARD_PORT or --port override it.
 
 "Требуется решение" (under "В работе"): open questions from review-board.json "decisions"
-(scripts/board-decision.py add ...); an answer (option button and/or comment) is stored in the
+(bin/board-decision.py add ...); an answer (option button and/or comment) is stored in the
 item and logged as event "decision" in review-events.jsonl.
 
 UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
@@ -70,8 +70,9 @@ from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, remo
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import settings  # noqa: E402
-# packboat-stapel (STAPEL_DIR): screenshots, test stands, the journal of test findings and the docker tests
-screenshots = settings.stapel_import('screenshots.py')
+# packboat-stapel: only its data in STATE_DIR (screenshots, test stands, the journal of test findings, the index of
+# the package tests, docker test results), never its code (bin/stapel_data.py)
+import stapel_data  # noqa: E402
 import bug_replies  # noqa: E402
 import bug_deps  # noqa: E402
 import bugrefs  # noqa: E402
@@ -79,9 +80,6 @@ import board_ledger  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
-STANDS = settings.stapel_import('board-stand.py')  # test stands (VMs, containers) in use: shown so they get removed
-FINDINGS = settings.stapel_import('test-findings.py')  # journal of test findings (/tests), the specific test of a package
-STAPEL = settings.stapel_dir()
 import package_busy  # noqa: E402
 import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
@@ -216,6 +214,7 @@ OPEN_BUG_STATES = ('NEW', 'ASSIGNED', 'REOPENED', 'UNCONFIRMED')
 MAINTAINER_NICK = settings.nick()  # MAINTAINER of config.local.md, else %packager of ~/.rpmmacros
 UPDATE_ALSO_FOR = settings.update_also_for()  # maintainers whose packages are updated too
 ROOT = Path(__file__).resolve().parent.parent
+OWN_REPOS = {ROOT, settings.agents_dir(), settings.stapel_dir()}  # never package checkouts
 
 
 eget_text = cache.eget
@@ -223,20 +222,14 @@ eget_text = cache.eget
 
 def docker_test_description(name):
     """What the docker test of NAME checks: its description file (service/gui/smoke), else the generic checks."""
-    found = FINDINGS.specific_test(name)
-    if found:
-        path = STAPEL / found[1]
-        return f'{found[0]}-тест {name}: {path.resolve()}\n\n' + path.read_text(errors='replace')
-    header = (STAPEL / 'bin/package-docker-test.sh').read_text().split('set -euo pipefail')[0]
-    return (f'Для {name} нет своего описания теста: общий (generic) smoke по содержимому пакета.\n'
-            f'Своё описание: {STAPEL}/tests/smoke/NAME.sh (pkgs, deps, check) или tests/service / tests/gui.\n\n'
-            + '\n'.join(line.lstrip('# ') for line in header.splitlines()[1:]))
+    return stapel_data.test_description(name)
+
 
 REPO_PREFETCH = {'names': set(), 'running': False}
 
 
 def repo_versions_quick(names):
-    """{name: {branch: version-release}} from the RDB cache only (scripts/cache.py 'rdb-versions', even stale);
+    """{name: {branch: version-release}} from the RDB cache only (bin/cache.py 'rdb-versions', even stale);
     missing or stale names are fetched by one background thread, so a board refresh never waits for RDB."""
     from altrepo_sync import versions
     result, missing = {}, set()
@@ -425,6 +418,8 @@ def rework_answers(item, requests):
 
 
 class Board:
+    watchers = True  # periodic polls and background actions; off with --no-watchers (main)
+
     def __init__(self, directory):
         self.directory = directory
         self.sync_at = 0
@@ -437,7 +432,7 @@ class Board:
         self.mentee_lock = threading.Lock()
 
     def rdeps(self, names):
-        """Cached reverse dependencies; missing or stale ones are fetched in the background (scripts/cache.py)."""
+        """Cached reverse dependencies; missing or stale ones are fetched in the background (bin/cache.py)."""
         result = {}
         for name in names:
             record = cache.refresh_later('rdb-rdeps', name, lambda name=name: RDEPS.fetch(name),
@@ -462,7 +457,7 @@ class Board:
 
     def ftbfs(self):
         """Sisyphus FTBFS list of beehive: {name: {'evr', 'weeks'}} - the ftbfs-joined of the FTBFS page
-        (scripts/cache.py 'beehive', refreshed in the background)."""
+        (bin/cache.py 'beehive', refreshed in the background)."""
         path = self.FTBFS_CACHE / 'ftbfs-joined'
         cache.refresh_later('beehive', 'ftbfs-joined', lambda: eget_text(self.BEEHIVE_STATS + 'ftbfs-joined'),
                             path=path, text=True)
@@ -933,7 +928,7 @@ class Board:
 
     def tests(self):
         """/tests: the journal of test findings with statistics, and the specific-test coverage of the current cards."""
-        entries = FINDINGS.load()
+        entries = stapel_data.findings()
         rows, error = self.gita_ls()
         live = {row['task']: row for row in rows}
         cards = {int(item['task']): item for item in self.review() if str(item.get('task', '')).isdigit()}
@@ -949,7 +944,7 @@ class Board:
                 if name == 'rebuild' or name in seen:
                     continue
                 seen.add(name)
-                found = FINDINGS.specific_test(name)
+                found = stapel_data.specific_test(name)
                 try:
                     ran = json.loads((self.directory / 'evidence/docker-tests' / f'{name}.json').read_text()).get('kind')
                 except (OSError, ValueError):
@@ -957,7 +952,7 @@ class Board:
                 coverage.append({'package': name, 'task': task, 'state': live[task].get('state'),
                                  'kind': found[0] if found else None, 'test': found[1] if found else None, 'ran': ran})
         entries.sort(key=lambda e: e['id'], reverse=True)
-        return {'entries': entries, 'stats': FINDINGS.stats(entries), 'coverage': coverage, 'kinds': FINDINGS.KINDS,
+        return {'entries': entries, 'stats': stapel_data.findings_stats(entries), 'coverage': coverage, 'kinds': stapel_data.KINDS,
                 'error': error, 'updated': datetime.now().strftime('%H:%M:%S')}
 
     def review(self, key='tasks'):
@@ -1088,7 +1083,7 @@ class Board:
                 return []
         return build_subtasks(task)
 
-    RDEPS_TASK = ROOT / 'scripts/rdeps-task.py'
+    RDEPS_TASK = ROOT / 'bin/rdeps-task.py'
 
     def rdeps_tasks(self):
         try:
@@ -1116,7 +1111,7 @@ class Board:
 
     def upstream_check(self):
         """Our upstream PRs on GitHub -> cards (found PR URL, open/merged/closed), every 10 min in the background."""
-        if time.time() - getattr(self, 'upstream_at', 0) < 600:
+        if not self.watchers or time.time() - getattr(self, 'upstream_at', 0) < 600:
             return
         self.upstream_at = time.time()
         def run():
@@ -1138,12 +1133,12 @@ class Board:
             except Exception as error:
                 print(f'mentee auto review: {error}', flush=True)
             try:  # replies to our "[alt-pkg]" letters to maintainers -> history and «Требуется решение»
-                subprocess.run([sys.executable, str(ROOT / 'scripts/maintainer-mail.py'), 'poll'],
+                subprocess.run([sys.executable, str(ROOT / 'bin/maintainer-mail.py'), 'poll'],
                                capture_output=True, timeout=300)
             except subprocess.TimeoutExpired:
                 print('maintainer mail: poll timed out', flush=True)
             try:  # bugs waiting for their Bugzilla component (pending-bugs.py): due ones go to the session once
-                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/pending-bugs.py'), 'due', '--json'],
+                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'bin/pending-bugs.py'), 'due', '--json'],
                                                 capture_output=True, text=True, timeout=60).stdout or '[]')
                 sent = getattr(self, 'pending_bugs_sent', {})
                 for item in due:
@@ -1155,7 +1150,7 @@ class Board:
             except (subprocess.TimeoutExpired, ValueError) as error:
                 print(f'pending bugs: {error}', flush=True)
             try:  # branch bugs (branch-bugs.py) whose fix reached the branch: answer and close them, once
-                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/branch-bugs.py'), 'due', '--json'],
+                due = json.loads(subprocess.run([sys.executable, str(ROOT / 'bin/branch-bugs.py'), 'due', '--json'],
                                                 capture_output=True, text=True, timeout=120).stdout or '[]')
                 sent = getattr(self, 'branch_bugs_sent', set())
                 for item in due:
@@ -1168,7 +1163,7 @@ class Board:
             except (subprocess.TimeoutExpired, ValueError) as error:
                 print(f'branch bugs: {error}', flush=True)
             try:  # «Ждёт решения бага»: a resolved bug goes to the session once (bug_deps.py marks it)
-                found = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/bug_deps.py'), 'poll', '--json',
+                found = json.loads(subprocess.run([sys.executable, str(ROOT / 'bin/bug_deps.py'), 'poll', '--json',
                                                    '--queue', str(self.directory)],
                                                   capture_output=True, text=True, timeout=300).stdout or '[]')
                 for item in found:
@@ -1181,16 +1176,12 @@ class Board:
             except Exception as error:
                 print(f'deferred bug replies: {error}', flush=True)
             # agents «в работе» with no sign of life: mark them and send agent-stale to the session
-            subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'stale', '--report',
+            subprocess.run([sys.executable, str(ROOT / 'bin/board-agents.py'), 'stale', '--report',
                             '--queue', str(self.directory)], capture_output=True, timeout=120)
             # work marked as in progress («PR готовится», «ответ отправляется», «решается»...) with no activity:
-            # evidence/stuck.json and the event `stuck` for new items (scripts/stuck-check.py)
-            subprocess.run([sys.executable, str(ROOT / 'scripts/stuck-check.py'), str(self.directory), '--report'],
+            # evidence/stuck.json and the event `stuck` for new items (bin/stuck-check.py)
+            subprocess.run([sys.executable, str(ROOT / 'bin/stuck-check.py'), str(self.directory), '--report'],
                            capture_output=True, timeout=300)
-            stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
-            if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
-                subprocess.run([sys.executable, str(STAPEL / 'bin/docker-cleanup.py')], capture_output=True, timeout=600,
-                               env=settings.stapel_env())
             if self.rdeps_tasks():  # test rebuild tasks: refresh results, remove them once the main task is DONE
                 for action in ('status', 'cleanup'):
                     subprocess.run([sys.executable, str(self.RDEPS_TASK), action, '--queue', str(self.directory)],
@@ -1220,7 +1211,7 @@ class Board:
         if item and item.pop('lazy', None):
             rows, _ = self.gita_ls(wait=False)
             live = {row['task']: row for row in rows}.get(task)
-            self.card_checks(item, live, rows, FINDINGS.load(), screenshots.records(self.directory))
+            self.card_checks(item, live, rows, stapel_data.findings(), stapel_data.screenshots(self.directory))
             item['commit_blockers'] = self.commit_blockers(item, item.get('live'))
         return item
 
@@ -1244,7 +1235,7 @@ class Board:
         # ACL only for Sisyphus: in branches packages usually have none of their own (the user, 2026-10-20)
         item['acl'] = self.acl(card_packages(item)) if ((live or {}).get('branch') or 'sisyphus') == 'sisyphus' else {}
         item['ahead'] = repo_ahead(card_releases(item), (live or {}).get('branch'))
-        covered = {r['package'] for r in screenshots.pairs(shot_records) if r['task'] == int(item['task'])}
+        covered = {r['package'] for r in stapel_data.screenshot_pairs(shot_records) if r['task'] == int(item['task'])}
         item['screenshot_warnings'] = [w for w in item.get('screenshot_warnings', [])
                                        if w.split(':', 1)[0] not in covered]
 
@@ -1271,8 +1262,8 @@ class Board:
         except (OSError, ValueError):
             pass
         review, committed = [], []
-        findings = FINDINGS.load()
-        shot_records = screenshots.records(self.directory)
+        findings = stapel_data.findings()
+        shot_records = stapel_data.screenshots(self.directory)
         # group commits: the new task replaces its members on the board while it is not FAILED
         group_state = {new: (by_task.get(new) or {}).get('state') or self.task_info(new).get('state', '')
                        for new in groups}
@@ -1359,7 +1350,7 @@ class Board:
                                    'history': [], 'live': row, 'subtask_ids': self.subtask_ids(row['task'], row)})
                     continue
                 review.append({'task': row['task'], 'packages': re.findall(r'\S+=\S+', row['subtasks']), 'level': '',
-                               'comment': ('Карточка не заведена (scripts/board-card.py): описание и проверки неизвестны.'
+                               'comment': ('Карточка не заведена (bin/board-card.py): описание и проверки неизвестны.'
                                            if row['branch'] == 'sisyphus' else
                                            f"Задача в {row['branch']} требует внимания ({row['state']}): смотрите логи."),
                                'history': names, 'live': row, 'subtask_ids': self.subtask_ids(row['task'], row),
@@ -1418,7 +1409,7 @@ class Board:
         return {'review': review, 'in_work': [{'task': item['task'], 'packages': card_packages(item) or item.get('packages', []),
                                                'why': why[int(item['task'])]} for item in in_work],
                 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
-                'stands': STANDS.load(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
+                'stands': stapel_data.stands(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
@@ -1464,7 +1455,7 @@ class Board:
         record = watch_mismatches.add(name, version, reason, url=url, user=user or '')
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Ложная версия watch {version} ({url or 'любой URL'}) отмечена{' ' + user if user else ''} "
-                         f"в Packboat ({record['at']}): {' '.join(reason.split())} — scripts/watch-mismatch.py\n")
+                         f"в Packboat ({record['at']}): {' '.join(reason.split())} — bin/watch-mismatch.py\n")
         subprocess.Popen([sys.executable, str(Path(__file__).with_name('package-update-queue.py')), str(self.directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return record
@@ -1526,7 +1517,7 @@ class Board:
 
         def work():
             try:
-                out = subprocess.run([sys.executable, str(ROOT / 'scripts/gitery-cleanup.py'), '--include-srpm', '--sizes',
+                out = subprocess.run([sys.executable, str(ROOT / 'bin/gitery-cleanup.py'), '--include-srpm', '--sizes',
                                       '--json'], capture_output=True, text=True, timeout=3600).stdout
                 rows = json.loads(out or '[]')
                 removable = sorted(({k: r.get(k) for k in ('name', 'tag', 'mb', 'why')} for r in rows
@@ -1556,7 +1547,7 @@ class Board:
 
         def work():
             try:
-                result = subprocess.run([sys.executable, str(ROOT / 'scripts/gitery-cleanup.py'), '--include-srpm',
+                result = subprocess.run([sys.executable, str(ROOT / 'bin/gitery-cleanup.py'), '--include-srpm',
                                          '--delete', '--only', *names], capture_output=True, text=True, timeout=7200)
                 removed = result.stdout.count(' REMOVED')
                 self.event('gitery-cleanup', None, user=user, rc=result.returncode, removed=removed, asked=len(names),
@@ -1789,7 +1780,7 @@ class Board:
         return ids or (['security'] if re.search(r'security', first, re.I) else [])
 
     def branch_bugs(self, task):
-        """Branch bugs (scripts/branch-bugs.py) waiting for this task to be DONE: answered and closed then."""
+        """Branch bugs (bin/branch-bugs.py) waiting for this task to be DONE: answered and closed then."""
         try:
             items = json.loads((settings.state_dir() / 'manifests/branch-bugs.json').read_text())
         except (OSError, ValueError):
@@ -1874,7 +1865,7 @@ class Board:
                    or re.match(r'\S+ \S+ \(new package\)', entry))}
         for name, record in self.docker_tests({**item, 'live': live}).items():
             runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
-            run = f'BRANCH={branch} TASKS={item["task"]} {STAPEL}/bin/package-docker-test.sh {name}'
+            run = f'BRANCH={branch} TASKS={item["task"]} {settings.stapel_dir()}/bin/package-docker-test.sh {name}'
             upgrade = ('passed', 'skipped', None) if name in new else ('passed', 'skipped')
             if not record or (record.get('branch') or '').lower() != branch or record.get('stale'):
                 reasons.append(f'{name}: нет docker-теста обновления в {branch} ({run})')
@@ -1885,6 +1876,27 @@ class Board:
                 reasons.append(f'{name}: docker-тест в {branch} не пройден{missing} '
                                f'({record.get("details") or record.get("result")}; {run})')
         return reasons
+
+    @staticmethod
+    def never_run(reason):
+        """branch_test_blockers() reason of a test nobody ran for this build (not a failed one)."""
+        return 'нет docker-теста' in reason or 'прогона upgrade нет' in reason
+
+    def missing_docker_tests(self, states=('TESTED', 'EPERM')):
+        """[{task, branch, state, package}]: docker tests our TESTED tasks miss for Commit and nobody ran for their
+        build; stapel's periodic runner reads them (bin/stapel_data.py, evidence/docker-tests-missing.json)."""
+        rows, _ = self.gita_ls()
+        live = {row['task']: row for row in rows}
+        tests = []
+        for item in self.review():
+            row = live.get(int(item['task']))
+            if not row or row['state'] not in states:
+                continue
+            for reason in self.branch_test_blockers(item, row):
+                if self.never_run(reason):
+                    tests.append({'task': row['task'], 'branch': row['branch'].lower(), 'state': row['state'],
+                                  'package': reason.split(':', 1)[0]})
+        return tests
 
     def commit(self, task, user=None, message=''):
         listed = {int(item['task']): item for item in self.review()}
@@ -1978,7 +1990,7 @@ class Board:
         ident = f"commit-{'-'.join(str(task) for task in tasks)}"[:80]
         self.group_busy = ', '.join(f'#{task}' for task in tasks)
         self.group_running = {'tasks': tasks, 'new': None, 'step': 'создаю задачу'}
-        agents = [sys.executable, str(ROOT / 'scripts/board-agents.py')]
+        agents = [sys.executable, str(ROOT / 'bin/board-agents.py')]
         subprocess.run(agents + ['start', ident, '--kind', 'commit', '--force', '--description',
                                  f'Commit одной задачей: {self.group_busy}'] + sum((['--package', name] for name in packages), []),
                        capture_output=True, text=True, timeout=60)
@@ -2349,7 +2361,7 @@ class Board:
 
     def queue(self):
         """Update queue from the manifest inventory, grouped by status (left column)."""
-        if time.time() - self.sync_at > SYNC_EVERY:  # record published/committed tasks in the queue
+        if self.watchers and time.time() - self.sync_at > SYNC_EVERY:  # record published/committed tasks in the queue
             self.sync_at = time.time()
             threading.Thread(target=self.sync_queue, daemon=True).start()
             self.refresh_manifest()
@@ -2550,7 +2562,7 @@ class Board:
         return '\n'.join(picked + ([stage] if stage and not any(stage in line for line in picked) else []))[:3000]
 
     def cached_get(self, url, path, namespace='beehive', force=False):
-        """URL into PATH through scripts/cache.py (NAMESPACE TTL, failure backoff); the path or None."""
+        """URL into PATH through bin/cache.py (NAMESPACE TTL, failure backoff); the path or None."""
         try:
             cache.cached(namespace, url, lambda: eget_text(url), path=path, text=True, refresh=force)
         except cache.Unavailable as error:
@@ -2812,7 +2824,7 @@ class Board:
             rows = data.get('packages', data) if isinstance(data, dict) else {}
             if isinstance(rows, dict):
                 rows.setdefault(name, {})['mentee_requested'] = True
-        subprocess.run([sys.executable, str(ROOT / 'scripts/package-update-queue.py'), str(self.directory)],
+        subprocess.run([sys.executable, str(ROOT / 'bin/package-update-queue.py'), str(self.directory)],
                        capture_output=True, timeout=600)
         with open(HISTORY / f'{name}.md', 'a') as stream:
             stream.write(f"- Обновить пакет подопечного (пользователь{' ' + user if user else ''}, "
@@ -3160,7 +3172,7 @@ class Board:
                 print(f'diff: {branch} versions: {error}', flush=True)
         parts = []
         for directory in item['dirs']:
-            if Path(directory).resolve() == ROOT:  # the board's own repo slipped onto an old card: not a package
+            if Path(directory).resolve() in OWN_REPOS:  # a repo of the board or its agents slipped onto an old card: not a package
                 continue
             name = Path(directory).name
             tag = tags.get(name)
@@ -3445,7 +3457,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(503, {'error': 'Журнал агентов недоступен'})
             return self.send(200, history)
         if route.path == '/agent-journal.js':
-            return self.send(200, (Path(__file__).parent / 'board-static/agent-journal.js').read_bytes(),
+            return self.send(200, (STATIC_DIR / 'agent-journal.js').read_bytes(),
                              'text/javascript; charset=utf-8')
         if route.path == '/api/upstream-patch':
             query = urllib.parse.parse_qs(route.query)
@@ -3476,18 +3488,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (STATIC_DIR / 'screenshots.js').read_bytes(), 'text/javascript; charset=utf-8')
         if route.path.startswith('/screenshots/'):
             try:
-                path = screenshots.image_path(self.board.directory, urllib.parse.unquote(route.path[len('/screenshots/'):]))
+                path = stapel_data.screenshot_path(self.board.directory, urllib.parse.unquote(route.path[len('/screenshots/'):]))
                 return self.send(200, path.read_bytes(), 'image/png')
             except (OSError, ValueError):
                 return self.send(404, {'error': 'нет скриншота'})
         if route.path == '/api/screenshots':
             query = urllib.parse.parse_qs(route.query)
             filters = {k: v[0] for k, v in query.items() if k in ('task', 'bug', 'pr', 'upstream') and v[0]}
-            rows = [r for r in screenshots.records(self.board.directory)
+            rows = [r for r in stapel_data.screenshots(self.board.directory)
                     if filters and all(str(r.get(k) or '') == v for k, v in filters.items())]
-            return self.send(200, {'html': screenshots.gallery(rows), 'screenshots': rows})
+            return self.send(200, {'html': stapel_data.screenshot_gallery(rows), 'screenshots': rows})
         if self.path in ('/favicon.ico', '/favicon.png') or self.path.startswith('/static/'):
-            # the board's own images (logo, icons): fixed names from scripts/board-static only
+            # the board's own images (logo, icons): fixed names from web only
             name = 'icon-32.png' if self.path.startswith('/favicon') else self.path[len('/static/'):]
             if name not in STATIC_FILES:
                 return self.send(404, {'error': 'нет такого файла'})
@@ -3864,7 +3876,7 @@ class Handler(BaseHTTPRequestHandler):
             ident = str(body.get('id', ''))
             if not re.fullmatch(r'[\w.+-]+', ident):
                 return self.send(400, {'error': 'bad id'})
-            result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-agents.py'), 'bump', ident],
+            result = subprocess.run([sys.executable, str(ROOT / 'bin/board-agents.py'), 'bump', ident],
                                     capture_output=True, text=True, timeout=60)
             self.board.event('agent-bump', None, id=ident, user=self.user, rc=result.returncode,
                              output=(result.stdout + result.stderr).strip()[-500:])
@@ -4433,10 +4445,10 @@ async function upstreamAct(task,index,action,btn){if(!await askConfirm(action===
  toast(r.ok?'Передано агенту':'Ошибка: '+(j.error||r.status));load(true)}
 function handledHtml(t){const h=(t.bugs||{}).handled||[];if(!h.length)return '';
  return `<div class="bugs"><b>Ответы в баги:</b><ul>${h.map(x=>`<li><a href="https://bugzilla.altlinux.org/${x.id}" target="_blank">#${x.id}</a> ${x.replied?'комментарий отправлен':''}${x.replied&&x.closed?', ':''}${x.closed?`<b class="ok">закрыт ${esc(x.closed.resolution||'')}</b>`:''} <span class="mute">${esc(((x.closed||{}).at||x.replied||'').slice(0,16).replace('T',' '))}</span>${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}</li>`).join('')}</ul></div>`}
-function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="scripts/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
+function branchBugsHtml(t){const b=t.branch_bugs||[];return b.length?`<div class="distros" title="bin/branch-bugs.py: после DONE задачи доска пришлёт событие branch-bug-due, сессия ответит в баг и закроет его">После коммита этой задачи будет закрыт: ${b.map(x=>`<a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">#${parseInt(x.bug,10)}</a> (${esc(x.branch||'')})`).join(', ')} — ответ в баг и закрытие</div>`:''}
 function cveBadge(t){const c=t.cves||[];return c.length?` <span class="badge cveb" title="Сборка исправляет уязвимости: ${esc(c.join(', '))}. Правило: сразу сборки в p11, c11f1 и c10f2 (где пакет есть), задачами, зависящими от этой">${c[0]==='security'?'SECURITY':esc(c.length>2?c.slice(0,2).join(', ')+' +'+(c.length-2):c.join(', '))}</span>`:''}
-function securityMissingHtml(t){const m=t.security_missing||[],a=t.security_absent||[];return (a.length?`<div class="mute" title="security-сборки в ветки отправляются только туда, где пакет уже есть">Security: в ветках пакета нет — ${esc(a.join(', '))}</div>`:'')+(m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (scripts/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:'')}
-function branchBugMissingHtml(t){const m=t.branch_bug_missing||[];return m.length?`<div class="rework rw-requested" title="У пакета открыт баг на ветку: новая версия нужна и там, вместе с парной веткой (p11 + c11f1, p10 + c10f2); scripts/branch-watch.py send, gita deps на эту задачу"><b>Баг ветки: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)}${(x.bugs||[]).length?'; '+x.bugs.map(b=>'#'+b).join(', '):''})`).join(', ')}</div>`:''}
+function securityMissingHtml(t){const m=t.security_missing||[],a=t.security_absent||[];return (a.length?`<div class="mute" title="security-сборки в ветки отправляются только туда, где пакет уже есть">Security: в ветках пакета нет — ${esc(a.join(', '))}</div>`:'')+(m.length?`<div class="rework rw-requested" title="В новой записи changelog — security fixes: правило — сразу в p11, c11f1 и c10f2 (bin/branch-watch.py send)"><b>Security: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)})`).join(', ')}</div>`:'')}
+function branchBugMissingHtml(t){const m=t.branch_bug_missing||[];return m.length?`<div class="rework rw-requested" title="У пакета открыт баг на ветку: новая версия нужна и там, вместе с парной веткой (p11 + c11f1, p10 + c10f2); bin/branch-watch.py send, gita deps на эту задачу"><b>Баг ветки: нет сборок для веток</b> — ${m.map(x=>`${esc(x.package)} → ${esc(x.branch)} (там ${esc(x.have)}${(x.bugs||[]).length?'; '+x.bugs.map(b=>'#'+b).join(', '):''})`).join(', ')}</div>`:''}
 function bugsHtml(t,withDrafts=true){return securityMissingHtml(t)+branchBugMissingHtml(t)+bugsList(t,withDrafts)+branchBugsHtml(t)+handledHtml(t)}
 function bugsList(t,withDrafts=true){const b=t.bugs||{},p=b.packages||{},cl=new Set(b.closes||[]);const names=Object.keys(p);if(!names.length)return ftbfsHtml(t);
  const all=names.flatMap(n=>(p[n]||[]).map(x=>({...x,pkg:n})));
@@ -4767,7 +4779,7 @@ function renderStands(){const el=document.getElementById('stands');if(!el)return
 function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
-  <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, scripts/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
+  <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, bin/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
   ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
@@ -5924,7 +5936,7 @@ def nav_icon(markup):
 
 
 PREFETCH_LOCK = threading.Lock()  # task_info_quick's background fetch list (not the board lock: gita_ls holds that)
-STATIC_DIR = Path(__file__).resolve().parent / 'board-static'
+STATIC_DIR = ROOT / 'web'  # the page's scripts and images
 STATIC_FILES = {'logo.svg', 'icon.svg', 'icon-32.png'}  # icon-32.png: rsvg-convert -w 32 icon.svg, for browsers without SVG favicons
 
 
@@ -6071,7 +6083,7 @@ function giteryHtml(G,compact){GITERY=G||{};const esc=s=>String(s??'').replace(/
  if(!G.at)return compact?'':`<p class="mute">gitery: проверка удаляемых репозиториев ещё не делалась <button class="sm" onclick="giteryRescan()">Проверить</button></p>`;
  const n=(G.removable||[]).length,gb=((G.mb||0)/1024).toFixed(1),when=esc((G.at||'').replace('T',' ').slice(0,16));
  return `<p><b>gitery:</b> можно освободить <b>${n}</b> репозиториев, ~<b>${gb} ГБ</b> <span class="mute">(последний тег уже в /gears; проверено ${when} UTC)</span> `+
-  (n?`<button class="sm" onclick="giteryClean()" title="Удалить из gitery личные репозитории, чей последний релиз уже опубликован (scripts/gitery-cleanup.py --delete); перед удалением — список">Убрать опубликованные</button> `:'')+
+  (n?`<button class="sm" onclick="giteryClean()" title="Удалить из gitery личные репозитории, чей последний релиз уже опубликован (bin/gitery-cleanup.py --delete); перед удалением — список">Убрать опубликованные</button> `:'')+
   `<button class="sm" onclick="giteryRescan()" title="Проверить заново (около 10 минут)">Проверить</button></p>`}
 async function bigTasks(btn){const out=document.getElementById('bigtasks');btn.disabled=true;out.innerHTML='<span class="spin"></span> считаю размеры задач (до минуты)…';
  try{const r=await fetch('/api/girar-task-sizes');const j=await r.json();
@@ -6133,7 +6145,11 @@ def main():
     parser.add_argument('--host', action='append', help='address to listen on; repeat for several (default REVIEW_BOARD_HOSTS of config.md/config.local.md, else localhost)')
     parser.add_argument('--port', type=int, default=default_port(),
                         help='default: REVIEW_BOARD_PORT, else 30000 + uid %% 30000')
+    parser.add_argument('--no-watchers', action='store_true',
+                        help='serve pages only: no periodic polls and background actions (auto-commit, chains, '
+                             'bug and mail polls, cleanups); for a second instance on a copy of STATE_DIR')
     args = parser.parse_args()
+    Board.watchers = not args.no_watchers
     foreign = settings.foreign_board_host()
     if foreign:  # $HOME is shared over NFS: a board elsewhere would serve and write the same queue
         print(f'review-board: {foreign}', file=sys.stderr)
@@ -6175,6 +6191,8 @@ def main():
     # activity on the board resets every interval (poll_backoff; lav 2026-11-12: «если изменений нет, удваивай
     # интервал… сбросить по активности пользователя»). The answers themselves are cached adaptively too (cache.py).
     def watch(name, base, work, delay_first=False):
+        if not Board.watchers:
+            return
         backoff = poll_backoff.Backoff(name, base)
         changes = poll_backoff.Changes()
 
@@ -6212,15 +6230,13 @@ def main():
         return [rows, answered]
     watch('approved', 120, approved_poll)
 
-    def docker_tests_poll():  # run the docker tests TESTED tasks miss for Commit (never-run only: a failed test
-        # needs a fix, not a rerun); a task must not wait on the board for a test nobody ran
-        # (mermaid-rs-renderer #440747, sword/ton/bsign after a resend, branch tasks)
-        script = STAPEL / 'bin/branch-docker-tests.py'
-        result = subprocess.run([sys.executable, str(script), '--run', '--missing-only'],
-                                capture_output=True, text=True, timeout=4 * 3600, env=settings.stapel_env())
-        if result.stdout.strip():
-            print(f'docker tests:\n{result.stdout.strip()}', flush=True)
-        return result.stdout.strip() or None
+    def docker_tests_poll():  # the docker tests TESTED tasks miss for Commit, never run for their build (a failed
+        # test needs a fix, not a rerun): published for the periodic runner of packboat-stapel
+        # (branch-docker-tests.py --run --missing-only, its stapel-docker-tests.timer); a task must not wait on the
+        # board for a test nobody ran (mermaid-rs-renderer #440747, sword/ton/bsign after a resend, branch tasks)
+        tests = Handler.board.missing_docker_tests()
+        stapel_data.write_missing_tests(Handler.board.directory, tests)
+        return tests
     watch('docker-tests', 600, docker_tests_poll, delay_first=True)
 
     def quota_poll():  # gitery/gyle quota: the top bar warns in red (girar_quota.py)

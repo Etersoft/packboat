@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks of card-only package context and bounded evidence search."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
@@ -10,14 +11,14 @@ from unittest.mock import patch
 import package_worker_context as context
 import settings
 
-spec = importlib.util.spec_from_file_location('evidence', Path(__file__).with_name('worker-evidence.py'))
+spec = importlib.util.spec_from_file_location('evidence', BIN.joinpath('worker-evidence.py'))
 evidence = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evidence)
 
 
 class ContextTest(unittest.TestCase):
     def test_exact_record_reader_preserves_long_archived_answer(self):
-        spec = importlib.util.spec_from_file_location('board_context', Path(__file__).with_name('board-context.py'))
+        spec = importlib.util.spec_from_file_location('board_context', BIN.joinpath('board-context.py'))
         reader = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(reader)
         self.write('review-board.json', {'decisions': [{'id': 'other', 'answer_text': 'unrelated'}]})

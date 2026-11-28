@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Live activity and cumulative spend regressions, using only synthetic worker events."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 from pathlib import Path
 import tempfile

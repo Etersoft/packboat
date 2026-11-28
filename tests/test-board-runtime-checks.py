@@ -2,6 +2,7 @@
 """Offline check: a new package checkout without any Git remote passes the worker preflight; its network
 read is probed on a public Sisyphus gear (koharu, 2026-11-12: «No configured Git remote for network read probe»)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 from pathlib import Path
 import subprocess
 import tempfile

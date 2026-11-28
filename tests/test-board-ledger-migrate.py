@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """board-ledger-migrate.py: the old dispatcher files become one ledger; disagreements are reported."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 import tempfile
@@ -11,7 +12,7 @@ import settings
 import board_ledger as ledger
 import board_ledger_store as ledger_store
 
-spec = importlib.util.spec_from_file_location('migrate', Path(__file__).with_name('board-ledger-migrate.py'))
+spec = importlib.util.spec_from_file_location('migrate', BIN.joinpath('board-ledger-migrate.py'))
 migrate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migrate)
 

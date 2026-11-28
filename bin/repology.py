@@ -11,7 +11,7 @@
   repology.py outdated [--maintainer M] [--json]
       our Sisyphus packages Repology considers outdated (M: NICK or NICK@altlinux.org, default - us)
 
-Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day (scripts/cache.py
+Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day (bin/cache.py
 'repology', --refresh asks again; while Repology fails the last answer is used). Repology data is noisy: a project can
 join neighbouring packages (certbot + acme), so names are chosen by name match and a guess is flagged
 (exact: False). The client keeps Repology's rate limit (1 request / 1.25 s); requests go to the netlog.

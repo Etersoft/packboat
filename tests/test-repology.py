@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Offline tests of the name choice in scripts/repology.py (no network: Repology answers are fixtures)."""
+"""Offline tests of the name choice in bin/repology.py (no network: Repology answers are fixtures)."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import repology  # noqa: E402
 
 

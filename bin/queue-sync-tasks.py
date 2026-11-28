@@ -35,7 +35,7 @@ FINAL = {'done', 'up-to-date', 'ignored'}
 
 
 def queue_module():
-    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'scripts/package-update-queue.py')
+    spec = importlib.util.spec_from_file_location('package_update_queue', ROOT / 'bin/package-update-queue.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -43,7 +43,7 @@ def queue_module():
 
 def sisyphus_version(name, release=False):
     """Sisyphus version (VERSION-RELEASE with release) of NAME in RDB (None: unknown, 404 or RDB unavailable),
-    cached 10 min (scripts/cache.py)."""
+    cached 10 min (bin/cache.py)."""
     return _sisyphus(versions([name]).get(name), release)
 
 
@@ -169,7 +169,7 @@ def sync(directory, dry_run=False):
         tmp = overrides_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(overrides, indent=2, ensure_ascii=False) + '\n')
         tmp.replace(overrides_path)
-        subprocess.run([sys.executable, str(ROOT / 'scripts/package-update-queue.py'), str(directory)],
+        subprocess.run([sys.executable, str(ROOT / 'bin/package-update-queue.py'), str(directory)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     return changed
 

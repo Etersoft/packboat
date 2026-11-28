@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline dispatcher tests and a repeatable fake-worker pilot; never runs real Codex."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import argparse
 import hashlib
@@ -16,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).with_name('board-dispatcher.py').resolve()
+SCRIPT = BIN.joinpath('board-dispatcher.py').resolve()
 BOARD = SCRIPT.with_name('board-agents.py')
 SPEC = importlib.util.spec_from_file_location('dispatcher', SCRIPT)
 dispatcher = importlib.util.module_from_spec(SPEC)
@@ -57,7 +58,9 @@ def setup(directory):
     fake.write_text(FAKE)
     fake.chmod(0o755)
     config = directory / 'settings.md'
-    config.write_text('AGENT_CONCURRENCY: 2\nAGENT_MAX_LOAD: 100000\nAGENT_MIN_MEM_GB: 0.001\n')
+    # the keys of the suite's own config (tests/test-board.sh: a fresh STATE_DIR) stay, these follow
+    outer = Path(os.environ['PACKBOAT_CONFIG']).read_text() if os.environ.get('PACKBOAT_CONFIG') else ''
+    config.write_text('AGENT_CONCURRENCY: 2\nAGENT_MAX_LOAD: 100000\nAGENT_MIN_MEM_GB: 0.001\n' + outer)
     spec = {'id': 'fake-pilot', 'description': 'Explicit fake-worker pilot', 'cwd': str(cwd),
             'role_file': str(role), 'prompt': 'Read input.txt; literal $(touch INJECTED) `false` -p is text.',
             'model': 'gpt-6-luna', 'reasoning_effort': 'low', 'sandbox': 'read-only',
@@ -84,7 +87,7 @@ class DispatcherTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.spec, self.fake, config, self.contract = setup(self.root)
-        self.env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(config), PYTHONDONTWRITEBYTECODE='1')
+        self.env = dict(os.environ, PACKBOAT_CONFIG=str(config), PYTHONDONTWRITEBYTECODE='1')
         self.queue = self.root / 'queue'
         self.path = dispatcher.job_dir(self.queue, self.spec['id'])
         approval = patch.object(dispatcher.settings, 'get', side_effect=lambda key: {
@@ -108,7 +111,7 @@ class DispatcherTest(unittest.TestCase):
 
     def test_diagnostic_uses_configured_runtime_without_package_authority(self):
         diagnostic = dict(self.spec, sandbox='workspace-write',
-            role_file=str(Path(dispatcher.__file__).resolve().parents[1] / '.claude/agents/board-blocker.md'),
+            role_file=str(dispatcher.settings.agents_dir() / '.claude/agents/board-blocker.md'),
             diagnostic_source={'job_id': 'original', 'event': 'a' * 64})
         diagnostic = dispatcher.contract(diagnostic)
         with patch.object(dispatcher.settings, 'get', side_effect=lambda key:
@@ -202,7 +205,7 @@ class DispatcherTest(unittest.TestCase):
                               '--ignore-user-config'} & set(argv))
             # the rpmbs guard hooks run without TUI trust (lav, board codex-hooks-trust)
             self.assertIn('--dangerously-bypass-hook-trust', argv)
-            self.assertEqual(argv[argv.index('--add-dir') + 1], str(SCRIPT.parent.parent))
+            self.assertEqual(argv[argv.index('--add-dir') + 1], str(dispatcher.settings.agents_dir()))
             # and STATE_DIR, its own repository: the queue, histories and the job's result file
             dirs = [argv[i + 1] for i, a in enumerate(argv) if a == '--add-dir']
             self.assertIn(str(Path(dispatcher.settings.state_dir()).resolve()), dirs)
@@ -748,7 +751,7 @@ class DispatcherTest(unittest.TestCase):
 
 def pilot(directory):
     spec, fake, config, contract = setup(directory)
-    env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(config), PYTHONDONTWRITEBYTECODE='1')
+    env = dict(os.environ, PACKBOAT_CONFIG=str(config), PYTHONDONTWRITEBYTECODE='1')
     queue = directory / 'queue'
     for args in [('enqueue', str(contract)), ('run', '--codex', str(fake))]:
         result = subprocess.run([sys.executable, str(SCRIPT), '--queue', str(queue), *args],

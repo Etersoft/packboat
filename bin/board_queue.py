@@ -57,7 +57,7 @@ def execution_contract(job):
     """Translate the public enqueue command into the same dispatcher contract."""
     from pathlib import Path
     import settings
-    root = Path(__file__).resolve().parent.parent
+    root = settings.agents_dir()  # the instructions and the working directory of the workers
     kind = job.get('type') or job.get('kind') or 'general-purpose'
     roles = {'build': 'build', 'update': 'update', 'review': 'review', 'research': 'queue-worker',
              'general-purpose': 'queue-worker', 'upstream': 'queue-worker'}

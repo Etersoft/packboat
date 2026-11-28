@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Tests of host_env.py: the stable ssh-agent link of the services follows a live agent with keys."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(BIN))
 import host_env  # noqa: E402
 
 

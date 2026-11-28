@@ -47,7 +47,7 @@ def exists(kind, name):
 
 
 def package_source(name, me=ME, fresh=False):
-    """{'source': 'srpm'|'gear'|'none', 'evidence': text, 'history': [...]}, cached a day (scripts/cache.py)."""
+    """{'source': 'srpm'|'gear'|'none', 'evidence': text, 'history': [...]}, cached a day (bin/cache.py)."""
     return cache.cached('package-source', f'{name}-{me}', lambda: _package_source(name, me), refresh=fresh)
 
 

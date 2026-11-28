@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for read transport, errors and structured subtask handling."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import contextlib
 import importlib.util
 import io
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), Path(__file__).with_name(name + '.py'))
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), BIN.joinpath(name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for on-demand FTBFS reverse dependencies and the shared cache."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import settings
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = BIN
 spec = importlib.util.spec_from_file_location('rdeps_board', SCRIPTS / 'review-board.py')
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)

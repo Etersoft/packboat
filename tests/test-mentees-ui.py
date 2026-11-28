@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Execute the actual mentees JavaScript, including its shared renderers, offline."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import unittest
 
-spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

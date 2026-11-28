@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline full-log API safety, completeness and authentication checks."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import base64
 import importlib.util
@@ -14,7 +15,7 @@ from unittest.mock import Mock
 
 import board_agent_logs as logs
 
-spec = importlib.util.spec_from_file_location('review_board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('review_board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

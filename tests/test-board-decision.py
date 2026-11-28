@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """board-decision.py add: a question never reuses the id of an answered one."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = BIN
 sys.path.insert(0, str(SCRIPTS))
 import board_ledger  # noqa: E402
 

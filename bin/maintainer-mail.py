@@ -32,7 +32,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'bin'))
 import jsonstore  # noqa: E402
 import settings  # noqa: E402
 
@@ -165,7 +165,7 @@ def poll(dry_run=False):
         package = letter.get('package')
         history(package, f"- Ответ на письмо «{letter['subject']}» от {reply['from']} ({reply['date']}): "
                          + reply['text'].replace('\n', ' ')[:600])
-        command = [sys.executable, str(ROOT / 'scripts/board-decision.py'), 'add',
+        command = [sys.executable, str(ROOT / 'bin/board-decision.py'), 'add',
                    '--title', f"Ответ сопровождающего: {package}",
                    '--text', f"{reply['from']}, {reply['date']}, «{reply['subject']}»:\n\n{reply['text']}",
                    '--option', 'Разобрать и ответить (черновик ответа — сюда же)',

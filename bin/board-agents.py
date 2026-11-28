@@ -32,7 +32,7 @@ Usage:
 start refuses (exit code 4) when AGENT_CONCURRENCY agents already run, unless --kind review|research
 (no hasher builds) or --force. Agents are not processes the board can see, so the session registers them
 here and marks them done when the report arrives (done --next hands out the next queued jobs).
-State: the job ledger (scripts/board_ledger.py); readers take board_ledger.agent_rows/queue_rows.
+State: the job ledger (bin/board_ledger.py); readers take board_ledger.agent_rows/queue_rows.
 """
 
 import argparse
@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'bin'))
 import board_ledger  # noqa: E402
 import hostload  # noqa: E402
 import settings  # noqa: E402
@@ -63,7 +63,7 @@ def limit():
 
 
 def busy_host():
-    """Why the host can't take one more building agent now ('' when it can): scripts/hostload.py."""
+    """Why the host can't take one more building agent now ('' when it can): bin/hostload.py."""
     return hostload.busy()
 
 
@@ -199,7 +199,7 @@ def take(directory, max_start=None):
                 board_ledger.transition(tx, job['id'], 'claimed', 'running')
                 if 'contract' in job:
                     import importlib.util
-                    spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
+                    spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'bin/board-dispatcher.py')
                     dispatcher = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(dispatcher)
                     dispatcher.contract(job['contract'], queued=True)
@@ -224,7 +224,7 @@ def session_model(spec):
 def session_finish(job):
     """How a session agent reports the result the dispatcher reads from result.json."""
     return (f'\n\nYou run in the main Claude session, not in codex: ignore the JSON result file. '
-            f'Finish with exactly one command: python3 {ROOT}/scripts/board-agents.py done {job["id"]} '
+            f'Finish with exactly one command: python3 {ROOT}/bin/board-agents.py done {job["id"]} '
             '--outcome done|needs-input|blocked|failed --summary "WHAT WAS DONE (Russian)" '
             '--next-action "NEXT ACTION (Russian; the JSON object for a diagnostic)".')
 
@@ -339,7 +339,7 @@ def main():
                'prompt': args.prompt_file.read_text(), 'queued': now()}
         # Validate ordinary requests at entry, not only after a daemon launch.
         import importlib.util
-        spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'scripts/board-dispatcher.py')
+        spec = importlib.util.spec_from_file_location('queue_dispatcher', ROOT / 'bin/board-dispatcher.py')
         dispatcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dispatcher)
         if dispatcher.job_dir(directory, args.id).exists():

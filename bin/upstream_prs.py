@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'bin'))
 import cache  # noqa: E402
 import settings  # noqa: E402
 import netlog  # noqa: E402
@@ -43,7 +43,7 @@ HISTORY = settings.history_dir()
 
 def github_items(force=False):
     """[{kind: pr|issue, repo, number, title, url, state}] of GITHUB_USER's PRs and issues, newest first
-    ([] without GITHUB_USER); GitHub search is cached an hour (scripts/cache.py 'github-prs'), the old
+    ([] without GITHUB_USER); GitHub search is cached an hour (bin/cache.py 'github-prs'), the old
     list while it fails."""
     if not GITHUB_USER:
         return []

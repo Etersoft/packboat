@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checkout bootstrap regressions; no network, builds, or real package writes."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import fcntl
 import errno
@@ -17,7 +18,7 @@ from unittest.mock import patch
 
 import package_checkout as checkout
 
-module = importlib.util.spec_from_file_location('dispatcher', Path(__file__).with_name('board-dispatcher.py'))
+module = importlib.util.spec_from_file_location('dispatcher', BIN.joinpath('board-dispatcher.py'))
 dispatcher = importlib.util.module_from_spec(module)
 module.loader.exec_module(dispatcher)
 

@@ -6,7 +6,7 @@
 
 level: 'ok' (below 90 % of the soft quota), 'near' (90 % and more), 'over' (above the soft quota: grace runs),
 'full' (98 % of the hard limit and more: pushes and builds fail). Answers are cached for 30 minutes
-('girar-quota', scripts/cache.py); the board polls them and shows a warning in its top bar.
+('girar-quota', bin/cache.py); the board polls them and shows a warning in its top bar.
 Cleaning: docs/findings.md («квота gitery/gyle»), scripts/task-remove.py for tasks.
 """
 

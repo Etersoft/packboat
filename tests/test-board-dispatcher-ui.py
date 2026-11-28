@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline dispatcher API contract; no listener, state writes or model calls."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import hashlib
 import json
@@ -9,7 +10,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch, mock_open
 
-spec = importlib.util.spec_from_file_location('review_board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('review_board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

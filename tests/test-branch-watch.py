@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline regression checks for Sisyphus dependencies in branch send/resync."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -8,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 
-spec = importlib.util.spec_from_file_location('branch_watch', Path(__file__).with_name('branch-watch.py'))
+spec = importlib.util.spec_from_file_location('branch_watch', BIN.joinpath('branch-watch.py'))
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
 

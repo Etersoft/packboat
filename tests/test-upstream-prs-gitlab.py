@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """A GitLab merge request on a card gets its state (merged) like a GitHub PR does."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 from pathlib import Path
 import tempfile
 import unittest

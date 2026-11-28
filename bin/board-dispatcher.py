@@ -72,7 +72,7 @@ def contract(value, queued=False):
     actions = value.get('authorized_actions', [])
     if 'diagnostic_source' in value:
         source = value['diagnostic_source']
-        role = Path(__file__).resolve().parents[1] / '.claude/agents/board-blocker.md'
+        role = settings.agents_dir() / '.claude/agents/board-blocker.md'
         if (not isinstance(source, dict) or set(source) != {'job_id', 'event'}
                 or not re.fullmatch(r'[a-f0-9]{64}', str(source.get('event', '')))
                 or Path(value['role_file']).resolve() != role or actions
@@ -194,10 +194,11 @@ def approval_routing(spec):
 def prompt_for(job):
     prompt = (
         'Execute only the explicit job below. Applicable AGENTS.md and specialist rules still apply.\n'
-        f'Instruction paths are relative to {Path(__file__).resolve().parents[1]}, never the package cwd. '
-        f'In particular ../CLAUDE.md means {Path(__file__).resolve().parents[2] / "CLAUDE.md"}.\n'
-        f'Run the tools by absolute path ({Path(__file__).resolve().parent}/NAME): your cwd is the package, '
-        f'where scripts/ and history/ do not exist; history/PKG.md is {Path(__file__).resolve().parents[1]}/history/PKG.md.\n'
+        f'Instruction paths are relative to {settings.agents_dir()}, never the package cwd. '
+        f'In particular ../CLAUDE.md means {settings.agents_dir().parent / "CLAUDE.md"}.\n'
+        f'Run the tools by absolute path: packaging tools {settings.agents_dir()}/scripts/NAME, board tools '
+        f'(board-*.py, queue, girar and RDB helpers) {Path(__file__).resolve().parent}/NAME; your cwd is the package, '
+        f'where scripts/ and history/ do not exist; history/PKG.md is {settings.agents_dir()}/history/PKG.md.\n'
         # node26 (2026-10-31): a git reset over 38k files was killed mid-way and left an empty index
         'Your command runner kills long commands. Start every long operation (hasher build, docker test, '
         'git checkout/reset/add over a large tree, big downloads) detached with `setsid -f nohup CMD > LOG 2>&1 '
@@ -260,7 +261,7 @@ def prompt_for(job):
         + json.dumps({k: v for k, v in job['contract'].items() if k != 'prompt'}, ensure_ascii=False, indent=2)
         + '\n\nSpecialist role (' + ('snapshot at enqueue' if job['contract'].get('input_mode') == 'snapshot' else 'current at launch') + '):\n' + job['role_text'] + '\n'
     )
-    root = Path(__file__).resolve().parent.parent
+    root = settings.agents_dir()  # the packaging instructions and tools the workers follow
     if 'package-build' in job['contract'].get('authorized_actions', []):
         prompt = prompt.replace('rpmbsh -i', 'rpmbsh').replace('rpmrb -U', 'rpmrb -n -U').replace('rpmrb -q -U', 'rpmrb -n -q -U')
         prompt += ('\nPackage-build includes the required local board records: create/update the task card '
@@ -282,7 +283,8 @@ def prompt_for(job):
                    'Hasher only builds; installation and functional tests run separately in Docker or a VM. '
                    'This supersedes older queued recipes and parent documentation requiring interactive installation.\n')
     prompt += (f'\nThe packaging instructions are {root.parent / "CLAUDE.md"}; '
-               f'project instructions and scripts are under {root}. '
+               f'project instructions and scripts are under {root}; the board scripts are under '
+               f'{Path(__file__).resolve().parent}. '
                'Resolve their relative documentation paths from that repository, not from PACKAGE_ROOT.\n')
     if job['contract'].get('package_setup') == 'discover':
         prompt += (
@@ -388,9 +390,9 @@ def claim(directory, ident=None):
 def argv_for(job, path, executable):
     spec = job['contract']
     package_root = settings.path('PACKAGE_ROOT')
-    # Package work must record queue/history in this already-authorized repository.
-    # External write roots require explicit operator configuration.
-    board_root = Path(__file__).resolve().parent.parent
+    # Package work records history in the already-authorized repository of the packaging agents
+    # (alt-packaging-agents: history/ links to STATE_DIR). External write roots require explicit operator configuration.
+    board_root = settings.agents_dir()
     board_flags = ['--add-dir', str(board_root)] if (
         spec['sandbox'] == 'workspace-write'
         and 'package-build' in spec.get('authorized_actions', [])

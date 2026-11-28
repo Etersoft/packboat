@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline preview campaign checks; real daemon/dispatcher with a fake CLI only."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import argparse
 import json
@@ -16,7 +17,7 @@ from unittest.mock import patch
 import board_event_preview as preview
 import board_dispatcher_service as service
 
-fixtures = preview.module('preview_fixtures', 'test-board-dispatcher.py')
+fixtures = preview.module('preview_fixtures', '../tests/test-board-dispatcher.py')
 
 
 class PreviewTest(unittest.TestCase):
@@ -25,7 +26,7 @@ class PreviewTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.contract, self.fake, config, _ = fixtures.setup(self.root)
-        self.env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(config))
+        self.env = dict(os.environ, PACKBOAT_CONFIG=str(config))
         self.queue = self.root / 'queue'
         (self.queue / 'evidence').mkdir(parents=True)
         self.events = self.queue / 'review-events.jsonl'

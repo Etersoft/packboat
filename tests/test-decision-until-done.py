@@ -2,6 +2,7 @@
 """Offline checks: a board question waiting for a girar task is answered by the board once the task is DONE
 (perl-HTTP-Body waited for #440263 long after it was committed, lav 2026-11-12)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 import settings
 
-HERE = Path(__file__).resolve().parent
+HERE = BIN
 spec = importlib.util.spec_from_file_location('until_done_board', HERE / 'review-board.py')
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)

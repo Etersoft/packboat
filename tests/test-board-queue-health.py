@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline queue pause/resume lifecycle with real dispatcher and decision scripts."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 import tempfile

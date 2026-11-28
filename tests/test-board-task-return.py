@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline task return endpoint and dispatcher contract regression checks."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import importlib.util
 import io
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 import board_event_execution as execution
 
-spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

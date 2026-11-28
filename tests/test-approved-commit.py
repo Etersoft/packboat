@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks: our TESTED task approved by someone else is committed through the Commit button's gates."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import settings
 
 
-spec = importlib.util.spec_from_file_location('approved_commit_board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('approved_commit_board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

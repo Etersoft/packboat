@@ -2,12 +2,12 @@
 
 `import netlog; netlog.enable()` at the start of a script:
 - urllib.request requests of this process are timed and logged;
-- scripts/bin is put first in PATH, so eget and ssh started by this process and its children
+- bin/netlog is put first in PATH, so eget and ssh started by this process and its children
   (gita, rpmbs, git...) go through logging shims;
 - NETLOG_WHO is set to the script name (kept if already set by a parent), so child requests
   are attributed to the script that caused them.
 Log: ~/.cache/alt-packaging-agents/netlog.jsonl, one JSON object per request:
-{"at", "who", "tool", "target", "ms", "rc"}. Report: scripts/netlog-report.py.
+{"at", "who", "tool", "target", "ms", "rc"}. Report: bin/netlog-report.py.
 """
 
 import json

@@ -38,7 +38,7 @@ FULL_TTL = 600  # s: a full record is reused while state/try/iter are the same (
 FRESH_TTL = 30  # s: the same with fresh=True (after an action on the board): newer records are not asked again
 MOVING = ('NEW', 'AWAITING', 'POSTPONED', 'PENDING', 'BUILDING', 'COMMITTING', 'FAILING')  # records change in a run
 FINAL = ('DONE', 'DELETED')
-# Caches are files (scripts/cache.py), shared by the board and every script:
+# Caches are files (bin/cache.py), shared by the board and every script:
 #   taskoteka-tasks/LISTING           20 s (our task list; its state/try/iter say whether a full record is current)
 #   taskoteka-full/ID-STATE-TRY-ITER  FULL_TTL     girar-events/ID.TRY.ITER  for good (a run's log never changes)
 #   taskoteka-final/full-ID           for good (DONE/DELETED)

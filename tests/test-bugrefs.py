@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks: bugrefs reads bug references exactly like girar (gb/gb-x-parse-bugs-from-changelog)."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import unittest
 
 import bugrefs

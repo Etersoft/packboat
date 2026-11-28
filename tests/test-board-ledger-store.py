@@ -3,6 +3,7 @@
 
 A new backend is ready when it passes this file unchanged.
 """
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import tempfile
 import threading
 import time

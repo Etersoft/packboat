@@ -117,7 +117,7 @@ def allow(name, task, reason):
 
 def open_tasks(branch='sisyphus'):
     """{package name: [task, ...]} of every open girar task of BRANCH (all users), from one taskoteka request
-    per branch (~2400 tasks, 0.2 s) cached 10 min, longer while nothing changes (scripts/cache.py adaptive).
+    per branch (~2400 tasks, 0.2 s) cached 10 min, longer while nothing changes (bin/cache.py adaptive).
     The board asked taskoteka once per package of every card instead: thousands of requests an hour (2026-11-12)."""
     import cache
     from altrepo_sync import taskoteka

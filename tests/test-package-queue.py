@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Offline checks for package-queue.py and foreign tasks of package_busy.py: exact names, stale FAILED and final tasks."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('package_queue', Path(__file__).with_name('package-queue.py'))
+spec = importlib.util.spec_from_file_location('package_queue', BIN.joinpath('package-queue.py'))
 queue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(queue)
 

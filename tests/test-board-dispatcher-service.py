@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests; all subprocess workers are local fake executables."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import argparse
 import importlib.util
@@ -26,7 +27,7 @@ class ServiceTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.contract, self.fake, config, _ = fixtures.setup(self.root)
         self.queue = self.root / 'queue'
-        self.env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(config))
+        self.env = dict(os.environ, PACKBOAT_CONFIG=str(config))
         self.addCleanup(lambda: self.cli('stop'))
 
     def cli(self, command):

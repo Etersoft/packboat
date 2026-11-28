@@ -26,7 +26,7 @@ let data = {status:'running', heartbeat:'now', queued_cli_count:2, active_job:'<
   coverage:{missing_jobs:1},usage:{input_tokens:100,cached_input_tokens:40,output_tokens:20},
   events:Array.from({length:80}, (_,i)=>({time:String(i),event:'completed'}))};
 const timers = [];
-vm.runInNewContext(fs.readFileSync(__dirname + '/board-static/dispatcher.js', 'utf8'), {
+vm.runInNewContext(fs.readFileSync(__dirname + '/../web/dispatcher.js', 'utf8'), {
   document, AbortController, fetch:async()=>({ok:true,json:async()=>data}),
   setTimeout:(callback, delay)=>{if(delay===5000) timers.push(callback); return 1;},clearTimeout(){}
 });

@@ -11,14 +11,14 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'bin'))
 from settings import Settings  # noqa: E402
 
 
 settings = Settings.load()
 uid = os.getuid()
 port = int(settings.get('REVIEW_BOARD_PORT') or 30000 + uid % 30000)
-board = ROOT / 'scripts' / 'review-board.py'
+board = ROOT / 'bin' / 'review-board.py'
 runtime = settings.tmp_dir()
 pidfile = runtime / f'review-board-{uid}.pid'
 logfile = runtime / f'review-board-{uid}.log'

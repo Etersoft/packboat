@@ -12,7 +12,7 @@ def contract(queue, record, api):
             or any(entry.get(k) != event.get(k) for k in keys)):
         raise ValueError('Branch reply no longer matches the registered waiting request')
     instruction = (
-        'Complete ONLY this registered branch-bugs request. Read scripts/branch-bugs.py and '
+        f'Complete ONLY this registered branch-bugs request. Read {api.BIN}/branch-bugs.py and '
         'the exact registration ID from its store, not the whole board. Verify the specified '
         'task is DONE in the specified branch (or the specified version is present). '
         'Read the current bug and its comments using lavtomate. If the exact reply already exists, '

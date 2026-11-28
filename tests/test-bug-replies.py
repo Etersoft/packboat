@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline regression tests for completed bug replies and retained open bugs."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import importlib.util
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import settings
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = BIN
 
 
 def module(name, filename):

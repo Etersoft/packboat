@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings  # noqa: E402
 
 BEAT = 300  # s: Lavtomate shows an agent online for a few minutes after its last call
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = settings.agents_dir()  # the main session works in the repository of the packaging agents
 
 
 def identity_path():

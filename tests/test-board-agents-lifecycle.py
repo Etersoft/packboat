@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline queue transitions, evidence retention and dispatcher ownership."""
 
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import importlib.util
 import io
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 from board_dispatcher_service import get_agent_history
 
-spec = importlib.util.spec_from_file_location('board_agents', Path(__file__).with_name('board-agents.py'))
+spec = importlib.util.spec_from_file_location('board_agents', BIN.joinpath('board-agents.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 

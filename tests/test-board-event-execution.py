@@ -4,6 +4,7 @@
 Jobs are finished through the ledger as the dispatcher or the session records them; one test runs
 the real dispatcher service with the fake CLI.
 """
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import settings
 import board_ledger
 import argparse
@@ -19,7 +20,7 @@ from unittest.mock import patch
 import board_event_execution as execution
 import board_dispatcher_service as service
 
-fixtures = execution.module('execution_fixtures', 'test-board-dispatcher.py')
+fixtures = execution.module('execution_fixtures', '../tests/test-board-dispatcher.py')
 
 
 class EventTest(unittest.TestCase):
@@ -44,7 +45,7 @@ class EventTest(unittest.TestCase):
         self.watch = self.queue / 'evidence/events-watch.json'
         self.watch.write_text('{"seen": 0}\n')
         self.board()
-        self.env = dict(os.environ, ALT_PACKAGING_AGENTS_CONFIG=str(self.config))
+        self.env = dict(os.environ, PACKBOAT_CONFIG=str(self.config))
 
     # fixtures
 

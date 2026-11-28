@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI of scripts/watch_mismatches.py: false versions of the ALT watch service (see its docstring)."""
+"""CLI of bin/watch_mismatches.py: false versions of the ALT watch service (see its docstring)."""
 import sys
 from pathlib import Path
 

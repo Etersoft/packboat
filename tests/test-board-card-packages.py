@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Current task membership must not rewrite historical cards or trust partial data."""
+from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import copy
 import importlib.util
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import girar_tasks
 
-spec = importlib.util.spec_from_file_location('board', Path(__file__).with_name('review-board.py'))
+spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 
@@ -84,9 +85,9 @@ class CardPackagesTest(unittest.TestCase):
                 instance.unsent_upstream.return_value = []
                 instance.bugs.return_value = {}
                 instance.docker_tests.side_effect = lambda item: {name: {} for name in board.card_packages(item)}
-                with patch.object(board.FINDINGS, 'load', return_value=[]), \
-                     patch.object(board.STANDS, 'load', return_value=[]), \
-                     patch.object(board.screenshots, 'records', return_value=[]), \
+                with patch.object(board.stapel_data, 'findings', return_value=[]), \
+                     patch.object(board.stapel_data, 'stands', return_value=[]), \
+                     patch.object(board.stapel_data, 'screenshots', return_value=[]), \
                      patch.object(board, 'repo_ahead', return_value=[]):
                     state = board.Board.build_state(instance)  # state() only shares one build between requests
                 result = state['review' if test_only else 'committed'][0]
@@ -95,9 +96,9 @@ class CardPackagesTest(unittest.TestCase):
                 self.assertEqual(result['history'], ['dotnet10', 'dotnet8'])
                 self.assertEqual(len(self.card['packages']), 2)
                 if test_only:  # lite: the card comes without its checks and cannot be committed until they load
-                    with patch.object(board.FINDINGS, 'load', return_value=[]), \
-                         patch.object(board.STANDS, 'load', return_value=[]), \
-                         patch.object(board.screenshots, 'records', return_value=[]):
+                    with patch.object(board.stapel_data, 'findings', return_value=[]), \
+                         patch.object(board.stapel_data, 'stands', return_value=[]), \
+                         patch.object(board.stapel_data, 'screenshots', return_value=[]):
                         lite = board.Board.build_state(instance, lite=True)['review'][0]
                     self.assertTrue(lite['lazy'])
                     self.assertNotIn('docker', lite)
