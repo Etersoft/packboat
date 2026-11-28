@@ -531,7 +531,10 @@ def rpm_downgrade(target, current, ecosystem=None, name=None):
 
 
 def compare_target(target, current, ecosystem=None):
-    """compare_versions(target, current) across the numbering schemes of comparable()."""
+    """compare_versions(target, current) across the numbering schemes of comparable(); None when one of them
+    is unknown (a package RDB had nothing for: the row says so instead of stopping the queue)."""
+    if not target or not current:
+        return None
     return compare_versions(*comparable(target, current, ecosystem))
 
 
@@ -729,7 +732,9 @@ def render(directory, watch, specs):
             row['history'] = history
             for key in ('execution', 'build', 'review', 'existing_task'):
                 row[key] = None
-            row['status'] = 'ready' if compare_target(row['target_version'], version, row.get('ecosystem')) == 1 else 'up-to-date'
+            order = compare_target(row['target_version'], version, row.get('ecosystem'))
+            row['status'] = ('current-version-unavailable' if order is None else
+                             'ready' if order == 1 else 'up-to-date')
             patch = manual.setdefault(name, {})
             for key in ('status', 'execution', 'build', 'review', 'existing_task', 'target_version', 'reason'):
                 patch.pop(key, None)
