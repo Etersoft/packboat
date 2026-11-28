@@ -75,21 +75,21 @@ effective worker prompt. A failed recheck asks
 again; choosing to stay paused does not consume jobs. Runtime access checks still
 run on the next launch. No script deletes artifacts to free space.
 
-`python3 scripts/board_queue_health.py status` shows the incident. For explicitly
+`python3 bin/board_queue_health.py status` shows the incident. For explicitly
 reviewed historical systemic failures only, `adopt JOB... --reason TEXT` records
 their completed jobs in the same workflow and asks the operator. It never
 answers the question or starts a build. Do not use it for arbitrary package failures.
 Tests: `test-board-queue-health.py` and `test-board-dispatcher-service.py`.
 
 ```bash
-python3 scripts/board-dispatcher-service.py start
-python3 scripts/board-dispatcher-service.py status
-python3 scripts/board-dispatcher-service.py stop
+python3 bin/board-dispatcher-service.py start
+python3 bin/board-dispatcher-service.py status
+python3 bin/board-dispatcher-service.py stop
 ```
 
 In production the service runs as the systemd user unit
 `packboat-dispatcher.service` (with the board as `packboat.service`), installed by
-`scripts/install-services.sh`, so it does not depend on any Claude Code or Codex
+`bin/install-services.sh`, so it does not depend on any Claude Code or Codex
 session and survives their exit. With the unit enabled, `start`/`stop` for the
 default queue go through `systemctl --user`; `run` is what the unit executes.
 `KillMode=process` keeps running workers and their supervisors across a restart.
@@ -98,7 +98,7 @@ After an explicit coordinator intervention, `board_queue_health.py resume
 jobs. It requires the exact current pause ID, records the intervention and does
 not fabricate a user answer. Without such an explicit intervention or the
 operator's board answer, a shared pause remains in effect.
-The unit has the installing user's PATH; `scripts/host_env.py` picks a live
+The unit has the installing user's PATH; `bin/host_env.py` picks a live
 ssh-agent with keys before each job and each board action, since a service
 inherits no login agent.
 
@@ -112,9 +112,9 @@ There is no production activation merely by installing these files.
 Only upon an operator request:
 
 ```bash
-python3 scripts/board-dispatcher-service.py stop
-python3 scripts/board-agents.py owner agent
-python3 scripts/board-agents.py next --max-start 1
+python3 bin/board-dispatcher-service.py stop
+python3 bin/board-agents.py owner agent
+python3 bin/board-agents.py next --max-start 1
 ```
 
 Handover requires no unfinished workers; stopping the service keeps its running
@@ -128,8 +128,8 @@ The compatibility dashboard field `queued_cli_count` counts every waiting job.
 After loading the updated daemon, explicitly select up to three pending events:
 
 ```bash
-python3 scripts/board-event-preview.py start --id event-preview-pilot-20261022 --max-events 3
-python3 scripts/board-event-preview.py status
+python3 bin/board-event-preview.py start --id event-preview-pilot-20261022 --max-events 3
+python3 bin/board-event-preview.py status
 ```
 
 The existing singleton daemon drives these jobs without a main agent. A campaign
@@ -169,13 +169,13 @@ routing prompts request Russian human-facing summaries and reasons. To annotate
 an erroneous completed proposal without rerunning it, use:
 
 ```bash
-python3 scripts/board-event-preview.py invalidate EVENT_JOB_ID --reason 'Причина отклонения'
+python3 bin/board-event-preview.py invalidate EVENT_JOB_ID --reason 'Причина отклонения'
 ```
 
 This preserves its original action, reason and usage, marks it `invalidated`, and
 adds a visible annotation to `/events`. It neither acknowledges nor requeues it.
 
-Offline regression: `python3 scripts/test-board-event-preview.py` exercises a real
+Offline regression: `python3 tests/test-board-event-preview.py` exercises a real
 daemon with a fake CLI, bounded selection, restart/deduplication, unchanged event
 cursor/journal, malformed proposals and isolation of corrupt preview state.
 
@@ -304,13 +304,13 @@ descriptor-relative traversal and `O_NOFOLLOW` reject symlinks, traversal,
 directories and special files without blocking on FIFOs. Configured queue
 root is trusted; paths below it cannot be substituted with symlinks.
 
-Checks: `python3 scripts/test-board-agent-logs.py` and
-`node scripts/test-board-agent-logs.js`. The Python fixture uses `$TMPDIR/claude`.
+Checks: `python3 tests/test-board-agent-logs.py` and
+`node tests/test-board-agent-logs.js`. The Python fixture uses `$TMPDIR/claude`.
 
 ## Offline checks
 
 ```bash
-python3 scripts/test-board-dispatcher-service.py
+python3 tests/test-board-dispatcher-service.py
 ```
 
 Tests run fake executables only: success after terminal failure, ordinary queued jobs, explicit ownership,
@@ -322,7 +322,7 @@ malformed metadata, path escape attempts and nonregular files.
 
 ## Continuous event execution (explicit opt-in)
 
-`python3 scripts/board-event-execution.py --queue /absolute/queue enable` enables
+`python3 bin/board-event-execution.py --queue /absolute/queue enable` enables
 continuous deterministic event handoff. This setting survives service restarts.
 `status` shows the events and exact job usage; `disable` stops new handoffs, without
 cancelling queued/running work or releasing reservations. Restart an already
@@ -360,7 +360,7 @@ be existing absolute directories; duplicates are removed. This setting applies
 only to effective workspace-write workers, not read-only jobs. Network and approval policy stay unchanged: other unavailable
 paths or approvals must produce a precise blocker. No Codex configuration is modified.
 Package workers (`ftbfs-fix`, `build-order`, `rework`) use Luna medium with a
-Russian step recipe from `scripts/worker_prompts.py`: what the supervisor
+Russian step recipe from `bin/worker_prompts.py`: what the supervisor
 prepared, exact commands (`hasher-build.py`, the pre-send checks that Claude Code
 hooks would run, `rpmbs -B -u` or `rpmbs -B -a TASK -F` for a rework, `board-card.py`),
 when to ask through `board-decision.py` instead of blocking, and what counts as
@@ -374,7 +374,7 @@ the executor owns is not the session's, except `repair`; a line without an event
 pending past the cursor. Stuck reminders link original line/job/task/order and are
 closed when all that work is done; they never enqueue work or release slots.
 
-Offline validation: `python3 scripts/test-board-event-execution.py` (ledger in a
+Offline validation: `python3 tests/test-board-event-execution.py` (ledger in a
 temporary directory, jobs finished through the ledger, the real service with a fake CLI
 for one end-to-end run; no external mutations).
 

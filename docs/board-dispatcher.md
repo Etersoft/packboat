@@ -1,6 +1,6 @@
 # Single queue and CLI dispatcher
 
-`scripts/board-dispatcher.py` runs one explicitly specified specialist job in a
+`bin/board-dispatcher.py` runs one explicitly specified specialist job in a
 fresh `codex exec` session. There is one queue, in the job ledger, consumed by
 the dispatcher by default. `board-agents.py enqueue` creates an execution contract;
 existing rows without a contract are validated and converted when claimed. Their
@@ -48,8 +48,8 @@ A line without a handler, and a line of a kind listed in `SESSION_EVENT_KINDS`
 which codex workers cannot make), belongs to the main session (state `session`: the
 `board-events.py` cursor); `repair` also wakes the session. After fixing the cause:
 
-    python3 scripts/board-event-execution.py retry EVENT [--package NAME] [--note TEXT]
-    python3 scripts/board-event-execution.py close EVENT --reason TEXT
+    python3 bin/board-event-execution.py retry EVENT [--package NAME] [--note TEXT]
+    python3 bin/board-event-execution.py close EVENT --reason TEXT
 
 `EVENT` is a line number or SHA prefix. External evidence closes events by itself
 (`board_event_resolution.py`: a posted bug reply, a finished order, an answered
@@ -67,7 +67,7 @@ the session takes the jobs with `board-agents.py next` and reports each with
 `board-agents.py done ID --outcome done|needs-input|blocked|failed --summary ...
 --next-action ...` (a diagnostic puts its JSON in `--next-action`).
 
-Offline tests: `python3 scripts/test-board-event-execution.py`.
+Offline tests: `python3 tests/test-board-event-execution.py`.
 
 ## Job contract
 
@@ -229,10 +229,10 @@ This removes unnecessary tool round trips, not necessarily automatic instruction
 loading. It does not introduce a slim mode for packaging agents.
 
 ```bash
-python3 scripts/board-dispatcher.py enqueue /absolute/job.json
-python3 scripts/board-dispatcher.py run --id inspect-example-1
-python3 scripts/board-dispatcher.py status inspect-example-1
-python3 scripts/board-dispatcher.py recover inspect-example-1
+python3 bin/board-dispatcher.py enqueue /absolute/job.json
+python3 bin/board-dispatcher.py run --id inspect-example-1
+python3 bin/board-dispatcher.py status inspect-example-1
+python3 bin/board-dispatcher.py recover inspect-example-1
 ```
 
 The default queue is settings' latest `updates-*` queue under `STATE_DIR`;
@@ -244,8 +244,8 @@ support offline test fixtures.
 ### Bounded queue pass
 
 ```bash
-python3 scripts/board-dispatcher.py batch --max-jobs 3
-python3 scripts/board-dispatcher.py --queue /absolute/test-queue batch \
+python3 bin/board-dispatcher.py batch --max-jobs 3
+python3 bin/board-dispatcher.py --queue /absolute/test-queue batch \
   --max-jobs 2 --codex /absolute/fake-codex
 ```
 
@@ -389,8 +389,8 @@ elapsed time.
 ## Offline validation
 
 ```bash
-python3 scripts/test-board-dispatcher.py
-python3 scripts/test-board-dispatcher.py \
+python3 tests/test-board-dispatcher.py
+python3 tests/test-board-dispatcher.py \
   --pilot-dir "$TMPDIR/claude/board-dispatcher-pilot-20261022-01"
 ```
 
@@ -431,7 +431,7 @@ not inherit them globally. The repository router and canonical packaging
 sources are not changed by the link installer.
 
 The board no longer invokes instruction synchronization in the background.
-`scripts/codex-agents-sync.sh` remains a manual compatibility command: it
+`$PACKAGING_AGENTS_DIR/scripts/codex-agents-sync.sh` remains a manual compatibility command: it
 validates that the general source is readable and nonempty, then atomically
 replaces the selected destination with a symlink. An already correct link is
 left untouched. Old generated global files migrate on the next manual run.
@@ -439,8 +439,8 @@ left untouched. Old generated global files migrate on the next manual run.
 Preview and offline validation (no home installation):
 
 ```bash
-scripts/codex-agents-sync.sh --stdout
-python3 scripts/test-codex-agents-sync.py
+$PACKAGING_AGENTS_DIR/scripts/codex-agents-sync.sh --stdout
+python3 $PACKAGING_AGENTS_DIR/scripts/test-codex-agents-sync.py
 ```
 
 The tests use `$TMPDIR/claude` from the inherited environment. `--stdout` prints only the general source. `--output PATH`
@@ -448,8 +448,8 @@ installs/checks a symlink at an alternate destination, not a generated preview.
 Install with ordinary filesystem authorization:
 
 ```bash
-scripts/codex-agents-sync.sh
-scripts/codex-agents-sync.sh --check
+$PACKAGING_AGENTS_DIR/scripts/codex-agents-sync.sh
+$PACKAGING_AGENTS_DIR/scripts/codex-agents-sync.sh --check
 ```
 
 `--install-router` is a deprecated alias for the same global symlink operation;
