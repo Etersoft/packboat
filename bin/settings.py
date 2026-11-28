@@ -24,6 +24,10 @@ Values expand $VARS and a leading ~. Derived values (functions below):
   pr_deps_file()   STATE_DIR/manifests/pr-deps.json (dependencies between upstream PRs)
   latest_queue()   the newest STATE_DIR/manifests/updates-* (None if there is none)
   update_queue()   UPDATE_QUEUE (relative = to STATE_DIR), else latest_queue()
+  stapel_dir()     env STAPEL_DIR, else STAPEL_DIR (default ../packboat-stapel; relative = to the repo):
+                   packboat-stapel, the package tests (bin/package-docker-test.sh, tests/, ...)
+  stapel_import(FILE)  a module of STAPEL_DIR/bin (screenshots.py, test-findings.py, board-stand.py)
+  stapel_env()     os.environ + STAPEL_DIR and PACKAGING_AGENTS_DIR (this checkout) for running stapel
 
 CLI (for shell scripts and checks):
   settings.py KEY|function...   print values, e.g. `settings.py nick latest_queue SPECS_DIR`
@@ -39,6 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / 'config.md'
 LOCAL = Path(os.environ.get('ALT_PACKAGING_AGENTS_CONFIG') or ROOT / 'config.local.md')
 DEFAULT_STATE_DIR = '~/.local/share/alt-packaging-agents'
+DEFAULT_STAPEL_DIR = '../packboat-stapel'
 KEY_RE = re.compile(r'^([A-Z][A-Z0-9_]*):[ \t]*(.*?)\s*$')
 TRUE = ('yes', 'true', '1', 'on')
 
@@ -232,6 +237,40 @@ class Settings:
     def update_queue(self):
         return self.path('UPDATE_QUEUE', base=self.state_dir()) or self.latest_queue()
 
+    def stapel_dir(self):
+        """packboat-stapel (package tests): env STAPEL_DIR, else the STAPEL_DIR key; relative = to the repo."""
+        value = os.environ.get('STAPEL_DIR')
+        if value:
+            path = Path(value).expanduser()
+            return (path if path.is_absolute() else ROOT / path).resolve()
+        return self.path('STAPEL_DIR', DEFAULT_STAPEL_DIR).resolve()
+
+    def stapel_env(self, env=None):
+        """Environment for a stapel script: it uses this checkout as its alt-packaging-agents."""
+        return {**(os.environ if env is None else env), 'STAPEL_DIR': str(self.stapel_dir()),
+                'PACKAGING_AGENTS_DIR': str(ROOT)}
+
+    def stapel_import(self, filename, name=None):
+        """Load STAPEL_DIR/bin/FILENAME as a module (its bin/ goes to the end of sys.path for stapel_env)."""
+        import importlib.util
+        bin_dir = self.stapel_dir() / 'bin'
+        if str(bin_dir) not in sys.path:
+            sys.path.append(str(bin_dir))
+        name = name or Path(filename).stem.replace('-', '_')
+        if name in sys.modules:
+            return sys.modules[name]
+        if not (bin_dir / filename).is_file():
+            raise ImportError(f'no {bin_dir / filename}: STAPEL_DIR (config.local.md) must point to packboat-stapel')
+        spec = importlib.util.spec_from_file_location(name, bin_dir / filename)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[name]
+            raise
+        return module
+
     def tmp_base(self):
         """Per-user private tmp of ALT (pam_mktemp): $TMPDIR, else /tmp/.private/USER."""
         return Path(os.environ.get('TMPDIR') or f'/tmp/.private/{getpass.getuser()}')
@@ -291,9 +330,11 @@ def queue_arg(directory):
     return path
 tmp_dir = SETTINGS.tmp_dir
 tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
+stapel_dir, stapel_env, stapel_import = SETTINGS.stapel_dir, SETTINGS.stapel_env, SETTINGS.stapel_import
 
 DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
-           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'hasher_dir', 'tmp_dir')
+           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'hasher_dir', 'tmp_dir',
+           'stapel_dir')
 
 
 def show(value):
