@@ -301,9 +301,14 @@ def update_card(board, args):
         for line in args.package:
             floor = diff_level(line, args.dir, args.screenshot_queue)
             if not floor and re.match(r'\S+\s+\S+\s*->', line):
+                # the exact command (decision of lav, 2026-11-28): the checkout of this package, BASE the previous
+                # release commit (gear/sisyphus), the script of the packaging agents (PACKAGING_AGENTS_DIR)
+                name = line.split()[0]
+                pkgdir = next((d for d in args.dir if Path(d).name == name), args.dir[0] if len(args.dir) == 1 else 'PKGDIR')
                 print(f'WARNING: {line}: no update-facts evidence for the current HEAD, level {args.level} is unchecked: '
-                      f'run update-facts.py PKGDIR BASE --queue {args.screenshot_queue} (alt-packaging-agents) '
-                      'and this command again', file=sys.stderr)
+                      f'run {settings.agents_dir()}/scripts/update-facts.py {pkgdir} gear/sisyphus --name {name} '
+                      f'--queue {args.screenshot_queue} (BASE: the previous release commit; gear/sisyphus for an update '
+                      'of a published package) and this command again', file=sys.stderr)
             if floor and order.index(floor) > order.index(args.level):
                 print(f'WARNING: {line}: level {args.level} -> {floor}: the packaging diff is more than '
                       f'{"a version bump" if args.level == "version" else "spec fixes"} (update-facts.py of alt-packaging-agents)',
