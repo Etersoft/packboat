@@ -755,7 +755,7 @@ def diagnostic(ctx, row, ident):
     context = {'event': {k: str(event[k])[:160] for k in ('kind', 'package', 'task', 'id', 'user') if event.get(k)},
                'event_line': row['line'], 'event_path': str(queue / 'review-events.jsonl'),
                'reason': str(row.get('reason', ''))[:TEXT], 'previous_job': previous,
-               'answer': row.get('answer'), 'history_directory': str(REPO / 'history'),
+               'answer': row.get('answer'), 'history_directory': str(settings.history_dir()),
                'board_file': str(queue / 'review-board.json'),
                'ftbfs_requests_file': str(queue / 'evidence/ftbfs-fix.json')}
     try:
