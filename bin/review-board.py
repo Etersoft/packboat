@@ -25,7 +25,9 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
   checkboxes + "Commit одной задачей" -> gita new BRANCH; gita add NEW build repo.git=tag ... (all
              gear subtasks of the selected TESTED tasks); gita commit NEW [-m comment];
              the group task is listed under "sent to Sisyphus" instead of its members; once it is
-             DONE the member test-only tasks are removed (gita rm, event group-cleanup);
+             DONE the member test-only tasks are removed (gita rm, event group-cleanup) by a command job of the
+             dispatcher (event external-action, bin/board_external_actions.py: no model, as the other automatic
+             girar writes of the board: the chain gita deps of branch tasks, the removal of test rebuild tasks);
   Rework   -> logs the user's text for the agent.
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
 (STAPEL_DIR/bin/package-docker-test.sh, packboat-stapel): kind, clean/upgrade result and date; no file = "нет docker-теста".
@@ -66,7 +68,7 @@ import poll_backoff  # noqa: E402
 import host_env  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
+from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import settings  # noqa: E402
@@ -78,6 +80,9 @@ import bug_deps  # noqa: E402
 import bugrefs  # noqa: E402
 import board_ledger  # noqa: E402
 import girar_queue  # noqa: E402
+# the automatic girar writes (chain gita deps, removal of test rebuild and group member tasks) are command jobs of
+# the dispatcher, without a model; the buttons stay here, synchronous (owner decision 2026-11-28)
+import board_external_actions as EXTERNAL  # noqa: E402
 import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
 import package_busy  # noqa: E402
@@ -1109,6 +1114,49 @@ class Board:
             return 409, {'error': output.splitlines()[-1], 'too_many': True}
         return (200 if result.returncode == 0 else 500), {'rc': result.returncode, 'output': output[-1500:]}
 
+    CHAIN_TRIES = 6  # a failed gita deps is tried again at the next round (10 min), as before, at most so often
+
+    def chain_jobs(self):
+        """A girar-deps command job for each tested branch task that should wait for our open Sisyphus task."""
+        rows = self.gita_ls()[0]
+        done, tries = {}, {}
+        for item in EXTERNAL.overview(self.directory, hours=24 * 30):
+            if item['action'] != 'girar-deps':
+                continue
+            pair = (str(item['task']), tuple(sorted(int(t) for t in item['params'].get('deps') or [])))
+            tries[pair] = tries.get(pair, 0) + 1
+            # waiting, running, succeeded or out of tries: not queued again (taskoteka lags behind girar)
+            if item['state'] in ('queued', 'running') or (item['state'] == 'finished' and item['rc'] == 0):
+                done.setdefault(pair[0], set()).update(pair[1])
+        for pair, count in tries.items():
+            if count >= self.CHAIN_TRIES:
+                done.setdefault(pair[0], set()).update(pair[1])
+        queued = []
+        for task, sources, rc, log in BRANCH.chain(list(self.branch_links.values()), rows,
+                                                   {t: sorted(d) for t, d in done.items()}, dry_run=True):
+            if sources:
+                job = self.external('girar-deps', task, deps=sorted(sources))
+                print(f'branch chain #{task} -> {sources}: {job or "уже в очереди"}', flush=True)
+                if job:
+                    queued.append(task)
+        return queued
+
+    def rdeps_jobs(self):
+        """Refresh the test rebuild tasks (status: girar read, local records) and queue a command job to remove
+        those whose main task is DONE (rdeps-task.py cleanup --dry-run finds them); one such job at a time."""
+        subprocess.run([sys.executable, str(self.RDEPS_TASK), 'status', '--queue', str(self.directory)],
+                       capture_output=True, timeout=1800)
+        try:
+            due = json.loads(subprocess.run([sys.executable, str(self.RDEPS_TASK), 'cleanup', '--dry-run', '--json',
+                                             '--queue', str(self.directory)], capture_output=True, text=True,
+                                            timeout=1800).stdout or '[]')
+        except (subprocess.TimeoutExpired, ValueError) as error:
+            print(f'rdeps cleanup: {error}', flush=True)
+            return None
+        if due and not EXTERNAL.pending(self.directory, 'rdeps-cleanup'):
+            return self.external('rdeps-cleanup', None, mains=sorted(int(d['main']) for d in due))
+        return None
+
     def upstream_check(self):
         """Our upstream PRs on GitHub -> cards (found PR URL, open/merged/closed), every 10 min in the background."""
         if not self.watchers or time.time() - getattr(self, 'upstream_at', 0) < 600:
@@ -1122,10 +1170,9 @@ class Board:
             try:  # branch copies vs Sisyphus for the cards and the branches page
                 rows = self.gita_ls()[0]
                 self.branch_links = {r['task']: r for r in BRANCH.links(rows)}
-                # tested branch tasks wait for their open Sisyphus task (commit order), see branch-watch.py chain
-                self.branch_chained = getattr(self, 'branch_chained', {})
-                for task, sources, rc, log in BRANCH.chain(list(self.branch_links.values()), rows, self.branch_chained):
-                    print(f'branch chain #{task} -> {sources}: rc {rc}', flush=True)
+                # tested branch tasks wait for their open Sisyphus task (commit order), see branch-watch.py chain:
+                # found here read-only (dry run), done by a command job each (girar-deps)
+                self.chain_jobs()
             except Exception as error:
                 print(f'branch links: {error}', flush=True)
             try:  # a mentee re-uploaded a reviewed task: review the new try by itself
@@ -1182,10 +1229,8 @@ class Board:
             # evidence/stuck.json and the event `stuck` for new items (bin/stuck-check.py)
             subprocess.run([sys.executable, str(ROOT / 'bin/stuck-check.py'), str(self.directory), '--report'],
                            capture_output=True, timeout=300)
-            if self.rdeps_tasks():  # test rebuild tasks: refresh results, remove them once the main task is DONE
-                for action in ('status', 'cleanup'):
-                    subprocess.run([sys.executable, str(self.RDEPS_TASK), action, '--queue', str(self.directory)],
-                                   capture_output=True, timeout=1800)
+            if self.rdeps_tasks():  # test rebuild tasks: refresh results; once the main task is DONE a job removes them
+                self.rdeps_jobs()
         threading.Thread(target=run, daemon=True).start()
 
     STATE_SECONDS = 15
@@ -1259,6 +1304,9 @@ class Board:
                     groups[int(event['task'])] = event
                 elif event.get('kind') == 'group-cleanup' and event.get('task'):
                     cleaned.add(int(event['task']))
+                elif (event.get('kind') == EXTERNAL.KIND and event.get('action') == 'group-cleanup'
+                      and str(event.get('task') or '').isdigit()):
+                    cleaned.add(int(event['task']))  # its job is queued: once, as the board did it once itself
         except (OSError, ValueError):
             pass
         review, committed = [], []
@@ -1412,6 +1460,7 @@ class Board:
                 'stands': stapel_data.stands(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
+                'external': self.external_overview(),
                 'error': error, 'updated': datetime.fromtimestamp(self.ls_at).strftime('%H:%M:%S'), 'build': BUILD}
 
     def ignore(self, name, text):
@@ -1493,6 +1542,46 @@ class Board:
             except Exception as error:  # the history line must never break the action itself
                 print(f'action history: {type(error).__name__}: {error}', flush=True)
         return record
+
+    def external(self, action, task=None, **params):
+        """Queue automatic girar write ACTION as a command job (board_external_actions.py); None while the same
+        action for TASK still waits or runs."""
+        if EXTERNAL.pending(self.directory, action, task):
+            return None
+        record = self.event(EXTERNAL.KIND, task, **EXTERNAL.request(action, task, **params))
+        return EXTERNAL.job_id(record)
+
+    def external_overview(self):
+        """Automatic actions waiting, running or finished within a day (the cards show them)."""
+        try:
+            return EXTERNAL.overview(self.directory)
+        except (OSError, ValueError) as error:
+            print(f'external actions: {type(error).__name__}: {error}', flush=True)
+            return []
+
+    def finish_results(self):
+        """Finished command jobs, once each (ID.done): the history lines the board wrote when it ran them itself
+        (group cleanup), and a fresh girar list."""
+        changed = []
+        for row in self.external_overview():
+            if row['state'] not in ('finished', 'refused'):
+                continue
+            flag = EXTERNAL.marker_path(self.directory, row['request']).with_suffix('.done')
+            if flag.exists():
+                continue
+            kind = EXTERNAL.ACTIONS[row['action']].result if row['action'] in EXTERNAL.ACTIONS else None
+            if kind in self.OPERATOR_ACTIONS and row['state'] == 'finished':
+                try:
+                    self.action_history(kind, row['task'], {'user': 'автоматически', 'rc': row['rc'], 'output': row['output']})
+                except Exception as error:  # the history line must never stop the others
+                    print(f'action history: {type(error).__name__}: {error}', flush=True)
+            changed.append(row['action'])
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text(EXTERNAL.now() + '\n')
+        if changed:
+            self.branch_cache = None
+            self.gita_ls(force=True)
+        return changed
 
     GITERY_SCAN_HOURS = 24
 
@@ -2227,19 +2316,15 @@ class Board:
         return 200, {'ok': True}
 
     def cleanup_group(self, new, tasks, by_task):
-        """The group task reached DONE: remove its member test-only tasks still in taskoteka (once)."""
+        """The group task reached DONE: a command job removes its member test-only tasks still in taskoteka (once)."""
         if new in self.cleaning:
             return
         self.cleaning.add(new)
-
-        def work():
-            log = []
-            for task in tasks:
-                if task in by_task and by_task[task]['state'] in ALLOWED['rm']:
-                    remove(task, timeout=300, log=log.append)
-            self.event('group-cleanup', new, tasks=tasks, output='\n'.join(log)[-2000:])
-            self.refresh_after_change()
-        threading.Thread(target=work, daemon=True).start()
+        members = [task for task in tasks if task in by_task and by_task[task]['state'] in ALLOWED['rm']]
+        if members:
+            self.external('group-cleanup', new, tasks=members)
+        else:  # nothing left to remove: recorded as before, so it is not looked at again
+            self.event('group-cleanup', new, tasks=tasks, output='')
 
     def refresh_after_change(self):
         """girar answers `task ls` from a cache for a moment after rm/commit/run: wait, then reread."""
@@ -4425,7 +4510,7 @@ async function load(force){const r=await fetch('/api/state?lite=1'+(force?'&forc
  if(TPLAIN){$('#committed').innerHTML='';$('#other').innerHTML='';TPLAIN=false}
  $('#committedh').style.display=cm.length?'':'none';$('#committedt').style.display=cm.length?'':'none';
  patch($('#committed'),cm.map(t=>`<tr id="ctask-${parseInt(t.task,10)}"><td>${taskA(t.task)}${branchBadge((t.live||{}).branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td><details class="cmd"><summary>${pkgsDel(t.packages)}${t.level?` <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>`:''}${cveBadge(t)}${t.group?` <span class="badge">групповой: ${(t.members||[]).map(m=>'#'+m).join(', ')}</span>`:''}</summary><div class="comment">${esc(t.comment||'')}</div>${handledHtml(t)}${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}</details>${dockerHtml(t)}${(t.history||[]).length?`<a class="mute" href="#" onclick="showHist('${esc(t.history[0])}');return false">история</a>`:''}</td><td><span class="st ${esc(t.live.state)}">${esc(t.live.state)}</span>${t.live.try?` <span class="mute">· try ${esc(t.live.try)}</span>`:''}${approvalsHtml(t.live.subtasks)}</td><td class="acts">${[['gcommit','run','','crun'],stopBtn(s.allowed,t.live.state,'remove')].map(([k,label,cls,tip])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.live.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[tip||k]:'недоступно в состоянии '+esc(t.live.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.live.branch||'')}',this)">${label}</button>`}).join('')}${taskRestartButton(t.task,t.live,s)}${taskReturnButton(t.task,s)}</td></tr>`).join(''));
- patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
+ patch($('#other'),oth.map(t=>`<tr><td>${taskA(t.task)}${branchBadge(t.branch)}<br><a class="mute" href="${GIRAR}${t.task}/logs/" target="_blank">логи</a></td><td class="sub">${subtasksHtml(t.subtasks)}</td><td><span class="st ${esc(t.state)}">${esc(t.state)}</span>${t.try?` <span class="mute">· try ${esc(t.try)}</span>`:''}${approvalsHtml(t.subtasks)}${dependsHtml({live:t})}${extHtml(t.task)}</td><td class="acts">${[['run','run',''],['gcommit','commit',''],stopBtn(s.allowed,t.state,'remove')].map(([k,label,cls])=>{const ok=(s.allowed[k==='gcommit'?'commit':k]||[]).includes(t.state);return `<button class="sm${cls}" title="${ok?ACT_TIPS[k]:'недоступно в состоянии '+esc(t.state)}" ${ok?'':'disabled'} onclick="act('${k}',${t.task},'${esc(t.branch)}',this)">${k==='run'&&t.state==='FAILED'?'Перезапустить':label}</button>`}).join('')}${taskReturnButton(t.task,s)}</td></tr>`).join(''));}
 // taskoteka row parts: the branch as a colour badge (Sisyphus has none), subtasks without the flags, awaited approvals
 function branchBadge(b,all){return b&&b!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(b)}">${esc(b)}</span>`:all?'<span class="brb sis" title="для Sisyphus">Sisyphus</span>':''}
 function subtasksHtml(x){x=String(x||'');const test=x.includes('[test-only]');
@@ -4557,6 +4642,12 @@ function pkgTableHtml(t,key){const seen=new Set(),ents=[];
  const sum=`<b>${plural(ents.length,'пакет','пакета','пакетов')}</b> · docker ${runs('clean')}/${ents.length} clean ✓${fl('clean')}, upgrade ${runs('upgrade')}${fl('upgrade')} · зависимых: ${t.rdeps?(rd.length?`<span class="warn">${rd.join(', ')}</span>`:'нет'):'<span class="spin"></span>'}${probs?' · проблемы: '+probs:''}`;
  return `<details class="pkts"${dk(key+':pk')}><summary>${sum}</summary>${table}</details>`}
 // test rebuild of the consumers in girar: a copy of the task + rebuild subtasks, removed after the main task is DONE
+// the automatic girar writes run as command jobs of the dispatcher (board_external_actions.py): what is queued,
+// running or has just finished for this task, with a link to the job
+function extHtml(task){task=parseInt(task,10);const L=((LASTS||{}).external||[]).filter(x=>parseInt(x.task,10)===task||((x.params||{}).tasks||[]).map(Number).includes(task)||((x.params||{}).mains||[]).map(Number).includes(task));
+ if(!L.length)return '';const ST={queued:'в очереди заданий',running:'выполняется',finished:'выполнено',refused:'не выполнено',abandoned:'снято без выполнения'};
+ return L.slice(0,3).map(x=>{const failed=x.state==='finished'&&x.rc!==0,bad=failed||x.state==='refused';
+  return `<div class="ext ${bad?'bad':x.state==='finished'?'ok':'mute'}" title="${esc((x.output||'').slice(-400))}">${esc(x.title||x.action)}: ${esc(failed?'ошибка, rc '+x.rc:ST[x.state]||x.state)} · <a href="/agent-logs?job=${encodeURIComponent(x.job)}" title="Задание диспетчера (без модели), которое выполняет действие">задание</a></div>`}).join('')}
 function rdepsTaskHtml(t){const x=t.rdeps_task,r=t.rdeps||{};const n=new Set(Object.values(r).flatMap(d=>[...(d.build||[]),...(d.runtime||[])])).size;
  if(x&&!x.removed)return `<div class="rdeps"><b>Тестовая пересборка зависимых:</b> ${taskA(x.task)} <span class="st ${esc(x.state||'')}">${esc(x.state||'')}</span> · ${(x.rebuilds||[]).length} пакетов${(x.failed||[]).length?` · <span class="bad">не собрались: ${x.failed.map(esc).join(', ')}</span>`:x.state==='TESTED'?' · <span class="ok">все собрались</span>':''}${(x.skipped||[]).length?' · <span class="mute">не скопированы: '+x.skipped.map(esc).join(', ')+'</span>':''} <span class="mute">(удалится после коммита основной задачи)</span></div>`;
  if(!n||!['TESTED','EPERM','FAILED'].includes((t.live||{}).state))return '';
@@ -4780,7 +4871,7 @@ function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebu
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, bin/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
-  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
+  ${aheadHtml(t)}${t.live&&t.live.message?`<div class="distros"><b>Сообщение задачи</b> <span class="mute">(gita run -m, будет в истории репозитория)</span>: ${esc(t.live.message)}</div>`:''}${pkgTableHtml(t,t.task)}${findingsHtml(t)}${extHtml(t.task)}${rdepsTaskHtml(t)}${standsHtml(t)}${branchLinkHtml(t)}${branchCopiesHtml(t)}
   ${bugsHtml(t)}
   ${upstreamHtml(t)}${screenshotSlot('task',t.task)}${(t.screenshot_warnings||[]).map(w=>`<div class="rework">${esc(w)}</div>`).join('')}
   ${t.rework?`<div class="rework rw-${esc(t.rework.status)}"><b>Переделка: ${esc({requested:'запрошена',working:'в работе',done:'готово'}[t.rework.status]||t.rework.status)}</b> · ${esc((t.rework.at||'').replace('T',' ').slice(0,16))}${rwExec(t.rework.execution)}<div>${esc(t.rework.text||'')}</div>${t.rework.note?`<div class="rwans"><b>Ответ:</b> ${esc(t.rework.note)}</div>`:''}</div>`:''}${rwLog(t)}
@@ -6222,6 +6313,7 @@ def main():
     watch('orders', 600, orders_poll)
 
     def approved_poll():  # our TESTED task someone approved is committed; questions waiting for a DONE task
+        Handler.board.finish_results()  # finished command jobs (chain, cleanups): history lines, girar list
         Handler.board.approved_commits()
         answered = Handler.board.answer_done_waits()
         for ident in answered:

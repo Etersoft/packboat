@@ -210,6 +210,9 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
     if kind in ('security-branches', 'branch-bug-sends'):
         from board_security_branches import contract
         return contract(queue, record, sys.modules[__name__])
+    if kind == 'external-action':  # an automatic girar write of the board: a command job, no model
+        from board_external_actions import contract
+        return contract(queue, record, sys.modules[__name__])
     if kind == 'decision':
         resumed = direct_continuation(queue, record, busy if check_reservations else set(), tx)
         if resumed:
@@ -626,6 +629,9 @@ def follow(ctx, row):
             text = (f'Исполнитель ждёт ответа.\n\n{summary}\n\n{str(result.get("next_action") or "")[:TEXT]}'
                     f'\n\n{links(row)}\nОтветьте своим текстом.')
             question(ctx, row, 'worker', f'Нужен ответ: {label(row)}', text, (DEFER,), source_job=ident, reason=summary)
+    elif row['event'].get('kind') == 'external-action':
+        # a command job without a model (board_external_actions.py): no model diagnosis, the session looks at it
+        board_ledger.move(row, 'repair', reason=f'Автоматическое действие не выполнено: {summary}'[:TEXT])
     elif CHECKOUT_FAILED in summary:  # the ledger summary may carry a "worker exit N: " prefix
         # the host could not prepare the checkout, no worker ran: automation to fix, not a question
         board_ledger.move(row, 'repair', reason=summary)

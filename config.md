@@ -107,6 +107,12 @@ HASHER_DIR:
 ## Диспетчер и исполнители
 AGENT_CONCURRENCY: 4
 
+Автоматические записи доски в girar без нажатия (gita deps задач веток по цепочке Сизиф → ветка, удаление
+тестовых пересборок и задач группового коммита — `bin/board_external_actions.py`) выполняет сам диспетчер,
+без модели: место `AGENT_CONCURRENCY` они не занимают и сборок не ждут; одновременно их не больше:
+
+EXTERNAL_ACTION_CONCURRENCY: 1
+
 Хранилище единого журнала заданий (`bin/board_ledger_store.py`): `json` — файл
 `jobs.json` в каталоге очереди, `sqlite` — `jobs.sqlite` (без WAL, он не работает на NFS).
 Перенос между ними — `bin/board-ledger.py export | import --store`.

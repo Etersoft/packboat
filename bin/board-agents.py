@@ -68,7 +68,9 @@ def busy_host():
 
 
 def running(agents):
-    return [a for a in agents if not a.get('done') and a.get('kind') not in FREE_KINDS]
+    """Agents that take a place of AGENT_CONCURRENCY: not review/research, not a command job (light:
+    board_external_actions.py, an automatic girar write without a model)."""
+    return [a for a in agents if not a.get('done') and a.get('kind') not in FREE_KINDS and not a.get('light')]
 
 
 def stale_minutes():

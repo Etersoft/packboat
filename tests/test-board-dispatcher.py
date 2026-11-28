@@ -132,6 +132,21 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(dispatcher.read(selected / 'job.json')['id'], self.spec['id'])
         self.assertEqual([j['id'] for j in dispatcher.board_ledger.queue_rows(self.queue)], ['waiting-branch'])
 
+    def test_external_action_job_takes_no_build_slot(self):
+        # an automatic girar write (board_external_actions.py: a command job) starts while the builds fill every place
+        import board_external_actions as external
+        event = {'at': 'x', 'kind': external.KIND, 'task': 7, **external.request('girar-deps', 7, deps=[5])}
+        light = external.contract(self.queue, {'sha256': 'a' * 64, 'line': 1, 'event': event, 'job_id': 'light-1'}, None)
+        self.enqueue()
+        dispatcher.enqueue(self.queue, light)
+        dispatcher.enqueue(self.queue, dict(light, id='light-2'))
+        self.assertEqual(self.queued_ids()[:2], ['light-1', 'light-2'])  # to the head of the queue
+        with patch.object(dispatcher.agents, 'limit', lambda: 0), patch.object(dispatcher.agents, 'busy_host', lambda: 'busy'):
+            selected = dispatcher.claim(self.queue)
+            self.assertEqual(selected.name, 'light-1')
+            self.assertIsNone(dispatcher.claim(self.queue))  # EXTERNAL_ACTION_CONCURRENCY: one at a time
+        self.assertEqual(self.queued_ids(), ['light-2', self.spec['id']])
+
     def run_job(self, mode='done'):
         (Path(self.spec['cwd']) / 'mode').write_text(mode + '\n')
         self.enqueue()

@@ -69,6 +69,30 @@ the session takes the jobs with `board-agents.py next` and reports each with
 
 Offline tests: `python3 tests/test-board-event-execution.py`.
 
+## Command jobs: the automatic girar writes of the board
+
+The buttons of the board (Commit, run, rm, cancel, Approve, «Commit одной задачей», the branch send and resync,
+the test rebuild, gitery cleanup) and the commit of an approved task (AUTO_COMMIT_APPROVED) stay synchronous in
+the service: a press, or the user's policy, is the decision. What the service did on its own without a press is
+a job: `gita deps` + `gita run` of a tested branch task on its open Sisyphus task (action `girar-deps`, found by
+`branch-watch.py chain --dry-run`, done by `chain --task N`), the removal of test rebuild tasks whose main task is
+DONE (`rdeps-cleanup`: `rdeps-task.py cleanup --dry-run` finds, `cleanup MAIN...` removes) and of the member tasks of
+a committed group (`group-cleanup`). The poller writes a request line `{"kind": "external-action", "action",
+"request", "trigger": "auto", "params"}` (`bin/board_external_actions.py`).
+
+The event executor makes it a command job: the contract carries `external_request` {request, action, queue},
+exactly one authorized action (`girar-deps` or `task-remove`) and `bin/board-external-action.py` as `role_file`
+(the program, there is no role text and no model; the dispatcher refuses any other combination). The supervisor
+runs `board-external-action.py run --queue QUEUE REQUEST` itself — no codex or claude — and writes `result.json`
+from its exit code: 0 done; 1 the action failed (done, summary «Ошибка: …»; the poller may queue it anew); 3 refused
+or ambiguous (blocked; the event goes to `repair` for the session at once, without a model diagnosis). The
+executor runs a request at most once (marker `evidence/external-actions/REQUEST.json`, an interrupted attempt is
+`ambiguous` and never repeated), logs to `REQUEST.log` and writes the result line (`branch-chain`,
+`rdeps-cleanup`, `group-cleanup`). A failed `girar-deps` of the same task and dependencies is queued again at the
+next round of 10 minutes, at most 6 times (`CHAIN_TRIES`); the group cleanup is queued once. Command jobs are
+light: no `AGENT_CONCURRENCY` place, no wait for builds or host load, at most `EXTERNAL_ACTION_CONCURRENCY`
+(default 1) at once, ahead of the package work. The cards show a waiting or finished request with its job.
+
 ## Job contract
 
 An expert supplies a JSON file containing these required fields. All paths must

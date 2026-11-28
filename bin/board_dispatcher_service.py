@@ -462,15 +462,22 @@ def serve(args, queue):
                     queued = [] if paused or board_failover.standby(queue) else board_ledger.queue_rows(queue)
                     occupied = {p for r in active if not r.get('done') for p in r.get('packages', [])}
                     free = max(0, agents.limit() - len(agents.running(active)))
+                    # a job of one external action (a Commit, a branch send...) takes no build slot: up to
+                    # EXTERNAL_ACTION_CONCURRENCY of them start beside the builds (board-dispatcher.py light)
+                    light_free = max(0, int(settings.get('EXTERNAL_ACTION_CONCURRENCY') or 1)
+                                     - sum(1 for r in active if r.get('light') and not r.get('done')))
+                    light_ids = {r.get('id') for r in active + queued if r.get('light')}
                     for selected in recoveries + queued:
                         current_id = selected.get('id')
                         if current_id in attempted or current_id in children:
                             continue
                         recover = selected in recoveries
                         packages = set(selected.get('packages', []))
-                        if len(children) >= agents.limit():
-                            break
-                        if not recover and (not free or occupied.intersection(packages) or not board_queue.ready(selected)):
+                        light = bool(selected.get('light'))
+                        if not light and sum(1 for c in children if c not in light_ids) >= agents.limit():
+                            continue
+                        if not recover and (not (light_free if light else free) or occupied.intersection(packages)
+                                            or not board_queue.ready(selected)):
                             continue
                         command = [sys.executable, str(DISPATCHER), '--queue', str(queue)]
                         if recover:
@@ -490,7 +497,10 @@ def serve(args, queue):
                         event(path, 'recovery_started' if recover else 'dispatch_started', job_id=current_id)
                         attempted.add(current_id)
                         if not recover:
-                            free -= 1
+                            if light:
+                                light_free -= 1
+                            else:
+                                free -= 1
                             occupied.update(packages)
                     next_scan = time.monotonic() + args.interval
                 host_env.refresh()  # keeps the agent link of running workers on a live agent (once a minute)

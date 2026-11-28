@@ -98,6 +98,13 @@ def resolve(ctx):
     for row in rows:
         event = row['event']
         kind = event.get('kind')
+        if kind == 'external-action' and row['state'] in OPEN and event.get('request'):
+            # the request ran (by its job or by hand, board-external-action.py run): its marker tells
+            from board_external_actions import marker
+            mark = marker(queue, event['request'])
+            if mark.get('finished') and not mark.get('refused'):  # a refusal stays for the session
+                finish(row, f"External action finished: rc {mark.get('rc')}")
+                continue
         if kind == 'check-order':
             order = next((o for o in orders if o.get('id') == event.get('id')), {})
             if (order.get('kind') == 'check-order' and order.get('status') == 'done' and order.get('note')

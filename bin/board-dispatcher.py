@@ -22,6 +22,7 @@ import package_worker_context
 import board_ledger
 import board_queue
 import board_queue_health
+import board_external_actions
 from jsonstore import locked
 
 SPEC = importlib.util.spec_from_file_location('board_agents', Path(__file__).with_name('board-agents.py'))
@@ -30,6 +31,11 @@ SPEC.loader.exec_module(agents)
 EXECUTOR = 'codex-cli'
 STATUSES = ('done', 'blocked', 'needs-input', 'failed')
 SNAPSHOT_LIMIT = 128 * 1024  # Aggregate original UTF-8 bytes, never truncated.
+# a command job (board_external_actions.py: an automatic girar write of the board): no model, no build, one
+# command the supervisor runs itself; no AGENT_CONCURRENCY place, at most EXTERNAL_ACTION_CONCURRENCY at once
+EXTERNAL = board_external_actions.AUTHORIZED
+STANDARD = ('bug-reply', 'package-build', 'branch-send', 'upstream-pr')
+LIGHT_PRIORITY = 10 ** 6
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'properties': {
@@ -63,7 +69,8 @@ def contract(value, queued=False):
     """Validate without guessing a role, cwd, model, scope or outcome."""
     required = {'id', 'description', 'cwd', 'role_file', 'prompt', 'model', 'reasoning_effort',
                 'sandbox', 'allowed_scope', 'input_artifacts', 'expected_outcome', 'packages'}
-    optional = {'input_mode', 'authorized_actions', 'approval_routing', 'package_setup', 'prerequisite_task', 'diagnostic_source'}
+    optional = {'input_mode', 'authorized_actions', 'approval_routing', 'package_setup', 'prerequisite_task', 'diagnostic_source',
+                'external_request'}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
         raise ValueError('contract requires: ' + ', '.join(sorted(required))
                          + '; optional: ' + ', '.join(sorted(optional)))
@@ -85,9 +92,21 @@ def contract(value, queued=False):
     if 'prerequisite_task' in value and (type(value['prerequisite_task']) is not int
             or value['prerequisite_task'] <= 0 or actions != ['branch-send']):
         raise ValueError('prerequisite_task requires a positive Sisyphus task and branch-send')
-    if (not isinstance(actions, list) or any(a not in ('bug-reply', 'package-build', 'branch-send', 'upstream-pr') for a in actions)
+    if (not isinstance(actions, list) or any(a not in STANDARD and a not in EXTERNAL for a in actions)
             or (actions and value['sandbox'] != 'workspace-write')):
         raise ValueError('invalid explicit authorized_actions')
+    request = value.get('external_request')
+    if (EXTERNAL.intersection(actions) or request is not None) and (
+            not isinstance(request, dict) or set(request) != {'request', 'action', 'queue'}
+            or request.get('action') not in board_external_actions.ACTIONS
+            or actions != [board_external_actions.ACTIONS[request['action']].authorized]
+            or Path(value['role_file']).resolve() != board_external_actions.EXECUTOR.resolve()
+            or set(value) & {'package_setup', 'prerequisite_task', 'approval_routing', 'diagnostic_source'}
+            or value.get('input_mode') == 'snapshot'):
+        raise ValueError('an external action is a command job: one external_request, its one authorized action, '
+                         'board-external-action.py as the program')
+    if request is not None:
+        board_external_actions.marker_path(request['queue'], request['request'])  # validates the id
     if 'approval_routing' in value and (value['approval_routing'] not in ('inherit', 'automatic-review')
             or value['sandbox'] != 'workspace-write' or 'package-build' not in actions):
         raise ValueError('approval_routing requires inherit/automatic-review, workspace-write and package-build')
@@ -341,18 +360,32 @@ def enqueue(directory, spec, tx=None, **fields):
         job['snapshot_sha256'] = hashlib.sha256(payload).hexdigest()
     # security backports go first: the user expects branch tasks right after the Sisyphus build (authlib #439263
     # waited behind 30 updates, 2026-10-31)
+    if light(job):  # ahead of the package work, in the order of arrival among themselves
+        job.update(light=True, priority=LIGHT_PRIORITY)
     board_ledger.enqueue(tx, job, first='branch-send' in (spec.get('authorized_actions') or []))
     return {'id': job['id'], 'status': 'queued'}
+
+
+def light(job):
+    """A command job (external_request): it waits for no build slot."""
+    return bool(job.get('light') or (job.get('contract') or {}).get('external_request'))
+
+
+def light_limit():
+    return int(settings.get('EXTERNAL_ACTION_CONCURRENCY') or 1)
 
 
 def claim(directory, ident=None):
     """Both board writers use the same lock order. Persist reservation before removing queue row."""
     with board_queue.ownership(directory, 'dispatcher'), board_ledger.ledger(directory) as tx, \
             board_queue_health.guard(directory, tx) as health:
-        if len(agents.running(board_ledger.agents_view(tx))) >= agents.limit() or agents.busy_host():
+        full = len(agents.running(board_ledger.agents_view(tx))) >= agents.limit() or bool(agents.busy_host())
+        lights = sum(1 for j in board_ledger.running(tx) if light(j)) < light_limit()
+        if full and not lights:
             return None
         occupied = board_ledger.busy_packages(tx)
         row = next((j for j in board_ledger.queued(tx) if (not ident or j['id'] == ident)
+                    and (light(j) and lights or not light(j) and not full)
                     and not occupied.intersection(j.get('packages', [])) and board_queue.ready(j)), None)
         if not row:
             return None
@@ -463,6 +496,8 @@ def session_from(directory, ident, prompt):
 def supervise(path, lock_fd, executable):
     """Detached process owns waitpid and completion receipt; inherits lock through Codex exit."""
     job = read(path / 'job.json')
+    if job['contract'].get('external_request'):
+        return supervise_command(path, job, lock_fd)
     command = argv_for(job, path, executable)
     receipt = {'started': agents.now(), 'argv': command, 'supervisor_pid': os.getpid(),
                'effective_sandbox': effective_sandbox(job['contract']),
@@ -583,6 +618,31 @@ def supervise(path, lock_fd, executable):
         # receipt while that worker is alive; a failed wait leaves no receipt at all.
         if child:
             child.wait()
+        receipt.update(exit_code=127, error=str(error))
+    receipt['finished'] = agents.now()
+    write(path / 'receipt.json', receipt)
+    return 0
+
+
+def supervise_command(path, job, lock_fd):
+    """A command job: the supervisor runs board-external-action.py itself, no model; result.json from its exit code
+    and marker. The executor runs the request at most once (a second run or a lost first one is refused)."""
+    request = job['contract']['external_request']
+    queue, ident = Path(request['queue']), request['request']
+    command = [sys.executable, str(board_external_actions.EXECUTOR), 'run', '--queue', str(queue), ident]
+    receipt = {'started': agents.now(), 'argv': command, 'supervisor_pid': os.getpid(), 'model_started': False}
+    write(path / 'worker.json', receipt)
+    try:
+        with (path / 'stderr.log').open('w') as log:
+            child = subprocess.Popen(command, cwd=job['contract']['cwd'], stdin=subprocess.DEVNULL, stdout=log,
+                                     stderr=subprocess.STDOUT, pass_fds=(lock_fd,), env=dict(os.environ, PACKBOAT_JOB=path.name))
+            receipt['pid'] = child.pid
+            write(path / 'worker.json', receipt)
+            code = child.wait()
+        # the action's own outcome is in result.json; the receipt says the supervisor ran the command
+        receipt.update(exit_code=0, command_exit=code)
+        write(path / 'result.json', board_external_actions.command_result(queue, ident, code))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         receipt.update(exit_code=127, error=str(error))
     receipt['finished'] = agents.now()
     write(path / 'receipt.json', receipt)
