@@ -111,7 +111,7 @@ class DispatcherTest(unittest.TestCase):
 
     def test_diagnostic_uses_configured_runtime_without_package_authority(self):
         diagnostic = dict(self.spec, sandbox='workspace-write',
-            role_file=str(dispatcher.settings.agents_dir() / '.claude/agents/board-blocker.md'),
+            role_file=str(dispatcher.settings.roles_dir() / 'board-blocker.md'),
             diagnostic_source={'job_id': 'original', 'event': 'a' * 64})
         diagnostic = dispatcher.contract(diagnostic)
         with patch.object(dispatcher.settings, 'get', side_effect=lambda key:

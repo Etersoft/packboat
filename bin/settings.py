@@ -35,6 +35,8 @@ Values expand $VARS and a leading ~. Derived values (functions below):
   stapel_dir()     env STAPEL_DIR, else STAPEL_DIR (default ../packboat-stapel): packboat-stapel, the package
                    tests; only told to the workers (environment, prompts), never run by Packboat
   stapel_env()     os.environ + STAPEL_DIR, PACKAGING_AGENTS_DIR and PACKBOAT_DIR: the environment of a worker
+  roles_dir()      PACKBOAT_DIR/roles: the roles of the board's own workers (blocker diagnosis, routing,
+                   internal repair, external actions); the packaging roles stay in agents_dir()/.claude/agents
 
 CLI (for shell scripts and checks):
   settings.py KEY|function...   print values, e.g. `settings.py nick latest_queue STATE_DIR`
@@ -350,6 +352,11 @@ tmp_dir = SETTINGS.tmp_dir
 tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
 stapel_dir, stapel_env, agents_dir = SETTINGS.stapel_dir, SETTINGS.stapel_env, SETTINGS.agents_dir
 add_layers = SETTINGS.add_layers
+
+
+def roles_dir():
+    """The role files of the board's own workers (they are data given to the worker, part of Packboat)."""
+    return ROOT / 'roles'
 
 DERIVED = ['maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
            'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'tmp_dir',

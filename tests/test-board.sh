@@ -13,8 +13,8 @@ cd "$(dirname "$0")" || exit 2
 base=${TMPDIR:?TMPDIR is not set}/packboat-tests.$$
 mkdir -p "$base/agents/.claude/agents" "$base/agents/docs/instructions" || exit 2
 trap 'rm -rf "$base"' EXIT
-for role in board-blocker board-internal-repair board-routing branch-bug-reply build check coordinator queue-worker \
-        review security-branches soname update; do
+# the board's own roles (board-*.md) are the real files of roles/ in this checkout
+for role in branch-bug-reply build check coordinator queue-worker review security-branches soname update; do
     printf '# %s (test role)\n' "$role" > "$base/agents/.claude/agents/$role.md"
 done
 # a config of its own: STATE_DIR is a fresh directory, nothing of the user's state is read or written

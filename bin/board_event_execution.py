@@ -644,7 +644,7 @@ def failed(ctx, row, reason):
 
 
 def diagnosis(state, result):
-    """The diagnostic JSON of next_action (see .claude/agents/board-blocker.md), or None."""
+    """The diagnostic JSON of next_action (see roles/board-blocker.md), or None."""
     try:
         value = json.loads(result.get('next_action') or '')
     except (TypeError, ValueError):
@@ -768,7 +768,7 @@ def diagnostic(ctx, row, ident):
     if previous and directory.is_dir():
         context['worker_evidence'] = {k: v for k, v in worker_summary(directory).items() if k != 'commands'}
     return {'id': ident, 'description': f'{label(row)}: проверка причины блокировки',
-            'cwd': str(REPO), 'role_file': str(REPO / '.claude/agents/board-blocker.md'),
+            'cwd': str(REPO), 'role_file': str(settings.roles_dir() / 'board-blocker.md'),
             'prompt': 'Diagnose why this board event stopped. Read the diagnostic role first. '
                       f'Queue {queue}; previous attempt evidence {queue}/evidence/cli-jobs/{previous}. '
                       'Inspect current facts, do not merely repeat the old error. No mutation or retry. '

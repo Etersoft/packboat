@@ -72,7 +72,7 @@ def contract(value, queued=False):
     actions = value.get('authorized_actions', [])
     if 'diagnostic_source' in value:
         source = value['diagnostic_source']
-        role = settings.agents_dir() / '.claude/agents/board-blocker.md'
+        role = settings.roles_dir() / 'board-blocker.md'
         if (not isinstance(source, dict) or set(source) != {'job_id', 'event'}
                 or not re.fullmatch(r'[a-f0-9]{64}', str(source.get('event', '')))
                 or Path(value['role_file']).resolve() != role or actions

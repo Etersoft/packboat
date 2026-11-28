@@ -38,6 +38,7 @@ Packboat — сервис агентов сборки ALT Linux: веб-доск
 |---------|---------|
 | `bin/` | всё исполняемое и модули: `review-board.py` (доска), `board-dispatcher-service.py` и `board-dispatcher.py` (диспетчер), `board-*.py` (карточки, вопросы, записи, события, агенты, журнал заданий), очередь (`package-update-queue.py`, `queue-refresh.py`, `queue-sync-tasks.py`), знания об ALT, нужные доске (`girar_tasks.py`, `altrepo_sync.py`, `altrepo-query.py`, `package-source.py`, `package_busy.py`, `package_groups.py`, `package-rdeps.py`, `branch-watch.py`, `girar_quota.py`, `gitery-cleanup.py`, ...), ядро (`settings.py`, `cache.py`, `netlog.py`, `jsonstore.py`, `host_env.py`, `hostload.py`, `disk_space.py`, `poll_backoff.py`), `stapel_data.py` (данные stapel), `install-services.sh` |
 | `bin/netlog/` | обёртки `eget`, `ssh` для журнала внешних запросов (`netlog.py` ставит их первыми в PATH) |
+| `roles/` | роли собственных исполнителей доски (данные для исполнителя): `board-blocker.md` (разбор блокировки), `board-routing.md` (маршрутизация), `board-internal-repair.md` (внутренний ремонт); роли сборки пакетов остаются в `alt-packaging-agents/.claude/agents/` |
 | `web/` | скрипты и картинки страницы (`dispatcher.js`, `agent-logs.*`, `screenshots.js`, логотип) |
 | `systemd/` | `packboat.service` (доска), `packboat-dispatcher.service` (диспетчер) |
 | `tests/` | офлайн-тесты: `tests/test-board.sh` прогоняет все |

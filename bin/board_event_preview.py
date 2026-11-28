@@ -216,7 +216,7 @@ def tick(queue):
         prompt = constraints(selected['event'])
         dispatcher.enqueue(queue, {
             'id': job, 'description': f'PREVIEW ONLY: route event {selected["line"]}',
-            'cwd': str(REPO), 'role_file': str(REPO / '.claude/agents/board-routing.md'),
+            'cwd': str(REPO), 'role_file': str(settings.roles_dir() / 'board-routing.md'),
             'prompt': prompt, 'model': 'gpt-6-luna', 'reasoning_effort': 'low',
             'sandbox': 'read-only', 'allowed_scope': [prompt],
             'input_artifacts': [str(snapshot)], 'input_mode': 'snapshot',

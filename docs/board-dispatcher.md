@@ -33,7 +33,7 @@ handler becomes one ledger event with one job at a time:
 
 - new line → exec job; job `done` → event done;
 - `needs-input` → waiting-human on the worker's own question (`--source-event`);
-- `blocked`/`failed` → one read-only diagnostic job (`.claude/agents/board-blocker.md`);
+- `blocked`/`failed` → one read-only diagnostic job (`roles/board-blocker.md` of Packboat);
   safe to resume → one resume job; a user decision → a board question;
   a fault of the automation → `repair` for the main session;
 - an answer on the board: «продолжить» or an answer to the worker → resume;
@@ -198,7 +198,7 @@ For a read-only routing job, add the single optional contract field
 `"input_mode": "snapshot"`. It captures every explicitly listed `input_artifacts`
 file at enqueue. Omission or `"input_mode": "paths"` retains existing behavior;
 no other contract fields change. Snapshot mode requires `sandbox: read-only`.
-Use `.claude/agents/board-routing.md` as `role_file` for new routing contracts,
+Use `roles/board-routing.md` of Packboat (`settings.roles_dir()`) as `role_file` for new routing contracts,
 or keep the previous role when measuring the same job with snapshots.
 
 The aggregate limit is **128 KiB (131072 original UTF-8 bytes)** across all inputs,
