@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Settings of alt-packaging-agents for the current user.
+"""Settings of Packboat (the review board, the dispatcher and the work queue) for the current user.
 
-Read config.md of the repository (shared template with generic defaults), then config.local.md
-(personal values, not in git; ALT_PACKAGING_AGENTS_CONFIG points to another file); a non-empty key of
+Read config.md of this repository (shared template with generic defaults), then config.local.md
+(personal values, not in git; PACKBOAT_CONFIG points to another file); a non-empty key of
 config.local.md overrides the same key of config.md.
+
+Programs that use Packboat (alt-packaging-agents) add their own files with add_layers(): the order is
+packboat config.md < their defaults < their personal files < packboat config.local.md, so a key set in
+Packboat's own config.local.md is the same for the service and for them. A relative path is taken from
+the directory of the config file that defined the key.
 
 Syntax of both files (markdown, everything else is prose):
   KEY: value            a scalar
@@ -17,20 +22,22 @@ Values expand $VARS and a leading ~. Derived values (functions below):
   gitery_user()    GITERY_USER, else nick()
   girar_host()     GIRAR_HOST (ssh alias of girar, default gyle); gitery_host(): GITERY_HOST (gitery)
   github_user()    GITHUB_USER, empty: features that need it are off
-  state_dir()      STATE_DIR (default ~/.local/share/alt-packaging-agents; relative = to the repo)
+  state_dir()      STATE_DIR (default ~/.local/share/alt-packaging-agents; relative = to the config file)
   history_dir()    STATE_DIR/history (build history per package)
   mentees_file()   STATE_DIR/manifests/mentees.json
   package_groups_file()  PACKAGE_GROUPS, else STATE_DIR/manifests/package-groups.json
   pr_deps_file()   STATE_DIR/manifests/pr-deps.json (dependencies between upstream PRs)
   latest_queue()   the newest STATE_DIR/manifests/updates-* (None if there is none)
   update_queue()   UPDATE_QUEUE (relative = to STATE_DIR), else latest_queue()
-  stapel_dir()     env STAPEL_DIR, else STAPEL_DIR (default ../packboat-stapel; relative = to the repo):
-                   packboat-stapel, the package tests (bin/package-docker-test.sh, tests/, ...)
-  stapel_import(FILE)  a module of STAPEL_DIR/bin (screenshots.py, test-findings.py, board-stand.py)
-  stapel_env()     os.environ + STAPEL_DIR and PACKAGING_AGENTS_DIR (this checkout) for running stapel
+  agents_dir()     env PACKAGING_AGENTS_DIR, else PACKAGING_AGENTS_DIR (default ../alt-packaging-agents):
+                   the instructions the dispatcher gives its workers (.claude/agents/*.md, docs/instructions/)
+                   and their working directory; Packboat never runs or imports code from there
+  stapel_dir()     env STAPEL_DIR, else STAPEL_DIR (default ../packboat-stapel): packboat-stapel, the package
+                   tests; only told to the workers (environment, prompts), never run by Packboat
+  stapel_env()     os.environ + STAPEL_DIR, PACKAGING_AGENTS_DIR and PACKBOAT_DIR: the environment of a worker
 
 CLI (for shell scripts and checks):
-  settings.py KEY|function...   print values, e.g. `settings.py nick latest_queue SPECS_DIR`
+  settings.py KEY|function...   print values, e.g. `settings.py nick latest_queue STATE_DIR`
   settings.py --dump            all keys and derived values
 """
 import getpass
@@ -39,11 +46,13 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent  # the packboat checkout
+BIN = ROOT / 'bin'
 CONFIG = ROOT / 'config.md'
-LOCAL = Path(os.environ.get('ALT_PACKAGING_AGENTS_CONFIG') or ROOT / 'config.local.md')
+LOCAL = Path(os.environ.get('PACKBOAT_CONFIG') or ROOT / 'config.local.md')
 DEFAULT_STATE_DIR = '~/.local/share/alt-packaging-agents'
 DEFAULT_STAPEL_DIR = '../packboat-stapel'
+DEFAULT_AGENTS_DIR = '../alt-packaging-agents'
 KEY_RE = re.compile(r'^([A-Z][A-Z0-9_]*):[ \t]*(.*?)\s*$')
 TRUE = ('yes', 'true', '1', 'on')
 
@@ -68,21 +77,40 @@ def parse(text):
 
 
 class Settings:
-    def __init__(self, values):
+    def __init__(self, values, bases=None, files=()):
         self.values = values
+        self.bases = bases or {}  # KEY: the directory of the config file that defined it (relative paths)
+        self.files = list(files)
 
     @classmethod
     def from_text(cls, *texts):
         """Later texts override earlier ones (config.md, config.local.md); an empty value keeps the earlier one."""
-        values = {}
-        for text in texts:
-            values.update({k: v for k, v in parse(text).items() if v or k not in values})
-        return cls(values)
+        return cls.from_layers([(text, ROOT) for text in texts])
 
     @classmethod
-    def load(cls):
-        texts = [path.read_text() for path in (CONFIG, LOCAL) if path.is_file()]
-        return cls.from_text(*texts)
+    def from_layers(cls, layers, files=()):
+        """LAYERS: [(text, base directory)]; later ones override earlier ones, an empty value keeps the earlier."""
+        values, bases = {}, {}
+        for text, base in layers:
+            for key, value in parse(text).items():
+                if value or key not in values:
+                    values[key], bases[key] = value, base
+        return cls(values, bases, files)
+
+    @staticmethod
+    def layer_files(defaults=(), personal=()):
+        return [CONFIG, *defaults, *personal, LOCAL]
+
+    @classmethod
+    def load(cls, defaults=(), personal=()):
+        files = [Path(p) for p in cls.layer_files(defaults, personal) if Path(p).is_file()]
+        return cls.from_layers([(path.read_text(), path.resolve().parent) for path in files], files)
+
+    def add_layers(self, defaults=(), personal=()):
+        """Read again with the config files of a program that uses Packboat: DEFAULTS after config.md,
+        PERSONAL before config.local.md. In place: the module-level shortcuts stay bound to this object."""
+        fresh = self.load(defaults, personal)
+        self.values, self.bases, self.files = fresh.values, fresh.bases, fresh.files
 
     # --- raw values ------------------------------------------------------------------------
     @staticmethod
@@ -152,12 +180,15 @@ class Settings:
         return self.get_list('REVIEW_BOARD_HOSTS') or ['localhost']
 
     def path(self, key, default=None, base=None):
-        """A path key (None if unset and no default); relative paths are taken from base (the repo)."""
-        value = self.get(key) or (self.expand(default) if default else '')
+        """A path key (None if unset and no default); a relative path is taken from BASE, else from the
+        directory of the config file that set the key (a default: from this repository)."""
+        value = self.get(key)
+        origin = self.bases.get(key) if value else None
+        value = value or (self.expand(default) if default else '')
         if not value:
             return None
         path = Path(value)
-        return path if path.is_absolute() else (base or ROOT) / path
+        return path if path.is_absolute() else (base or origin or ROOT) / path
 
     # --- derived ---------------------------------------------------------------------------
     def maintainer(self):
@@ -230,46 +261,33 @@ class Settings:
         """latest_queue(), or exit with a hint when STATE_DIR has no queue yet."""
         queue = self.latest_queue()
         if not queue:
-            sys.exit(f'no update queue in {self.queues_dir()}/updates-*: run scripts/doctor.py --init '
+            sys.exit(f'no update queue in {self.queues_dir()}/updates-*: run scripts/doctor.py --init of alt-packaging-agents '
                      'or pass the queue directory')
         return queue
 
     def update_queue(self):
         return self.path('UPDATE_QUEUE', base=self.state_dir()) or self.latest_queue()
 
-    def stapel_dir(self):
-        """packboat-stapel (package tests): env STAPEL_DIR, else the STAPEL_DIR key; relative = to the repo."""
-        value = os.environ.get('STAPEL_DIR')
+    def env_path(self, env, key, default):
+        """env ENV, else KEY (relative = to its config file), else DEFAULT (relative = to this repository)."""
+        value = os.environ.get(env)
         if value:
             path = Path(value).expanduser()
             return (path if path.is_absolute() else ROOT / path).resolve()
-        return self.path('STAPEL_DIR', DEFAULT_STAPEL_DIR).resolve()
+        return self.path(key, default).resolve()
+
+    def agents_dir(self):
+        """alt-packaging-agents: the instructions and the working directory of the dispatcher's workers."""
+        return self.env_path('PACKAGING_AGENTS_DIR', 'PACKAGING_AGENTS_DIR', DEFAULT_AGENTS_DIR)
+
+    def stapel_dir(self):
+        """packboat-stapel (package tests): env STAPEL_DIR, else the STAPEL_DIR key."""
+        return self.env_path('STAPEL_DIR', 'STAPEL_DIR', DEFAULT_STAPEL_DIR)
 
     def stapel_env(self, env=None):
-        """Environment for a stapel script: it uses this checkout as its alt-packaging-agents."""
+        """Environment of a worker: where the package tests, the packaging instructions and Packboat are."""
         return {**(os.environ if env is None else env), 'STAPEL_DIR': str(self.stapel_dir()),
-                'PACKAGING_AGENTS_DIR': str(ROOT)}
-
-    def stapel_import(self, filename, name=None):
-        """Load STAPEL_DIR/bin/FILENAME as a module (its bin/ goes to the end of sys.path for stapel_env)."""
-        import importlib.util
-        bin_dir = self.stapel_dir() / 'bin'
-        if str(bin_dir) not in sys.path:
-            sys.path.append(str(bin_dir))
-        name = name or Path(filename).stem.replace('-', '_')
-        if name in sys.modules:
-            return sys.modules[name]
-        if not (bin_dir / filename).is_file():
-            raise ImportError(f'no {bin_dir / filename}: STAPEL_DIR (config.local.md) must point to packboat-stapel')
-        spec = importlib.util.spec_from_file_location(name, bin_dir / filename)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            del sys.modules[name]
-            raise
-        return module
+                'PACKAGING_AGENTS_DIR': str(self.agents_dir()), 'PACKBOAT_DIR': str(ROOT)}
 
     def tmp_base(self):
         """Per-user private tmp of ALT (pam_mktemp): $TMPDIR, else /tmp/.private/USER."""
@@ -330,11 +348,12 @@ def queue_arg(directory):
     return path
 tmp_dir = SETTINGS.tmp_dir
 tmp_base, hasher_dir, package_dir = SETTINGS.tmp_base, SETTINGS.hasher_dir, SETTINGS.package_dir
-stapel_dir, stapel_env, stapel_import = SETTINGS.stapel_dir, SETTINGS.stapel_env, SETTINGS.stapel_import
+stapel_dir, stapel_env, agents_dir = SETTINGS.stapel_dir, SETTINGS.stapel_env, SETTINGS.agents_dir
+add_layers = SETTINGS.add_layers
 
-DERIVED = ('maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
-           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'hasher_dir', 'tmp_dir',
-           'stapel_dir')
+DERIVED = ['maintainer', 'nick', 'gitery_user', 'girar_host', 'gitery_host', 'github_user', 'update_also_for',
+           'state_dir', 'queues_dir', 'history_dir', 'mentees_file', 'orders_file', 'build_plan_file', 'latest_queue', 'update_queue', 'tmp_dir',
+           'stapel_dir', 'agents_dir']
 
 
 def show(value):
@@ -350,7 +369,8 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 2
     if argv[0] == '--dump':
-        print(f'# {CONFIG}' + (f' + {LOCAL}' if LOCAL.is_file() else ' (no config.local.md)'))
+        print('# ' + ' + '.join(map(str, SETTINGS.files or [CONFIG]))
+              + ('' if LOCAL.is_file() else f' (no {LOCAL})'))
         for key in sorted(SETTINGS.values):
             value = SETTINGS.values[key]
             print(f'{key}: ' + (show([SETTINGS.expand(v) for v in value]) if isinstance(value, list)

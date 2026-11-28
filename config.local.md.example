@@ -1,0 +1,20 @@
+# Личные настройки Packboat (пример)
+
+Скопировать в `config.local.md` рядом (не в git) и поправить. Ключ отсюда заменяет такой же
+ключ из `config.md`; итоговые значения — `bin/settings.py --dump`. Здесь — настройки сервиса и
+общие с агентами сборки: alt-packaging-agents читает этот файл последним, поэтому ключ отсюда
+одинаков для доски, диспетчера и агентов.
+
+MAINTAINER: Имя Фамилия <nick@altlinux.org>
+GITHUB_USER:
+STATE_DIR: ~/Projects/Claude/packboat-state-nick
+PACKAGE_ROOT: ~/Projects/git-alt
+SPECS_DIR: ~/Projects/specs
+UPDATE_ALSO_FOR:
+REVIEW_BOARD_HOSTS: localhost
+REVIEW_BOARD_AUTH: none
+
+Пути к соседним репозиториям (по умолчанию — соседние каталоги):
+
+PACKAGING_AGENTS_DIR: ../alt-packaging-agents
+STAPEL_DIR: ../packboat-stapel
