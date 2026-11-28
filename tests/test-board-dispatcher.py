@@ -203,7 +203,10 @@ class DispatcherTest(unittest.TestCase):
             # the rpmbs guard hooks run without TUI trust (lav, board codex-hooks-trust)
             self.assertIn('--dangerously-bypass-hook-trust', argv)
             self.assertEqual(argv[argv.index('--add-dir') + 1], str(SCRIPT.parent.parent))
-            self.assertEqual(argv.count('--add-dir'), 1)
+            # and STATE_DIR, its own repository: the queue, histories and the job's result file
+            dirs = [argv[i + 1] for i, a in enumerate(argv) if a == '--add-dir']
+            self.assertIn(str(Path(dispatcher.settings.state_dir()).resolve()), dirs)
+            self.assertEqual(len(dirs), len(set(dirs)))
             generic = dispatcher.argv_for({'contract': self.spec}, self.path, str(self.fake))
             self.assertNotIn('--skip-git-repo-check', generic)
             self.assertIn('--dangerously-bypass-hook-trust', generic)

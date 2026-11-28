@@ -395,7 +395,10 @@ def argv_for(job, path, executable):
         and 'package-build' in spec.get('authorized_actions', [])
         and not board_root.is_relative_to(Path(spec['cwd']).resolve())) else []
     if effective_sandbox(spec) == 'workspace-write':
-        configured = settings.get_list('WORKER_WRITABLE_DIRS')
+        # STATE_DIR (queue, histories, evidence, the job's own result file) is its own repository since
+        # 2026-11-28, outside this one: without it the worker cannot write its result (json-repair #442757)
+        configured = [str(settings.state_dir())] if board_flags else []
+        configured += settings.get_list('WORKER_WRITABLE_DIRS')
         seen = {Path(spec['cwd']).resolve(), board_root} if board_flags else {Path(spec['cwd']).resolve()}
         for raw in configured:
             directory = Path(raw).expanduser()
