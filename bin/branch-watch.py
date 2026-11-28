@@ -7,7 +7,7 @@ Usage: branch-watch.py [UPDATE_QUEUE] [--json]       print the table (or JSON)
        branch-watch.py check BRANCH PKG [PKG ...] [UPDATE_QUEUE] [--json]
        branch-watch.py links [UPDATE_QUEUE] [--json]
        branch-watch.py resync TASK [UPDATE_QUEUE] [--dry-run]
-       branch-watch.py chain [--dry-run]
+       branch-watch.py chain [--dry-run] [--task N]
 
 Tracked = packages of the review-board cards sent to Sisyphus (committed) plus
 UPDATE_QUEUE/branch-watch.json "packages", minus its "excluded". Groups come from
@@ -37,7 +37,8 @@ Sisyphus first - links shows which branch copies have to follow.
 chain: commit order Sisyphus -> branch. A branch task is sent without a dependency on our open Sisyphus task
 (unless that one is BUILDING) so that it is tested at once; when it is TESTED/EPERM and its Sisyphus task
 is still open, `gita deps TASK add SISTASK` (resets it to NEW) and `gita run`: it waits POSTPONED and
-builds by itself after the Sisyphus commit. The board does it every 10 minutes.
+builds by itself after the Sisyphus commit. The board looks every 10 minutes (chain --dry-run in it) and queues a
+job for each such task (board_external_actions.py, action girar-deps): the worker runs `chain --task N`.
 resync TASK: replace the stale packages of the branch task with the newer release (gita add TASK build
 NAME.git=TAG, or copy NAME when only Sisyphus has it), gita deps on the Sisyphus task only in BUILDING,
 gita run TASK; existing dependencies are kept, the commit (approval) stays with the user.
@@ -1181,7 +1182,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--copy', nargs='+', action='extend', default=[], help='send: Sisyphus source packages to copy first (repeatable)')
     parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
-    parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new')
+    parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new; '
+                        'chain: only this branch task')
     parser.add_argument('--allow-foreign', action='store_true', help='send: even when another user has an open task with the package in the branch')
     parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
     args = parser.parse_args()
@@ -1189,10 +1191,15 @@ def main():
     if words[:1] in (['links'], ['resync'], ['chain']):
         rows_ = task_rows()
         if words[0] == 'chain':
-            for task, sources, rc, log in chain(links(rows_), rows_, dry_run=args.dry_run):
+            records = [r for r in links(rows_) if not args.task or int(r['task']) == args.task]
+            if args.task and not records:
+                print(f'#{args.task}: not an open branch task of ours, nothing to chain')
+            failed = 0
+            for task, sources, rc, log in chain(records, rows_, dry_run=args.dry_run):
+                failed = failed or rc
                 print(f"#{task} -> {' '.join('#' + str(t) for t in sources)}" + (f' FAILED rc={rc}' if rc else ''))
                 print('\n'.join(log))
-            return 0
+            return 1 if failed else 0
         if words[0] == 'links':
             data = links(rows_)
             if args.json:

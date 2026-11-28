@@ -10,13 +10,17 @@
       src.rpm subtasks of MAIN are re-sent from the local package dir (shared project index) with
       `rpmbs -B -a TASK -S` when its HEAD is the same version-release; otherwise listed as skipped.
   rdeps-task.py status [MAIN...]   state of the test tasks and the consumers that failed to build
-  rdeps-task.py cleanup            `gita rm` the test task once MAIN is DONE (or gone)
+  rdeps-task.py cleanup [MAIN...] [--dry-run] [--json]
+                                   `gita rm` the test task once MAIN is DONE (or gone); --dry-run: only list the
+                                   due ones (the board looks every 10 minutes and queues a job to remove them:
+                                   board_external_actions.py, action rdeps-cleanup)
 Records: UPDATE_QUEUE/evidence/rdeps-tasks.json {MAIN: {task, packages, rebuilds, skipped, state,
 failed, created, removed}}; the review board shows them on the card of MAIN.
 """
 
 import argparse
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -154,18 +158,37 @@ def status(directory, mains):
     return 0
 
 
-def cleanup(directory):
+def due(records, mains=()):
+    """[(main, record, main state)] whose test task may go: MAIN is DONE (or gone), the test task is not committed."""
+    found = []
+    for main, record in records.items():
+        if record.get('removed') or (mains and main not in mains):
+            continue
+        state = (task_info(int(main)) or {}).get('state')
+        if state not in (None, 'DONE'):
+            continue
+        test_state = (task_info(record['task']) or {}).get('state')
+        if test_state in ('DONE', 'COMMITTING'):
+            print(f"#{record['task']} is {test_state}: not removed", file=sys.stderr)
+            continue
+        found.append((main, record, state))
+    return found
+
+
+def cleanup(directory, mains=(), dry_run=False, as_json=False):
+    if dry_run:  # read only: what a cleanup would remove now
+        try:
+            records = json.loads((directory / 'evidence/rdeps-tasks.json').read_text())
+        except (OSError, ValueError):
+            records = {}
+        found = due(records, mains)
+        if as_json:
+            print(json.dumps([{'main': int(main), 'task': record['task'], 'state': state} for main, record, state in found]))
+        for main, record, state in ([] if as_json else found):
+            print(f"#{main} {state or 'gone'}: test rebuild #{record['task']} would be removed")
+        return 0
     with locked(directory / 'evidence/rdeps-tasks.json', {}) as records:
-        for main, record in records.items():
-            if record.get('removed'):
-                continue
-            state = (task_info(int(main)) or {}).get('state')
-            if state not in (None, 'DONE'):
-                continue
-            test_state = (task_info(record['task']) or {}).get('state')
-            if test_state in ('DONE', 'COMMITTING'):
-                print(f"#{record['task']} is {test_state}: not removed", file=sys.stderr)
-                continue
+        for main, record, state in due(records, mains):
             # cancel a still running test task, wait a little for girar to unlock it; the next run retries
             if remove(record['task'], timeout=60, log=lambda text: print(text, file=sys.stderr)):
                 record['removed'] = now()
@@ -191,6 +214,9 @@ def main():
     p.add_argument('mains', nargs='*')
     p.add_argument('--queue', type=Path)
     p = sub.add_parser('cleanup')
+    p.add_argument('mains', nargs='*')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--json', action='store_true')
     p.add_argument('--queue', type=Path)
     args = parser.parse_args()
     directory = args.queue or settings.require_queue()
@@ -199,7 +225,7 @@ def main():
         return create(args.main, directory, kinds, args.dry_run, args.force, args.sample)
     if args.command == 'status':
         return status(directory, args.mains)
-    return cleanup(directory)
+    return cleanup(directory, args.mains, args.dry_run, args.json)
 
 
 if __name__ == '__main__':
