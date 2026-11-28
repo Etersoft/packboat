@@ -270,6 +270,9 @@ def repo_versions_quick(names):
     return result
 
 
+RELEASE_SPECS = {}  # (package dir, name, tag) -> (tag ref stamp, spec text): Board.release_security_ids
+
+
 @functools.lru_cache(maxsize=4096)
 def _evr_cmp(left, right):
     try:
@@ -1765,8 +1768,20 @@ class Board:
         directory = settings.package_dir(name)
         if not directory:
             return []
-        spec = subprocess.run(['git', '-C', str(directory), 'show', f'{new}:{name}.spec'], capture_output=True, text=True)
-        text = spec.stdout if spec.returncode == 0 else ''
+        # a build of the board ran `git show` 250 times for the same tags: kept while the tag ref is the same
+        # (loose ref or packed-refs mtime: a retagged release reads afresh)
+        refs = [Path(directory) / '.git/refs/tags' / new, Path(directory) / '.git/packed-refs']
+        stamp = tuple(r.stat().st_mtime if r.exists() else None for r in refs)
+        key = (str(directory), name, new)
+        memo = RELEASE_SPECS.get(key)
+        if memo and memo[0] == stamp:
+            text = memo[1]
+        else:
+            spec = subprocess.run(['git', '-C', str(directory), 'show', f'{new}:{name}.spec'], capture_output=True, text=True)
+            text = spec.stdout if spec.returncode == 0 else ''
+            if len(RELEASE_SPECS) > 2000:  # releases long gone from the board
+                RELEASE_SPECS.clear()
+            RELEASE_SPECS[key] = (stamp, text)  # no such tag yet too: its ref appearing changes the stamp
         if not text:
             files = sorted(Path(directory).glob('*.spec'))
             text = files[0].read_text(errors='replace') if files else ''
