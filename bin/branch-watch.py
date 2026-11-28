@@ -460,10 +460,10 @@ class Container:
                                 capture_output=True, text=True).stdout.split()
         image = next((i for i in IMAGES.get(branch, [f'alt:{branch}']) if i in images), None)
         if not image:
-            raise RuntimeError(f'no docker image for {branch} (scripts/build-test-images.sh {branch})')
+            raise RuntimeError(f'no docker image for {branch} ({settings.stapel_dir()}/bin/build-test-images.sh {branch})')
         path = 'ALTLinux/Sisyphus' if branch == 'sisyphus' else f'ALTLinux/{branch}/branch'
         arches = ('x86_64', 'noarch') if branch in NO_I586 else ('x86_64', 'x86_64-i586', 'noarch')
-        # the local mirror /var/ftp/pub/... (p11, c11f1, ... as test-image-lib.sh uses it), else download.etersoft.ru
+        # the local mirror /var/ftp/pub/... (p11, c11f1, ... as stapel lib/test-image-lib.sh uses it), else download.etersoft.ru
         local = Path(LOCAL_MIRROR, 'pub', path, 'x86_64').is_dir()
         volume = ['-v', f'{LOCAL_MIRROR}:{LOCAL_MIRROR}:ro'] if local else []
         self.id = subprocess.run(['docker', 'run', '-d', '--rm', *volume, image, 'sleep', '1800'],

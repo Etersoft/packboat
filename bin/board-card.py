@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jsonstore import locked  # noqa: E402
 import netlog  # noqa: E402
 import settings  # noqa: E402
-import screenshots  # noqa: E402
+screenshots = settings.stapel_import('screenshots.py')  # packboat-stapel (STAPEL_DIR)
 
 
 def source_warnings(task):
@@ -225,7 +225,7 @@ def screenshot_warnings(card, queue):
     for directory in card.get('dirs', []):
         path = Path(directory)
         name = path.name
-        gui = (ROOT / 'scripts/gui-tests' / (name + '.py')).is_file()
+        gui = (settings.stapel_dir() / 'tests/gui' / (name + '.py')).is_file()
         tracked = subprocess.run(['git', '-C', directory, 'ls-files'], capture_output=True, text=True)
         gui = gui or any(f.endswith('.desktop') for f in tracked.stdout.splitlines())
         if not gui or name in covered:

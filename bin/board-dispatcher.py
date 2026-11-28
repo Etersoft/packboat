@@ -211,7 +211,8 @@ def prompt_for(job):
         # nfs-ganesha (2026-11-26): a worker asked to start someone else's powered-off VM 612 for its test
         'VMs: never start, stop, change or log into a VM that is not yours (name without the lav- prefix), not even a '
         'powered-off one that looks suitable; a VM stand is always your own linked clone of a template named '
-        'lav-PACKAGE-OS (docs/vm-testing.md), registered with board-stand.py. Prefer docker tests.\n'
+        f'lav-PACKAGE-OS ({settings.stapel_dir()}/docs/vm-testing.md), registered with '
+        f'{settings.stapel_dir()}/bin/board-stand.py. Prefer docker tests.\n'
         'Write files (history, notes) with a quoted heredoc (<<\'EOF\') or with python, never with an unquoted '
         '<<EOF: backticks and $(...) in the text run as commands there (a quoted `rpmbs -B -u` sent a duplicate '
         'girar task).\n'
@@ -480,6 +481,7 @@ def supervise(path, lock_fd, executable):
                 return 0
         host_env.refresh(max_age=0)
         env = dict(os.environ, PACKBOAT_JOB=path.name)  # board-decision.py add links its questions to this job
+        env.update(settings.stapel_env({}))  # "$STAPEL_DIR"/bin/package-docker-test.sh in the prompts and docs
         if not env.get('TMPDIR'):
             # the systemd user service has no login TMPDIR; workers must stop without one (global CLAUDE.md)
             private = Path('/tmp/.private') / (os.environ.get('USER') or Path.home().name)

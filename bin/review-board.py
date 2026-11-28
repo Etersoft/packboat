@@ -28,7 +28,7 @@ Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches
              DONE the member test-only tasks are removed (gita rm, event group-cleanup);
   Rework   -> logs the user's text for the agent.
 Each card shows the docker test of its packages from UPDATE_QUEUE_DIR/evidence/docker-tests/NAME.json
-(scripts/package-docker-test.sh): kind, clean/upgrade result and date; no file = "нет docker-теста".
+(STAPEL_DIR/bin/package-docker-test.sh, packboat-stapel): kind, clean/upgrade result and date; no file = "нет docker-теста".
 "Diff коммита" shows `git show TAG` of the tagged spec commit (tag from the task subtasks); a new file is
 shown whole, highlighted by its type (highlight.js; own grammars for RPM spec and .gear/rules).
 Second list: own girar tasks (taskoteka via girar_tasks.py, as `taskoteka`) not on the review list,
@@ -69,7 +69,9 @@ from jsonstore import locked  # noqa: E402
 from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, remove, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
-import screenshots  # noqa: E402
+import settings  # noqa: E402
+# packboat-stapel (STAPEL_DIR): screenshots, test stands, the journal of test findings and the docker tests
+screenshots = settings.stapel_import('screenshots.py')
 import bug_replies  # noqa: E402
 import bug_deps  # noqa: E402
 import bugrefs  # noqa: E402
@@ -77,14 +79,10 @@ import board_ledger  # noqa: E402
 import girar_queue  # noqa: E402
 import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
-_spec = importlib.util.spec_from_file_location('board_stand', Path(__file__).with_name('board-stand.py'))
-STANDS = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(STANDS)  # test stands (VMs, containers) in use: shown so they get removed afterwards
-_spec = importlib.util.spec_from_file_location('test_findings', Path(__file__).with_name('test-findings.py'))
-FINDINGS = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(FINDINGS)  # journal of test findings (/tests) and the specific test of a package
+STANDS = settings.stapel_import('board-stand.py')  # test stands (VMs, containers) in use: shown so they get removed
+FINDINGS = settings.stapel_import('test-findings.py')  # journal of test findings (/tests), the specific test of a package
+STAPEL = settings.stapel_dir()
 import package_busy  # noqa: E402
-import settings  # noqa: E402
 import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
@@ -225,14 +223,13 @@ eget_text = cache.eget
 
 def docker_test_description(name):
     """What the docker test of NAME checks: its description file (service/gui/smoke), else the generic checks."""
-    for kind, path in (('service', ROOT / 'scripts/service-tests' / f'{name}.sh'),
-                       ('gui', ROOT / 'scripts/gui-tests' / f'{name}.py'),
-                       ('smoke', ROOT / 'scripts/smoke-tests' / f'{name}.sh')):
-        if path.exists():
-            return f'{kind}-тест {name}: {path.resolve()}\n\n' + path.read_text(errors='replace')
-    header = (ROOT / 'scripts/package-docker-test.sh').read_text().split('set -euo pipefail')[0]
+    found = FINDINGS.specific_test(name)
+    if found:
+        path = STAPEL / found[1]
+        return f'{found[0]}-тест {name}: {path.resolve()}\n\n' + path.read_text(errors='replace')
+    header = (STAPEL / 'bin/package-docker-test.sh').read_text().split('set -euo pipefail')[0]
     return (f'Для {name} нет своего описания теста: общий (generic) smoke по содержимому пакета.\n'
-            'Своё описание: scripts/smoke-tests/NAME.sh (pkgs, deps, check) или service-tests / gui-tests.\n\n'
+            f'Своё описание: {STAPEL}/tests/smoke/NAME.sh (pkgs, deps, check) или tests/service / tests/gui.\n\n'
             + '\n'.join(line.lstrip('# ') for line in header.splitlines()[1:]))
 
 REPO_PREFETCH = {'names': set(), 'running': False}
@@ -891,7 +888,7 @@ class Board:
         return {'watch': list(REPOLOGY.DISTROS) if REPOLOGY else [], 'packages': result}
 
     def docker_tests(self, item):
-        """Results of scripts/package-docker-test.sh per package of a card (None: no test)."""
+        """Results of STAPEL_DIR/bin/package-docker-test.sh per package of a card (None: no test)."""
         result = {}
         # what the task builds now: a card keeps titles, deletions and subtasks removed since
         # ("MediaWiki 1.46 batch", "NAME (delete)", dotnet 10.0 dropped from p11 #434292)
@@ -929,7 +926,7 @@ class Board:
 
     @staticmethod
     def card_findings(item, findings):
-        """Journal records of the card (scripts/test-findings.py): its task, or its packages when a record has no task."""
+        """Journal records of the card (STAPEL_DIR/bin/test-findings.py): its task, or its packages when a record has no task."""
         task, names = int(item.get('task') or 0), set(card_packages(item))
         return [{k: f.get(k) for k in ('id', 'kind', 'package', 'test_kind', 'bug')} for f in findings
                 if (f.get('task') and int(f['task']) == task) or (not f.get('task') and f.get('package') in names)]
@@ -1192,7 +1189,8 @@ class Board:
                            capture_output=True, timeout=300)
             stamp = self.directory / 'evidence/docker-cleanup.json'  # once a day: stale containers of our tests
             if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
-                subprocess.run([sys.executable, str(ROOT / 'scripts/docker-cleanup.py')], capture_output=True, timeout=600)
+                subprocess.run([sys.executable, str(STAPEL / 'bin/docker-cleanup.py')], capture_output=True, timeout=600,
+                               env=settings.stapel_env())
             if self.rdeps_tasks():  # test rebuild tasks: refresh results, remove them once the main task is DONE
                 for action in ('status', 'cleanup'):
                     subprocess.run([sys.executable, str(self.RDEPS_TASK), action, '--queue', str(self.directory)],
@@ -1876,7 +1874,7 @@ class Board:
                    or re.match(r'\S+ \S+ \(new package\)', entry))}
         for name, record in self.docker_tests({**item, 'live': live}).items():
             runs = {r.get('mode'): r.get('result') for r in (record or {}).get('runs', [])}
-            run = f'BRANCH={branch} TASKS={item["task"]} scripts/package-docker-test.sh {name}'
+            run = f'BRANCH={branch} TASKS={item["task"]} {STAPEL}/bin/package-docker-test.sh {name}'
             upgrade = ('passed', 'skipped', None) if name in new else ('passed', 'skipped')
             if not record or (record.get('branch') or '').lower() != branch or record.get('stale'):
                 reasons.append(f'{name}: нет docker-теста обновления в {branch} ({run})')
@@ -4526,7 +4524,7 @@ function pkgRow(t,e,key,w){const n=e.name,dd=t.docker||{},d=dd[n],ds=((t.distros
  const ver=e.old&&e.old!=='new'?`<span class="mute">${esc(e.old)}</span><br>→ ${esc(e.nw)}`:`${esc(e.nw)} <span class="badge">новый</span>`;
  return {name:n,bad,warn,rd:t.rdeps&&t.rdeps[n]?new Set([...(t.rdeps[n].runtime||[]),...(t.rdeps[n].build||[])]).size:0,docker:d,
   html:`<tr class="${bad.length?'pbad':warn.length?'pwarn':''}"><th scope="row">${e.nw&&!e.old?esc(n):`<a href="${PKGURL}${encodeURIComponent(n)}/" target="_blank" title="пакет на packages.altlinux.org">${esc(n)}</a>`}${(t.history||[]).includes(n)?` <a class="mute" href="#" onclick="showHist('${esc(n)}');return false" title="история сборки пакета">история</a>`:''}${it&&typeof GIRAR!=='undefined'?` <a class="mute" href="${GIRAR}${t.task}/build/${it.id}/x86_64/log" target="_blank" title="лог сборки подзадачи ${it.id}">лог</a>`:''}</th><td class="v">${ver}</td>${dock}${rdc}${dist}</tr>`}}
-// the journal of test findings (scripts/test-findings.py): what the package tests of this card found, /tests#tf-ID
+// the journal of test findings (STAPEL_DIR/bin/test-findings.py): what the package tests of this card found, /tests#tf-ID
 const TFK={'bug-repro':'воспроизвёл баг','bug-found':'нашёл ошибку',regression:'регрессия',packaging:'ошибка сборки пакета'};
 function findingsHtml(t){const f=t.findings||[];if(!f.length)return '';
  return `<div class="distros findings"><b>Тест нашёл:</b> ${f.map(x=>`<a href="/tests#tf-${parseInt(x.id,10)}" title="${esc(x.package||'')}: запись журнала тестов">#${parseInt(x.id,10)}</a> (${esc(TFK[x.kind]||x.kind)}${x.test_kind?', '+esc(x.test_kind):''}${x.bug?`, <a href="https://bugzilla.altlinux.org/${parseInt(x.bug,10)}" target="_blank">баг #${parseInt(x.bug,10)}</a>`:''})`).join(', ')}</div>`}
@@ -4756,7 +4754,7 @@ async function bugDep(task,bug,remove){let note='';
 function pkgsHead(t){const p=t.packages||[];return p.length>3?`<span title="${esc(p.join('\n'))}">${esc(pkgEntry(p[0]).name)} и ещё ${plural(p.length-1,'пакет','пакета','пакетов')}</span>`:pkgsDel(p)}
 // a removal stands out: «NAME (delete)» in red
 function pkgsDel(p){return (p||[]).map(x=>/\(delete\)/.test(x)?`<span class="pkdel" title="пакет удаляется из репозитория">${esc(x)}</span>`:esc(x)).join(', ')}
-// test stands (board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
+// test stands (STAPEL_DIR/bin/board-stand.py): VMs/containers in use for a task or package — seen, and removed when the work is over
 function standLine(x){const ago=Math.round((Date.now()-Date.parse(x.created))/3600000);
  return `<b>${esc({vm:'ВМ',ct:'контейнер',docker:'docker'}[x.kind]||x.kind)} ${esc(x.name)}</b>${x.vmid?' · VMID '+x.vmid:''}${x.ip?' · '+esc(x.ip):''}`+
   `${x.proxmox_url?` · <a href="${escUrl(x.proxmox_url)}" target="_blank">Proxmox (gefest)</a>`:''}${x.url?` · <a href="${escUrl(x.url)}" target="_blank">открыть</a>`:''}`+
@@ -5754,7 +5752,7 @@ TESTS_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на п�
 </style></head><body><main>
 @@NAV /tests Перечитать журнал тестов@@
 <header><h1>Журнал тестов<span id="n"></span></h1><span class="spacer"></span><input id="tff" type="search" placeholder="отбор: пакет, задача, баг, текст…" autocomplete="off"></header>
-<p class="mute" style="margin-top:0">Случаи, когда специфический тест пакета (service-tests/, gui-tests/, smoke-tests/) воспроизвёл баг из Bugzilla или нашёл ошибку. Записи делают агенты: <code>scripts/test-findings.py add</code> (docs/package-testing.md).</p>
+<p class="mute" style="margin-top:0">Случаи, когда специфический тест пакета (tests/service/, tests/gui/, tests/smoke/ в packboat-stapel) воспроизвёл баг из Bugzilla или нашёл ошибку. Записи делают агенты: <code>"$STAPEL_DIR"/bin/test-findings.py add</code> (packboat-stapel docs/package-testing.md).</p>
 <section id="stats"></section>
 <div class="kinds" id="kinds"></div>
 <table class="tt tf"><thead><tr><th>№</th><th>Пакет, задача</th><th>Тест</th><th>Что нашёл</th></tr></thead>
@@ -6217,9 +6215,9 @@ def main():
     def docker_tests_poll():  # run the docker tests TESTED tasks miss for Commit (never-run only: a failed test
         # needs a fix, not a rerun); a task must not wait on the board for a test nobody ran
         # (mermaid-rs-renderer #440747, sword/ton/bsign after a resend, branch tasks)
-        script = Path(__file__).with_name('branch-docker-tests.py')
+        script = STAPEL / 'bin/branch-docker-tests.py'
         result = subprocess.run([sys.executable, str(script), '--run', '--missing-only'],
-                                capture_output=True, text=True, timeout=4 * 3600)
+                                capture_output=True, text=True, timeout=4 * 3600, env=settings.stapel_env())
         if result.stdout.strip():
             print(f'docker tests:\n{result.stdout.strip()}', flush=True)
         return result.stdout.strip() or None

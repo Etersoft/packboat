@@ -19,7 +19,7 @@ Sources (each with the time of the request):
   task-failed our girar task in FAILED (board-events `failed:` tells the session only once; a missed line was lost:
               tdlib #439737, xarray #437038, iprange #425653, libsnappy #438818 hung for weeks, found 2026-11-26)
   stand       a test stand (VM/container) nobody works on: its task is closed, or no running agent for
-              STAND_IDLE_HOURS (board-stand.py idle; lav 2026-11-26: stands must not hang)
+              STAND_IDLE_HOURS (STAPEL_DIR/bin/board-stand.py idle; lav 2026-11-26: stands must not hang)
 
 An item is stuck when its request and every later sign of life of its packages (history/PKG.md, the git of
 the package checkout, the docker test) are older than --hours (STUCK_HOURS, default 3), and no recently
@@ -200,9 +200,7 @@ def stuck(directory, hours):
                        'last_activity': row['last_activity'], 'work_last_activity': row['work_last_activity'],
                        'reason': row['reason'], 'hours': round(row['minutes'] / 60, 1),
                        'key': f"agent:{row['id']}:{row['last_activity']}"})
-    stands = importlib.util.spec_from_file_location('board_stand_idle', SCRIPTS / 'board-stand.py')
-    board_stand = importlib.util.module_from_spec(stands)
-    stands.loader.exec_module(board_stand)
+    board_stand = settings.stapel_import('board-stand.py')  # packboat-stapel (STAPEL_DIR)
     for row in board_stand.idle(directory):
         s = row['stand']
         result.append({'kind': 'stand', 'title': f"стенд #{s['id']} {board_stand.describe(s)} висит: {row['reason']}",

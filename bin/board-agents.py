@@ -481,7 +481,7 @@ def main():
         for stand in stands:
             if stand.get('status') == 'active' and not stand.get('keep') and packages & set(stand.get('packages') or []):
                 print(f"stand #{stand['id']} {stand.get('kind')} {stand.get('name')} is still active for "
-                      f"{', '.join(stand.get('packages') or [])}: stop/delete it and `board-stand.py remove {stand['id']}` "
+                      f"{', '.join(stand.get('packages') or [])}: stop/delete it and `{settings.stapel_dir()}/bin/board-stand.py remove {stand['id']}` "
                       'unless the next job needs it', file=sys.stderr)
     if args.command == 'done' and args.next:
         show(take(directory, args.max_start), args.json, getattr(args, 'prompt_dir', None))

@@ -43,7 +43,7 @@ class ActivityTest(unittest.TestCase):
         self.events(path, {'type': 'item.completed', 'item': {
             'id': 'command', 'type': 'command_execution', 'command': 'rpmbsh -i', 'exit_code': 0}},
             {'type': 'item.started', 'item': {
-            'id': 'test', 'type': 'command_execution', 'command': 'scripts/package-docker-test.sh example'}})
+            'id': 'test', 'type': 'command_execution', 'command': '"$STAPEL_DIR"/bin/package-docker-test.sh example'}})
         result = activity.activity(self.queue, 'one')
         self.assertEqual(result['stage'], 'Проверка пакета')
         self.assertEqual(len(result['actions']), 2)

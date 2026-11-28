@@ -15,7 +15,8 @@ _LOCK = threading.Lock()
 _CACHE = {}
 _ACTIONS = (
     (r'hasher-build|rpmbsh|\bhsh\b', 'Сборка в hasher'),
-    (r'package-docker-test|docker.*(?:run|exec)|smoke-tests|gui-tests|service-tests', 'Проверка пакета'),
+    (r'package-docker-test|docker.*(?:run|exec)|smoke-tests|gui-tests|service-tests|tests/(?:smoke|gui|service)/',
+     'Проверка пакета'),
     (r'review-task|patch-audit|changelog-lint', 'Ревью пакета'),
     (r'rpmbb|cargo.*build|npm.*build|make\b|ninja\b', 'Сборка'),
     (r'rpmgs|cargo.*(?:fetch|vendor)|npm.*(?:install|ci)', 'Подготовка исходников'),
