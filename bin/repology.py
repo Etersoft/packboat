@@ -86,12 +86,28 @@ def _client():
         sys.exit('needs python3-module-repology-client (epm install python3-module-repology-client)')
 
 
+# Repology rebuilds its data about once a day. «Not in Repology» seldom changes: kept a week (a third of the
+# answers were empty and asked again every day, 2026-11-28)
+EMPTY_TTL = 7 * cache.DAY
+# only what our readers use (names, best, newest, outdated, distro_sources): summary/licenses/categories of
+# hundreds of repositories made the cache 43 MB, read whole on every lookup
+FIELDS = ('repo', 'subrepo', 'srcname', 'binname', 'visiblename', 'version', 'origversion', 'status', 'maintainers')
+
+
 def _cached(key, compute):
-    return cache.cached('repology', key, compute, refresh=refresh)
+    has, value, _, _ = cache.status('repology', key)
+    ttl = EMPTY_TTL if has and value == [] else ...
+    return cache.cached('repology', key, compute, refresh=refresh, ttl=ttl)
 
 
 def _dump(packages):
-    return [p.model_dump() for p in packages]
+    return [{k: v for k, v in p.model_dump().items() if k in FIELDS} for p in packages]
+
+
+def _known(key):
+    """The cached answer for KEY of any age, or None."""
+    has, value, _, _ = cache.status('repology', key)
+    return value if has else None
 
 
 def by_package(repo, name, binary=False):
@@ -127,8 +143,14 @@ def packages(name, project=None):
     """(how, packages) for our package NAME: by its Sisyphus srcname, else NAME/PROJECT as the project name."""
     if project:
         return f'project {project}', by_project(project)
-    # both lookups at once (lav 2026-11-26: the Sisyphus srcname lookup timed out before the project one started);
-    # the srcname answer wins, the project one is used when it is empty or failed
+    # a package Repology already knew by its Sisyphus srcname: that answer is the whole project, the second lookup
+    # by project name only repeated it (half of all requests, 2026-11-28)
+    if _known(f'by-{ALT_REPO}-src-{name}'):
+        found = by_package(ALT_REPO, name)
+        if found:
+            return 'Sisyphus srcname', found
+    # otherwise both lookups at once (lav 2026-11-26: the Sisyphus srcname lookup timed out before the project one
+    # started); the srcname answer wins, the project one is used when it is empty or failed
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(2) as pool:
         ours, theirs = pool.submit(by_package, ALT_REPO, name), pool.submit(by_project, name.lower())

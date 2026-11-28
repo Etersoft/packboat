@@ -49,5 +49,35 @@ class NamesTest(unittest.TestCase):
             self.assertEqual(repology.alt('zstd', 'arch'), ['zstd', 'openssl1.1', 'openssl3'])
 
 
+class RequestsTest(unittest.TestCase):
+    def test_known_srcname_skips_the_project_lookup(self):
+        with patch.object(repology, '_known', return_value=CERTBOT), \
+                patch.object(repology, 'by_package', return_value=CERTBOT) as package, \
+                patch.object(repology, 'by_project') as project:
+            self.assertEqual(repology.packages('certbot'), ('Sisyphus srcname', CERTBOT))
+        package.assert_called_once()
+        project.assert_not_called()
+
+    def test_unknown_srcname_asks_both(self):
+        with patch.object(repology, '_known', return_value=None), \
+                patch.object(repology, 'by_package', return_value=[]), \
+                patch.object(repology, 'by_project', return_value=CERTBOT) as project:
+            self.assertEqual(repology.packages('certbot'), ('project certbot', CERTBOT))
+        project.assert_called_once_with('certbot')
+
+    def test_empty_answer_is_kept_a_week(self):
+        calls = []
+        with patch.object(repology.cache, 'status', return_value=(True, [], False, False)), \
+                patch.object(repology.cache, 'cached', side_effect=lambda *a, **k: calls.append(k['ttl'])):
+            repology._cached('project-nothing', lambda: [])
+        self.assertEqual(calls, [repology.EMPTY_TTL])
+
+    def test_dump_keeps_only_used_fields(self):
+        class P:
+            def model_dump(self):
+                return {'repo': 'arch', 'srcname': 'x', 'version': '1', 'summary': 'long', 'licenses': ['MIT']}
+        self.assertEqual(repology._dump([P()]), [{'repo': 'arch', 'srcname': 'x', 'version': '1'}])
+
+
 if __name__ == '__main__':
     unittest.main()
