@@ -267,11 +267,36 @@ def security(row):
     return bool(CVE.search(description) or CVE.search(str(row.get('prompt') or '')) or SECURITY_WORD.search(description))
 
 
+_PRIORITY_CACHE = {}
+
+
+def priority_packages():
+    """Packages of the groups marked "priority": true in package-groups.json: the projects the user made
+    priority (lav 2026-11-29: GitLab must not be overtaken by less important jobs). Re-read on change of
+    the file, the dispatcher runs for days."""
+    try:
+        import package_groups
+        path = package_groups.path()
+        mtime = path.stat().st_mtime
+    except Exception:  # no groups file, no settings: no priority projects
+        return frozenset()
+    if _PRIORITY_CACHE.get('mtime') != mtime:
+        try:
+            data = json.loads(path.read_text()).get('groups', {})
+        except (OSError, ValueError):
+            data = {}
+        _PRIORITY_CACHE.update(mtime=mtime, packages=frozenset(
+            p for g in data.values() if g.get('priority') for p in g.get('order', []) + g.get('optional', [])))
+    return _PRIORITY_CACHE['packages']
+
+
 def queued(tx):
     """Waiting jobs in the order they are taken: security fixes (a CVE id in the job) first, before any other
     job even one put to the head with --first (lav 2026-11-12: «пакеты с CVE были в очереди первыми»);
-    then priority, then the order of arrival."""
-    return sorted(tx.jobs(state='queued'), key=lambda r: (not security(r), -r.get('priority', 0), r.get('seq', 0)))
+    then jobs of priority projects (groups with "priority": true), then priority, then the order of arrival."""
+    urgent = priority_packages()
+    return sorted(tx.jobs(state='queued'), key=lambda r: (
+        not security(r), not urgent.intersection(r.get('packages') or []), -r.get('priority', 0), r.get('seq', 0)))
 
 
 def running(tx):

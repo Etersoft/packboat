@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """board_ledger.py: job transitions, claiming, the queue gate and event budgets, on every store."""
 from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,6 +80,23 @@ class LedgerTest:
             ledger.enqueue(tx, {**self.job('no-ids', ['roundcube']), 'description': 'roundcube 1.7.6 security release'})
             self.assertEqual([r['id'] for r in ledger.queued(tx)], ['cve', 'cve-prompt', 'no-ids', 'urgent', 'plain'])
             self.assertEqual(ledger.claim(tx, limit=3)['id'], 'cve')
+
+    def test_priority_projects_after_security(self):
+        # lav 2026-11-29: GitLab must not be overtaken by less important jobs, even a later --first one
+        groups = Path(self.tmp.name) / 'package-groups.json'
+        groups.write_text('{"groups": {"gitlab": {"priority": true, "order": ["gitlab-ce", "gitaly"]},'
+                          ' "other": {"order": ["mega"]}}}')
+        old = os.environ.get('PACKAGE_GROUPS_FILE')
+        os.environ['PACKAGE_GROUPS_FILE'] = str(groups)
+        self.addCleanup(lambda: os.environ.pop('PACKAGE_GROUPS_FILE') if old is None
+                        else os.environ.__setitem__('PACKAGE_GROUPS_FILE', old))
+        ledger._PRIORITY_CACHE.clear()
+        with self.tx() as tx:
+            ledger.enqueue(tx, self.job('gitaly', ['gitaly']))
+            ledger.enqueue(tx, self.job('mega', ['mega']), first=True)
+            ledger.enqueue(tx, self.job('ce', ['gitlab-ce']))
+            ledger.enqueue(tx, {**self.job('cve', ['node']), 'description': 'node security, CVE-2026-123863'})
+            self.assertEqual([r['id'] for r in ledger.queued(tx)], ['cve', 'gitaly', 'ce', 'mega'])
 
     def test_event_budget_one_unattended_and_one_per_answer(self):
         row = ledger.new_event('e' * 64, line=7, kind='ftbfs-fix', package='zombie-imp')
