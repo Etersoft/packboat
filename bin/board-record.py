@@ -21,7 +21,7 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
   board-record.py ignore PKG --reason TEXT
       the update queue never checks PKG again (manual-overrides.json status «ignored», as the «Не проверять»
       button; the /ignored page lists them and «Вернуть» brings one back): a package that is not ours, or by decision
-  board-record.py plan PKG [--text TEXT]
+  board-record.py plan PKG [--text TEXT]      (user and main session only; refused inside a worker job)
       STATE_DIR/manifests/build-plan.json: a note in «План на сборку» (Заказы page); nothing starts until
       the user presses «Собрать» there (the item becomes a build order)
   board-record.py mentee-review TASK --try N --verdict V --summary TEXT [--message TEXT]
@@ -36,6 +36,7 @@ each other's records. Use "-" as TEXT to read it from stdin.
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -298,6 +299,11 @@ def main():
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=600)
         print(f'{args.package}: ignored ({args.reason})')
     elif args.command == 'plan':
+        # «План на сборку» is the user's list of builds to start later, not a progress log: workers wrote
+        # their status there for every job (seafile/gitlab, 2026-11-29, 15+ notes the session had to remove)
+        if os.environ.get('PACKBOAT_JOB'):
+            sys.exit(f'board-record.py plan: not for workers (job {os.environ["PACKBOAT_JOB"]}): «План на сборку» '
+                     'holds builds the user starts later; write progress to the package history and the report')
         with locked(settings.build_plan_file(), []) as plan:
             item = {'id': max((p['id'] for p in plan), default=0) + 1, 'package': args.package,
                     'text': text(args.text), 'status': 'planned', 'user': 'session', 'at': now()}
