@@ -11,6 +11,7 @@ Usage:
   board-agents.py list                       running agents
   board-agents.py slots                      free places: AGENT_CONCURRENCY minus running agents
   board-agents.py enqueue ID --description TEXT --prompt-file F [--package P ...] [--kind K] [--continue JOB]
+                          (a --package job for the dispatcher needs --type update/build: general-purpose has no network)
                           [--model sonnet|opus|haiku] [--type update|build|general-purpose|...]
                           [--first]          put an agent job into the queue (the prompt is stored in it);
                                              --first: to the head (direct requests of the user);
@@ -335,6 +336,13 @@ def main():
             print(f'{args.id}: research jobs go to a main-session agent, not the dispatcher queue: '
                   f'board-agents.py start {args.id} --kind research --description ... --package ..., '
                   'then the Agent tool', file=sys.stderr)
+            return 2
+        if args.package and not (args.type or args.kind) and owner == 'dispatcher':
+            # without a type the job is general-purpose: no package-build contract, a Codex sandbox without
+            # network and hasher; the worker failed on DNS and a silently dying hasher (litert, 2026-11-29)
+            print(f'{args.id}: a job for {", ".join(args.package)} needs --type update (existing package) or '
+                  '--type build (new package); --type general-purpose explicitly for work without a build '
+                  '(no network in the worker)', file=sys.stderr)
             return 2
         job = {'id': args.id, 'description': args.description, 'packages': args.package,
                'kind': args.kind, 'model': args.model, 'type': args.type,

@@ -143,6 +143,14 @@ class Lifecycle(unittest.TestCase):
         self.command(*args)
         self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['study'])
 
+    def test_package_job_without_type_is_refused_for_the_dispatcher_queue(self):
+        args = ('enqueue', 'pkg', '--description', 'pkg', '--prompt-file', str(self.prompt), '--package', 'sample')
+        board.board_queue.transfer(self.directory, 'dispatcher')
+        self.assertEqual(self.command(*args), 2)
+        self.assertEqual(self.rows('agent-queue.json'), [])
+        self.command(*args, '--type', 'update')
+        self.assertEqual([j['id'] for j in self.rows('agent-queue.json')], ['pkg'])
+
     def test_unknown_completion_fails_without_creating_record(self):
         self.enqueue('other')
         with self.assertRaisesRegex(SystemExit, 'no agent missing'):
