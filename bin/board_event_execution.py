@@ -4,12 +4,16 @@ A line of review-events.jsonl that has a handler becomes the ledger event SHA wi
 
   open --start--> running --job done--> done
                      |--- needs-input ---> waiting-human (the worker's own question)
+                     |--- needs-input GPG_SIGNING: ---> waiting-gpg --passphrase cached--> resume
                      `--- blocked/failed --> diagnostic job --> safe: resume job
                                                             --> a user decision: waiting-human
                                                             --> an automation fault: repair
                                                             --> a wait (task, upstream release): deferred
   waiting-human --answer--> resume (continue; an answer to the worker) | diagnostic (a free answer)
                             | deferred (defer)
+  waiting-gpg: the submission failed on signing (gpg_cache.py); no question and no budget spent: once the
+  check sees the passphrase cached, the job's own Codex session continues with «send now». A job the
+  session queued itself reports it as an agent-result line: that line becomes such an event too.
 
 Without answers an event gets at most one diagnostic and one resume (board_ledger budgets); every
 answer is accepted once and buys one more step. A line without a handler belongs to the main session
@@ -35,6 +39,7 @@ from pathlib import Path
 import settings
 import board_ledger
 import worker_prompts
+import gpg_cache
 from board_event_preview import BIN, REPO, digest, event_lines, module
 from board_dispatcher_service import journal_json, journal_usage, now
 from board_worker_evidence import summary as worker_summary
@@ -386,8 +391,42 @@ def label(row):
 
 
 def attempt(row):
-    """The last job that worked on the request itself (not a diagnostic)."""
-    return next((j for j in reversed(row['jobs']) if not j.startswith('event-diagnose-')), None)
+    """The last job that worked on the request itself (not a diagnostic); for an agent-result event that
+    waits for the signature before any job of its own, the job the session queued (its source)."""
+    return (next((j for j in reversed(row['jobs']) if not j.startswith('event-diagnose-')), None)
+            or (row.get('gpg') or {}).get('job'))
+
+
+def signing_source(row):
+    """The job the session queued itself whose agent-result line this event is: its contract is continued."""
+    return (row.get('gpg') or {}).get('job') if row['event'].get('kind') == 'agent-result' else None
+
+
+def source_contract(ctx, row, ident):
+    """The saved contract of the source job of an agent-result event (it has no request of its own)."""
+    source = signing_source(row)
+    try:
+        contract = json.loads((ctx.queue / 'evidence/cli-jobs' / source / 'job.json').read_text())['contract']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f'Contract of job {source} unavailable: {error}')
+    if any(p in reserved(ctx.tx) for p in contract.get('packages', [])):
+        raise PackageReserved('Package already reserved by existing work')
+    return dict(contract, id=ident, description=f'{contract.get("description", source)[:150]} — после подписи')
+
+
+def hold_for_signature(row, job, wait, summary=''):
+    """The submission of JOB failed on signing: the event waits for the passphrase (no question, no budget)."""
+    row['gpg'] = dict(wait, job=job, since=now())
+    board_ledger.move(row, gpg_cache.STATE, reason=f'Ждёт подписи (rpmbs -G): {summary}'[:TEXT])
+
+
+def signed(ctx, row):
+    """A waiting event goes on once the signing passphrase is cached: the job's session sends again."""
+    if ctx.gpg.get('cached') is not True:
+        return
+    row['gpg_resume'] = True
+    board_ledger.move(row, 'open', step=RESUME, reason='Подпись закеширована: повторить отправку')
+    start(ctx, row)
 
 
 def answered_event(queue, ident):
@@ -409,8 +448,9 @@ def answered_event(queue, ident):
 class Context:
     """One tick: the transaction, the board as read once, and what to do after the commit."""
 
-    def __init__(self, queue, tx, dispatcher, enabled):
+    def __init__(self, queue, tx, dispatcher, enabled, gpg=None):
         self.queue, self.tx, self.dispatcher, self.enabled = queue, tx, dispatcher, enabled
+        self.gpg = gpg or {}  # the last check of the signing cache (gpg_cache.refresh)
         self.board = journal_json(queue, queue / 'review-board.json', {})
         self.decisions = self.board.get('decisions', [])
         self.asks, self.closes, self.after = [], [], []
@@ -487,9 +527,14 @@ def start(ctx, row):
             spec = diagnostic(ctx, row, ident)
         else:
             current = record(row, ident)
-            spec = make_contract(ctx.queue, current, busy=reserved(ctx.tx), tx=ctx.tx)
+            if signing_source(row):
+                spec = source_contract(ctx, row, ident)
+            else:
+                spec = make_contract(ctx.queue, current, busy=reserved(ctx.tx), tx=ctx.tx)
             if step == RESUME:
                 spec['prompt'] += continuation(ctx, row)
+                if row.get('gpg_resume'):
+                    spec['prompt'] += '\n' + gpg_cache.resume_prompt(row.get('gpg'))
     except PackageReserved:
         reason = 'Ждёт: пакет занят другим заданием'
         if row.get('reason') != reason:
@@ -513,6 +558,11 @@ def start(ctx, row):
         session = ctx.dispatcher.session_from(ctx.queue, source, prompt + note)
         if session:
             fields['session'] = session
+    elif step == RESUME and row.get('gpg_resume') and attempt(row):
+        # the signature was the only obstacle: the job's own session sends now
+        session = ctx.dispatcher.session_from(ctx.queue, attempt(row), gpg_cache.resume_prompt(row.get('gpg')) + note)
+        if session:
+            fields['session'] = session
     elif step == RESUME and row.pop('resume_session', None) and attempt(row):
         answer = row.get('answer') or {}
         session = ctx.dispatcher.session_from(ctx.queue, attempt(row), (
@@ -526,6 +576,7 @@ def start(ctx, row):
         board_ledger.move(row, 'repair', reason=f'Не удалось поставить задание {ident}: {error}'[:TEXT])
         return
     row.update(packages=spec.get('packages', []), prerequisite_task=spec.get('prerequisite_task'))
+    row.pop('gpg_resume', None)
     board_ledger.attach(row, ident, step)
 
 
@@ -615,6 +666,8 @@ def follow(ctx, row):
         diagnosed(ctx, row, job, result)
     elif job['state'] == 'done':
         board_ledger.move(row, 'done', reason=summary or 'done')
+    elif job['state'] in ('needs-input', 'blocked') and gpg_cache.parse(result.get('next_action')) is not None:
+        hold_for_signature(row, ident, gpg_cache.parse(result.get('next_action')), summary)
     elif job['state'] == 'needs-input' and str(result.get('next_action') or '').startswith(SESSION_ACTION):
         # an approved step outside the worker's contract (upstream message, PR, bug comment): the session does it
         board_ledger.move(row, 'session', reason=str(result['next_action'])[:TEXT])
@@ -803,7 +856,17 @@ def advance(ctx, row):
         follow(ctx, row)
     elif state == 'waiting-human':
         answer(ctx, row)
+    elif state == gpg_cache.STATE:
+        signed(ctx, row)
     # repair, deferred, done, linked, session: an operator command or resolve() moves them
+
+
+def signing_wait(event):
+    """The signing wait of an agent-result line (board-dispatcher.py report_result), or None."""
+    if (event.get('kind') != 'agent-result' or event.get('status') not in ('needs-input', 'blocked')
+            or not isinstance(event.get('job'), str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', event['job'])):
+        return None
+    return gpg_cache.parse(event.get('next_action'))
 
 
 def scan(ctx, baseline, done_by_board):
@@ -827,7 +890,12 @@ def scan(ctx, baseline, done_by_board):
         known.add(sha)
         row = board_ledger.new_event(sha, line=number, event=event, kind=event.get('kind'),
                                      package=event.get('package'), task=event.get('task'))
-        settle(ctx, row)  # a reminder, an answer to an event's own question, a repeated notification
+        wait = signing_wait(event)
+        if wait:  # a job the session queued stopped on signing: it waits here, not in the session
+            row['packages'] = [p for p in event.get('packages') or [] if isinstance(p, str)]
+            hold_for_signature(row, event['job'], wait, str(event.get('summary') or ''))
+        else:
+            settle(ctx, row)  # a reminder, an answer to an event's own question, a repeated notification
         ctx.save(row)
 
 
@@ -835,6 +903,10 @@ def tick(queue):
     if not (root(queue) / 'config.json').exists():
         return
     cfg = config(queue)
+    try:  # before the transaction: gpg2 may take seconds
+        gpg = gpg_cache.refresh(queue)
+    except OSError:
+        gpg = {}
     dispatcher = module('execution_dispatcher', 'board-dispatcher.py')
     done_by_board = module('execution_events', 'board-events.py').DONE_BY_BOARD
     from board_event_resolution import resolve
@@ -842,11 +914,11 @@ def tick(queue):
         migrated(queue, tx)
         if board_ledger.gate(tx).get('paused'):
             return
-        ctx = Context(queue, tx, dispatcher, cfg['enabled'])
+        ctx = Context(queue, tx, dispatcher, cfg['enabled'], gpg)
         if ctx.enabled:
             scan(ctx, cfg['baseline'], done_by_board)
         for row in sorted(tx.events(), key=lambda r: r['line']):
-            if row['state'] in ('open', 'running', 'waiting-human'):
+            if row['state'] in ('open', 'running', 'waiting-human', gpg_cache.STATE):
                 before = json.dumps(row, sort_keys=True)
                 advance(ctx, row)
                 if json.dumps(row, sort_keys=True) != before:  # an idle tick writes nothing
@@ -910,7 +982,7 @@ def session_records(queue):
         return []
 
 
-STATUS = {'open': 'intent', 'running': 'running', 'waiting-human': 'blocked', 'repair': 'blocked',
+STATUS = {'open': 'intent', 'running': 'running', 'waiting-human': 'blocked', gpg_cache.STATE: 'blocked', 'repair': 'blocked',
           'deferred': 'linked', 'done': 'done', 'linked': 'linked'}
 
 
@@ -926,6 +998,8 @@ def shown(queue, row, jobs):
             status = live
     elif row['state'] == 'waiting-human':
         triage = {'status': 'question', 'decision_id': row.get('decision_id')}
+    elif row['state'] == gpg_cache.STATE:
+        triage = {'status': 'waiting-gpg', 'gpg': row.get('gpg')}
     elif row['state'] == 'repair':
         triage = {'status': 'internal-repair-pending', 'repair': {
             'owner': 'coordinator', 'status': 'awaiting-coordinator', 'reason': row.get('reason')}}
@@ -983,6 +1057,8 @@ def retry(queue, ident, package=None, note=None):
                 raise ValueError(f'event {row["line"]}: {error} — fix the request first (order status, FTBFS request)')
         row.pop('question', None)
         row.pop('asked_kind', None)
+        if row['state'] == gpg_cache.STATE:  # the operator says the signature is ready: send again
+            row['gpg_resume'] = True
         step = RESUME if attempt(row) else EXEC
         board_ledger.save_event(tx, board_ledger.move(row, 'open', step=step, reason='Повтор по команде оператора'))
     if question_id:

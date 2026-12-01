@@ -15,7 +15,7 @@ from board_event_identity import branch_key
 
 APPROVE = 'Утвердить результат'
 # events that may still close by outside evidence (running ones finish through their job)
-OPEN = ('open', 'waiting-human', 'repair', 'session')
+OPEN = ('open', 'waiting-human', 'waiting-gpg', 'repair', 'session')
 
 
 def link(row, reason, links=None):

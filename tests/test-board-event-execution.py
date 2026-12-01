@@ -259,6 +259,82 @@ class EventTest(unittest.TestCase):
         self.assertIn('SourceForge', row['reason'])
         self.assertEqual(self.decisions(), [])
 
+    SIGNING = execution.gpg_cache.MARKER + ' {"dir": "/pkg/sample", "task": 123, "command": "rpmbs -B -u"}'
+
+    def gpg(self, cached):
+        """The signing cache as the check would see it (GPG_SIGN_CHECK is off in the test config)."""
+        return patch.object(execution.gpg_cache, 'refresh', return_value={'cached': cached})
+
+    def test_signing_failure_waits_without_question_and_resumes_when_cached(self):
+        row = self.started()
+        job = row['jobs'][0]
+        directory = self.queue / 'evidence/cli-jobs' / job
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'state.json').write_text(json.dumps({'thread_id': 'gpg-thread'}))
+        self.finish(job, 'needs-input', 'Собрано и проверено, отправка упала на подписи', self.SIGNING)
+        with self.gpg(False):
+            row = self.tick()[0]
+            self.assertEqual(row['state'], 'waiting-gpg')
+            self.assertEqual((row['gpg']['job'], row['gpg']['command'], row['gpg']['task']), (job, 'rpmbs -B -u', '123'))
+            self.assertEqual(self.tick()[0]['state'], 'waiting-gpg')  # not cached: it keeps waiting
+        self.assertEqual(self.decisions(), [])  # no «выполни rpmbs -G» question
+        self.assertEqual(row['budget'], {'diagnostics': 0, 'resumes': 0, 'granted': 0})
+        record = next(r for r in execution.projection(self.queue)['records'] if r['line'] == 1)
+        self.assertEqual(record['triage']['status'], 'waiting-gpg')
+        self.assertFalse(execution.pending(self.events.read_text().strip(), 1, 0, {record['sha256']: record}))
+        with self.gpg(True):
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+        self.assertEqual(row['budget'], {'diagnostics': 0, 'resumes': 0, 'granted': 0})  # nothing spent
+        self.assertNotIn('gpg_resume', row)
+        resumed = self.job(row['jobs'][-1])
+        self.assertEqual(resumed['session']['thread'], 'gpg-thread')
+        self.assertIn('passphrase is cached now', resumed['session']['prompt'])
+        self.assertIn('`rpmbs -B -u`', resumed['contract']['prompt'])
+        self.finish(row['jobs'][-1], 'done', 'Отправлено в задачу 123')
+        self.assertEqual(self.tick()[0]['state'], 'done')
+
+    def test_blocked_on_signing_also_waits_and_retry_sends_again(self):
+        row = self.started()
+        self.finish(row['jobs'][0], 'blocked', 'not ready for batch signing', self.SIGNING)
+        with self.gpg(None):
+            self.assertEqual(self.tick()[0]['state'], 'waiting-gpg')
+            execution.retry(self.queue, '1')
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+        self.assertIn('passphrase is cached now', self.job(row['jobs'][-1])['contract']['prompt'])
+
+    def test_signing_wait_of_a_direct_job_resumes_its_contract(self):
+        """A job the session queued itself reports agent-result: the line waits for the signature, not the session."""
+        execution.enable(self.queue, True)
+        contract = dict(self.spec, id='direct-gpg', packages=['sample'], prompt='Original task.')
+        directory = self.queue / 'evidence/cli-jobs/direct-gpg'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({'contract': contract}))
+        (directory / 'state.json').write_text(json.dumps({'thread_id': 'direct-thread'}))
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'direct-gpg', 'description': 'Direct', 'packages': ['sample']})
+        self.finish('direct-gpg', 'needs-input', 'Отправка упала на подписи', self.SIGNING)
+        self.append(kind='agent-result', task=None, job='direct-gpg', description='Direct', packages=['sample'],
+                    status='needs-input', summary='Отправка упала на подписи', next_action=self.SIGNING)
+        with self.gpg(False):
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['gpg']['job'], row['packages']), ('waiting-gpg', 'direct-gpg', ['sample']))
+        with self.gpg(True):
+            row = self.tick()[0]
+        self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+        job = self.job(row['jobs'][-1])
+        self.assertIn('после подписи', job['description'])
+        self.assertIn('Original task.', job['contract']['prompt'])
+        self.assertEqual(job['session']['thread'], 'direct-thread')
+
+    def test_plain_agent_result_still_goes_to_the_session(self):
+        execution.enable(self.queue, True)
+        self.append(kind='agent-result', task=None, job='direct-x', description='Direct', packages=['sample'],
+                    status='needs-input', summary='Вопрос на доске', next_action='sample-q')
+        with self.gpg(True):
+            self.assertEqual(self.tick()[0]['state'], 'session')
+
     def test_failure_gets_one_diagnostic_one_resume_then_repair(self):
         row = self.started()
         self.finish(row['jobs'][0], 'blocked', 'lavtomate refused')
