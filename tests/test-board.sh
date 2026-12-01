@@ -19,7 +19,7 @@ for role in branch-bug-reply build check coordinator queue-worker review securit
 done
 # a config of its own: STATE_DIR is a fresh directory, nothing of the user's state is read or written
 mkdir -p "$base/state/manifests" "$base/state/history"
-printf 'STATE_DIR: %s\n' "$base/state" > "$base/config.local.md"
+printf 'STATE_DIR: %s\nGPG_SIGN_CHECK: no\n' "$base/state" > "$base/config.local.md"
 PACKBOAT_CONFIG=$base/config.local.md
 PACKAGING_AGENTS_DIR=$base/agents
 STAPEL_DIR=$base/no-stapel

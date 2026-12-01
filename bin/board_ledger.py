@@ -20,8 +20,9 @@ ledger(QUEUE) hourly moves jobs finished more than a day ago to QUEUE/jobs-archi
 Job states: queued -> claimed -> running -> done | needs-input | blocked | failed, plus dropped
 (removed from the queue), lost (no completion receipt) and failed straight from claimed (launch
 failed). Events (board_event_execution): open (a job is due), running, waiting-human (a board
-question), repair (the main session fixes the automation), deferred, done, linked, session (no
-handler: the main session's, by the board-events.py cursor).
+question), waiting-gpg (the submission waits for the signing passphrase in gpg-agent: gpg_cache.py),
+repair (the main session fixes the automation), deferred, done, linked, session (no handler: the main
+session's, by the board-events.py cursor).
 """
 
 import json
@@ -41,7 +42,7 @@ TRANSITIONS = {
     'running': {'done', 'needs-input', 'blocked', 'failed', 'lost'},
 }
 STAMP = {'claimed': 'claimed_at', 'running': 'started_at'}
-EVENT_STATES = ('open', 'running', 'waiting-human', 'repair', 'deferred', 'done', 'linked', 'session')
+EVENT_STATES = ('open', 'running', 'waiting-human', 'waiting-gpg', 'repair', 'deferred', 'done', 'linked', 'session')
 EXECUTORS = ('codex-cli', 'claude-session')
 # Unattended work per event (board_event_execution): each human answer grants one more diagnostic.
 MAX_DIAGNOSTICS = 1

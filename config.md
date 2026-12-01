@@ -27,6 +27,14 @@ GITERY_HOST: gitery
 `GITERY_USER` — логин на gitery (по умолчанию ник), `GIRAR_HOST`/`GITERY_HOST` —
 ssh-алиасы girar и gitery из `~/.ssh/config` (см. `docs/prerequisites.md`).
 
+GPG_SIGN_KEY:
+GPG_SIGN_CHECK: yes
+
+Ключ подписи (`gpg2 -u`), которым `rpmbs -B` подписывает теги; пусто — MAINTAINER. Диспетчер раз в
+минуту проверяет, закеширован ли его пароль в gpg-agent (`bin/gpg_cache.py`, `evidence/gpg-cache.json`):
+работы, чья отправка упала на подписи, ждут кеша и продолжаются сами; `GPG_SIGN_CHECK: no` выключает
+проверку (тогда продолжить — `board-event-execution.py retry`).
+
 GITHUB_USER:
 
 Логин на GitHub, от которого отправляются PR в апстрим (страница «PR» доски
