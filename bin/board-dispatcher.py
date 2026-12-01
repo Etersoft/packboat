@@ -23,6 +23,7 @@ import board_ledger
 import board_queue
 import board_queue_health
 import board_external_actions
+import gpg_cache
 from jsonstore import locked
 
 SPEC = importlib.util.spec_from_file_location('board_agents', Path(__file__).with_name('board-agents.py'))
@@ -43,7 +44,11 @@ SCHEMA = {
         'summary': {'type': 'string'},
         'artifacts': {'type': 'array', 'items': {'type': 'string'}},
         'checks': {'type': 'array', 'items': {'type': 'string'}},
-        'next_action': {'type': 'string'},
+        # prefixes the executor acts on: SESSION_ACTION:, SYSTEM_BLOCKER[...]:, GPG_SIGNING: (gpg_cache.py)
+        'next_action': {'type': 'string', 'description': (
+            'The next step. A submission that failed only because the GPG signing passphrase is not cached: '
+            'status needs-input and exactly GPG_SIGNING: {"dir": "...", "task": N or null, "command": "rpmbs ..."}; '
+            'the board resumes this session once the passphrase is cached (no board question).')},
     },
     'required': ['status', 'summary', 'artifacts', 'checks', 'next_action'],
 }
@@ -300,7 +305,8 @@ def prompt_for(job):
                    'Current explicit operator instruction: use rpmbsh WITHOUT -i. '
                    'Use rpmrb -n -U to disable its implicit interactive installation. '
                    'Hasher only builds; installation and functional tests run separately in Docker or a VM. '
-                   'This supersedes older queued recipes and parent documentation requiring interactive installation.\n')
+                   'This supersedes older queued recipes and parent documentation requiring interactive installation.\n'
+                   + gpg_cache.instruction())
     prompt += (f'\nThe packaging instructions are {root.parent / "CLAUDE.md"}; '
                f'project instructions and scripts are under {root}; the board scripts are under '
                f'{Path(__file__).resolve().parent}. '
