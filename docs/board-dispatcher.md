@@ -33,6 +33,13 @@ handler becomes one ledger event with one job at a time:
 
 - new line → exec job; job `done` → event done;
 - `needs-input` → waiting-human on the worker's own question (`--source-event`);
+- `needs-input` (or `blocked`) with `next_action` `GPG_SIGNING: {"dir", "task", "command"}` → waiting-gpg:
+  the submission failed only on signing; no board question, no budget spent. `bin/gpg_cache.py` checks the
+  cache once a minute before the executor's transaction (`evidence/gpg-cache.json`, key `GPG_SIGN_KEY` or
+  `MAINTAINER`, `GPG_SIGN_CHECK: no` turns it off); once cached, every waiting event resumes in the Codex
+  session of its job with «signature ready, send». The `agent-result` line of a job the session queued
+  itself waits the same way and resumes that job's contract. The main page shows one line while works wait
+  and the passphrase is not cached; `retry` resumes by hand. Older open `rpmbs -G` questions keep working;
 - `blocked`/`failed` → one read-only diagnostic job (`roles/board-blocker.md` of Packboat);
   safe to resume → one resume job; a user decision → a board question;
   a fault of the automation → `repair` for the main session;

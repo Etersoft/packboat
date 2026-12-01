@@ -105,7 +105,7 @@ with store.snapshot() as view:           # только чтение, для с�
 **Событие** (`events[SHA]`):
 
 - `line`, `kind`, `package`;
-- `state`: `open` | `running` | `waiting-human` | `deferred` | `done` | `linked`;
+- `state`: `open` | `running` | `waiting-human` | `waiting-gpg` | `repair` | `deferred` | `done` | `linked` | `session`;
 - `jobs`: список ID попыток и проверок по порядку;
 - `budget`: `{diagnostics: N, resumes: N, granted: N}` — счётчики вместо подсчёта каталогов;
 - `decision_id`, `reason`;
@@ -133,6 +133,11 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
 `granted += 1`. Вопрос на доске — это `state = waiting-human` и `decision_id`. Ответ
 переводит событие в `open` ровно один раз (ответ записывается в `log`, повторно не
 принимается — так исчезает класс ошибок с «подхватом» старых ответов).
+
+Ожидание подписи — не вопрос: итог задания с `next_action` `GPG_SIGNING: {...}` переводит
+событие в `waiting-gpg` (`gpg`: каталог, задача, команда отправки, задание). Бюджет не
+тратится; когда проверка `bin/gpg_cache.py` видит пароль в gpg-agent, событие переходит в
+`open` с шагом `resume` и продолжает сессию того же задания («подпись готова, отправь»).
 
 ### Пауза очереди
 
