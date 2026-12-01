@@ -123,8 +123,17 @@ class DispatcherUI(unittest.TestCase):
     def test_watch_uses_lightweight_service_status(self):
         status = {'status': 'running', 'heartbeat_fresh': True}
         service = SimpleNamespace(get_service_status=Mock(return_value=status))
-        with patch.object(board.EVENTS, 'summary', return_value={'pending': 56}), patch.dict(sys.modules, board_dispatcher_service=service):
-            self.assertEqual(self.request('/api/watch'), (200, {'pending': 56, 'dispatcher': status}))
+        gpg = {'show': True, 'text': 'Подпись не закеширована — ждёт 1 работа: sample; выполни `! rpmbs -G`'}
+        with patch.object(board.EVENTS, 'summary', return_value={'pending': 56}), patch.dict(sys.modules, board_dispatcher_service=service), \
+                patch.object(board.gpg_cache, 'banner', return_value=gpg) as banner:
+            self.assertEqual(self.request('/api/watch'), (200, {'pending': 56, 'dispatcher': status, 'gpg': gpg}))
+        banner.assert_called_once_with(Path('/unused/queue'))
+
+    def test_signing_banner_is_one_line_of_the_main_page(self):
+        self.assertIn('id="gpg-wait"', board.PAGE)
+        self.assertIn("gpg.hidden=!w.gpg?.show", board.PAGE)
+        self.assertIn('gpg.textContent=', board.PAGE)  # the text is not markup
+        self.assertIn(':is(.queue-pause,#tmp-space,#gpg-wait){display:none}', board.PAGE)  # other views hide it
 
     def test_event_filter_includes_pending_before_latest_500(self):
         handled = next(iter(board.EVENTS.DONE_BY_BOARD))

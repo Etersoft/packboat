@@ -17,7 +17,10 @@ UPDATE_QUEUE_DIR/review-board.json (maintained by the agent):
 Built and reviewed packages not yet in girar (e.g. waiting for signing) go to
   "pending": [{"packages": ["aws-lc 1.71.0 -> 5.11.0"], "level": ..., "comment": ...,
                "waiting": "rpmbs -G", "history": ["aws-lc"]}]
-and are shown in a separate section; their "Переделать" is a package rework.
+and are shown in a separate section; their "Переделать" is a package rework. Works waiting for the
+signing passphrase (ledger events waiting-gpg and such pending entries, bin/gpg_cache.py) make one line on
+the main page while the passphrase is not cached: «Подпись не закеширована — ждут N работ: ...; выполни
+`! rpmbs -G`» (/api/watch "gpg"); no question per work.
 A rework request shows on the card as "requested" until the agent sets
 "rework": {"status": "working"|"done", "at": <request time>, "text": ..., "note": ...} in review-board.json.
 Buttons append events to UPDATE_QUEUE_DIR/review-events.jsonl (the agent watches it):
@@ -85,6 +88,7 @@ import girar_queue  # noqa: E402
 import board_external_actions as EXTERNAL  # noqa: E402
 import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
+import gpg_cache  # noqa: E402
 import package_busy  # noqa: E402
 import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
@@ -2981,7 +2985,7 @@ class Board:
     def orphaned_orders(self):
         """Open orders nobody works on: no live ledger event of the order, no queued or running job of its package,
         no unanswered question about it. Each is reported once (event order-orphaned for the main session)."""
-        live = ('open', 'running', 'waiting-human', 'repair', 'session')
+        live = ('open', 'running', 'waiting-human', 'waiting-gpg', 'repair', 'session')
         with board_ledger.snapshot(self.directory) as view:
             events = {(row['event'].get('id')) for row in view.events()
                       if row['state'] in live and (row['event'].get('kind') or '').endswith('order')}
@@ -3747,6 +3751,10 @@ class Handler(BaseHTTPRequestHandler):
                 summary['dispatcher'] = get_service_status(self.board.directory)
             except Exception:
                 summary['dispatcher'] = {'status': 'unknown', 'heartbeat_fresh': False}
+            try:  # works waiting for the signing passphrase (gpg_cache.py): one line on the main page
+                summary['gpg'] = gpg_cache.banner(self.board.directory)
+            except (OSError, ValueError, TypeError, KeyError):
+                summary['gpg'] = {'show': False}
             self.send(200, summary)
         elif route.path == '/api/work-activity':
             from board_activity import snapshot
@@ -4318,12 +4326,14 @@ body.noauth .actions button,body.noauth .opts button,body.noauth .acts button,bo
 #mybugs .st.NEW,#mybugs .st.REOPENED{color:var(--bad);border-color:var(--bad)}
 .queue-pause{background:#a51d2d;color:#fff;border:2px solid #e85563;border-radius:8px;padding:16px;margin:0 0 18px;overflow-wrap:anywhere}
 .queue-pause strong{font-size:20px}.queue-pause p{margin:8px 0}.queue-pause a{color:#fff;font-weight:700;text-decoration:underline}
-body:not([data-view="main"]) :is(.queue-pause,#tmp-space){display:none}
+body:not([data-view="main"]) :is(.queue-pause,#tmp-space,#gpg-wait){display:none}
+.gpg-wait{background:#fff3cd;color:#664d03;border:1px solid #e0b100;border-radius:8px;padding:8px 12px;margin:0 0 12px;overflow-wrap:anywhere}
 .work-activity{min-width:260px;margin-top:5px}.work-stage{display:flex;align-items:center;gap:4px;color:var(--ink);font-size:13px}.work-pulse{width:7px;height:7px;background:var(--ok);border-radius:50%;display:inline-block;flex-shrink:0;animation:workPulse 2s ease-in-out infinite}.work-timeline{max-height:220px;overflow:auto;padding-left:22px;margin:7px 0}.work-timeline li{padding:3px 0;font-size:12px}.work-activity summary{cursor:pointer;margin-top:5px}.work-action-detail{white-space:pre-wrap;overflow-wrap:anywhere;max-height:110px;overflow:auto;font-size:11px;margin:4px 0}.work-cli-count,.work-cli{color:#9370db}.work-cli-count{font-size:12px;font-weight:600;margin-top:7px}.work-cli{border-left:3px solid #9370db;padding:4px 8px!important;background:color-mix(in srgb,#9370db 10%,transparent)}.work-cli-list ol{max-height:180px;overflow:auto;padding-left:20px}.work-cli-list summary{font-size:12px;cursor:pointer}.work-tokens{margin-top:7px;font-variant-numeric:tabular-nums}.work-tokens .mute{display:block}@keyframes workPulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){.work-pulse{animation:none}}
 .tmp-space.alarm{color:#b00}.tmp-space.warn{color:#a60}
 </style></head><body><main>
 @@NAV / Перечитать данные страницы (задачи, очередь, баги) без перезагрузки@@
 <section id="queue-pause" class="queue-pause" role="alert" hidden><strong>Очередь на паузе — требуется вмешательство оператора</strong><p>Новые задания не запускаются. Уже работающие исполнители могут завершить работу.</p><p id="queue-pause-reason"></p><a id="queue-pause-decision" href="/#decsec">Открыть вопрос оператору</a></section>
+<div id="gpg-wait" class="gpg-wait" role="status" hidden></div>
 <div class="layout"><aside id="queue"><h1 id="qtitle">Очередь обновлений</h1><div class="mute" id="qrefresh" style="font-size:12px"></div><div class="legend" id="qmode" style="margin:6px 0"></div><input id="qf" type="search" aria-label="Поиск в очереди обновлений" placeholder="поиск: имя, причина, задача, «за pv»…" autocomplete="off"><div id="qlist"><span class="mute"><span class="spin"></span> очередь обновлений…</span></div></aside><div id="center">
 <div class="quotabox" data-compact="1"></div><section id="tmp-space" hidden></section><div id="stands"></div><div id="work"><div class="mute"><span class="spin"></span> агенты и работа…</div></div>
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
@@ -4350,7 +4360,7 @@ let BFILTER='';try{BFILTER=localStorage.getItem('rbBranchFilter')||''}catch(e){}
 function cardBranch(t){return ((t.live||{}).branch||t.branch||'sisyphus').toLowerCase()}
 function rwExec(x){if(!x)return '';const job=x.job?` <a class="mute" href="/agent-logs?job=${encodeURIComponent(x.job)}">задание</a>`:'';
  const text=x.position?`в очереди агентов: ${x.position}-я из ${x.total}`:x.working?'исполнитель работает':
-  ({open:'ждёт места в очереди',running:'исполнитель запускается','waiting-human':'ждёт ответа на вопрос'+(x.decision?' '+x.decision:''),
+  ({open:'ждёт места в очереди',running:'исполнитель запускается','waiting-human':'ждёт ответа на вопрос'+(x.decision?' '+x.decision:''),'waiting-gpg':'ждёт подписи: выполни ! rpmbs -G',
     repair:'остановлено: нужна починка автоматики',session:'ждёт действия основной сессии',deferred:'отложено',done:'исполнитель закончил',linked:'объединено с другим событием'}[x.state]||x.state);
  return ` · <span class="rwexec" title="${esc(x.reason||'')}">${esc(text)}</span>${job}`}
 function rwLog(t){const l=t.rework_log||[];return l.length?`<details class="rwlog"><summary>Прежние переделки · ${l.length}</summary>${l.map(r=>`<div class="rework rw-${esc(r.status||'done')}"><span class="mute">${esc((r.at||'').replace('T',' ').slice(0,16))}</span><div>${esc(r.text||'')}</div>${r.note?`<div class="rwans"><b>Ответ:</b> ${esc(r.note)}</div>`:'<div class="mute">ответ не записан — см. историю пакета</div>'}</div>`).join('')}</details>`:''}
@@ -6119,6 +6129,9 @@ async function loadWatch(){const el=document.getElementById('watch');if(!el)retu
  if(banner){banner.hidden=!paused;
   document.getElementById('queue-pause-reason').textContent=paused?(health.reason||'Причина паузы не указана. Проверьте состояние очереди.') : '';
   document.getElementById('queue-pause-decision').href=health?.decision_id?'/#decision-'+encodeURIComponent(health.decision_id):'/#decsec'}
+ // works waiting for the signing passphrase: one line while it is not cached (gpg_cache.banner)
+ const gpg=document.getElementById('gpg-wait');if(gpg){gpg.hidden=!w.gpg?.show;gpg.textContent=w.gpg?.show?w.gpg.text:'';
+  gpg.title=w.gpg?.show?(w.gpg.waiting||[]).map(x=>x.label+(x.command?': '+x.command:'')+(x.dir?' в '+x.dir:'')).join('\n')+(w.gpg.checked?'\nПроверено: '+w.gpg.checked:''):''}
  const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-Date.parse(t))/60000);return m<60?m+' мин':Math.floor(m/60)+' ч '+(m%60)+' мин'};
  const old=w.oldest?(Date.now()-Date.parse(w.oldest))/60000:0;
  const parts=[];
