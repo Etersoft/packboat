@@ -38,6 +38,8 @@ from jsonstore import locked  # noqa: E402
 
 GITHUB_USER = settings.github_user()  # empty: no PR lookups
 RECENT_DAYS = 30
+# fixes that get no PR of ours: a PR found for the repository is not theirs
+NO_PR_STATUSES = ('already-fixed-upstream', 'not-needed', 'archived', 'not-sent', 'declined')
 HISTORY = settings.history_dir()
 
 
@@ -328,12 +330,13 @@ def _reconcile(board, prs, by_url, changes, dry_run):
             repo = github_repo(fix.get('project'))
             if not repo:
                 continue
-            if not fix.get('pr') and fix.get('status') != 'already-fixed-upstream':
+            if not fix.get('pr') and fix.get('status') not in NO_PR_STATUSES:
                 # a PR of ours there from the last RECENT_DAYS (older ones are other fixes)
                 recent = time.strftime('%Y-%m-%d', time.gmtime(time.time() - RECENT_DAYS * 86400))
                 mine = [pr for pr in prs if pr['repo'].lower() == repo and pr.get('created', '') >= recent]
                 same = [pr for pr in mine if pr['title'].strip().lower() == fix['title'].strip().lower()]
-                open_fixes = [f for f in fixes if github_repo(f.get('project')) == repo and not f.get('pr')]
+                open_fixes = [f for f in fixes if github_repo(f.get('project')) == repo and not f.get('pr')
+                              and f.get('status') not in NO_PR_STATUSES]
                 found = same[0] if same else (mine[0] if len(mine) == 1 and len(open_fixes) == 1 else None)
                 if found:
                     fix.update(pr=found['url'], status='pr')

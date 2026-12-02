@@ -12,7 +12,10 @@ Usage (UPDATE_QUEUE defaults to the newest manifests/updates-*):
       --remove drops a record written by mistake
   board-record.py upstream TASK --title T --project OWNER/REPO [--bugs N,N] [--status S] [--pr URL] [--note TEXT]
       review-board.json card TASK, list "upstream" (matched by title): fix worth an upstream PR;
-      status proposed | pr-requested | pr | link-requested | linked; --pr also goes to history/PKG.md
+      status proposed | pr-requested | prepared | needs-user | pr | sent | link-requested | linked | merged
+      | closed (PR closed unmerged) | declined | not-sent | not-needed (only our packaging needs it)
+      | archived (upstream repository archived/dead) | already-fixed-upstream (--pr: the upstream fix);
+      --pr also goes to history/PKG.md
   board-record.py bug-dep TASK BUG [--note TEXT] [--remove]
       review-board.json card TASK, list "bug_deps": the task waits for ALT Bugzilla bug BUG (number or
       link); the card shows its status, Commit asks for a confirmation while it is open (bug_deps.py)
@@ -48,6 +51,10 @@ from jsonstore import locked  # noqa: E402
 import upstream_prs  # noqa: E402
 import bug_replies  # noqa: E402
 import bug_deps  # noqa: E402
+
+UPSTREAM_STATUSES = ('proposed', 'pr-requested', 'prepared', 'needs-user', 'pr', 'sent', 'link-requested',
+                     'linked', 'merged', 'closed', 'declined', 'not-sent', 'not-needed', 'archived',
+                     'already-fixed-upstream')
 
 
 def now():
@@ -108,7 +115,8 @@ def main():
     p.add_argument('--title', required=True)
     p.add_argument('--project', default='')
     p.add_argument('--bugs', default='')
-    p.add_argument('--status', default='proposed')
+    # the statuses the board shows (UST in review-board.py); an unknown one would be shown raw
+    p.add_argument('--status', default='proposed', choices=UPSTREAM_STATUSES)
     p.add_argument('--pr')
     p.add_argument('--by', help='author of the upstream fix when it is not ours (GitHub login, or "upstream")')
     p.add_argument('--note')

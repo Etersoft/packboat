@@ -99,7 +99,8 @@ GIRAR = 'https://git.altlinux.org/tasks/'
 HISTORY = settings.history_dir()
 DONE_SHOWN, DONE_DAYS = 30, 3  # the queue lists done packages of the last days only, at most this many
 # upstream fixes of the cards that need nothing more: a PR exists or the fix is not needed upstream
-UPSTREAM_DONE = ('sent', 'merged', 'closed', 'already-fixed-upstream')
+UPSTREAM_DONE = ('sent', 'merged', 'closed', 'declined', 'not-sent', 'not-needed', 'archived',
+                 'already-fixed-upstream')
 # Task states in which each action of the second list makes sense.
 ALLOWED = {'run': {'NEW', 'FAILED', 'TESTED', 'EPERM', 'POSTPONED'},
            'commit': {'TESTED', 'EPERM'},
@@ -4532,7 +4533,7 @@ function approvalsHtml(x){x=String(x||'');const who=[...new Set((x.match(/\[appr
 function ftbfsHtml(t){const f=(t.bugs||{}).ftbfs||{};const n=Object.keys(f);if(!n.length)return '';
  return `<div class="ftbfs">FTBFS в Sisyphus: ${n.map(k=>`<a href="https://git.altlinux.org/beehive/logs/Sisyphus/${encodeURIComponent(k)}/" target="_blank">${esc(k)}</a> ${esc(f[k].evr)} · ${f[k].weeks?esc(f[k].weeks)+' нед.':'меньше недели'}`).join('; ')}</div>`}
 function upstreamHtml(t){const u=t.upstream||[];if(!u.length)return '';
- const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме'};
+ const st={proposed:'предлагается PR','pr-requested':'PR готовится',prepared:'готов, ждёт решения','needs-user':'нужно решение',merged:'принят',closed:'закрыт',pr:'PR отправлен',sent:'PR отправлен','link-requested':'ссылка отправляется в баг','linked':'ссылка в баге','already-fixed-upstream':'уже исправлено в апстриме',declined:'отклонено','not-sent':'PR не будет','not-needed':'апстриму не нужно',archived:'апстрим заброшен'};
  const prst={open:['открыт',''],merged:['принят','ok'],closed:['закрыт без слияния','bad']};
  return `<div class="upstream"><b>Исправления для апстрима · ${u.length}:</b><ul>${u.map((x,i)=>`<li>${x.patch?`<a href="/api/upstream-patch?task=${Number(t.task)}&index=${i}" target="_blank" rel="noopener" title="Посмотреть предлагаемый патч">${esc(x.title)}</a>`:esc(x.title)} <span class="mute">${esc(x.project||'')}</span> <span class="badge">${esc(x.by?'исправлено в апстриме':st[x.status]||x.status||'')}</span>${x.by?` <span class="mute" title="Это не наш PR: исправление сделал автор апстрима, наш патч — его бэкпорт">не наш PR${x.by!=='upstream'?' (автор '+esc(x.by)+')':''}, наш патч — бэкпорт</span>`:''}${x.pr?` <a href="${escUrl(x.pr)}" target="_blank">PR${(x.pr.match(/\/pull\/(\d+)/)||['',''])[1]?' #'+x.pr.match(/\/pull\/(\d+)/)[1]:''}</a>`:''}${x.pr_state&&prst[x.pr_state]?` <span class="badge ${prst[x.pr_state][1]}">${prst[x.pr_state][0]}</span>`:''}${(x.bugs||[]).length?' <span class="mute">баги '+x.bugs.map(b=>'#'+b).join(', ')+'</span>':''}
   ${!x.pr&&!x.by&&(!x.status||x.status==='proposed')?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'pr',this)" title="Подготовить и отправить PR с этим исправлением в апстрим (через lavtomate, с вашим подтверждением)">Отправить PR</button>`:''}${x.pr&&(x.bugs||[]).length&&!['link-requested','linked'].includes(x.status)?` <button class="sm fix" onclick="upstreamAct(${t.task},${i},'link',this)" title="Добавить в баг(и) комментарий со ссылкой на PR — история останется, даже если PR не примут">Ссылку на PR в баг</button>`:''}${x.note?'<div class="mute">'+esc(x.note)+'</div>':''}${screenshotSlot('upstream',x.title,t.task)}</li>`).join('')}</ul></div>`}
@@ -5572,7 +5573,8 @@ table.pr{width:100%;table-layout:fixed}.pr col.c-st{width:130px}.pr col.c-dt{wid
 const UST={proposed:['предлагается PR','info'],'pr-requested':['PR готовится','info'],prepared:['готов, ждёт решения','warn'],
  'needs-user':['нужно решение','warn'],'not-sent':['PR не будет','mute'],declined:['отклонено','mute'],
  'link-requested':['ссылка отправляется в баг','info'],linked:['ссылка в баге','ok'],sent:['PR отправлен','ok'],pr:['PR отправлен','ok'],
- merged:['принят','ok'],closed:['закрыт','bad'],'already-fixed-upstream':['уже исправлено в апстриме','ok']};
+ merged:['принят','ok'],closed:['закрыт','bad'],'already-fixed-upstream':['уже исправлено в апстриме','ok'],
+ 'not-needed':['апстриму не нужно','mute'],archived:['апстрим заброшен','mute']};
 const WAITW={'ждёт':'warn','ждет':'warn',waiting:'warn',blocked:'warn'};
 function fixStatus(s){s=String(s||'proposed');if(UST[s])return {label:UST[s][0],tone:UST[s][1],why:''};
  const m=s.match(/^([^:]{1,24}):\s*([\s\S]+)$/);if(m){const k=m[1].trim();return {label:(UST[k]||[k])[0],tone:(UST[k]||[0,WAITW[k.toLowerCase()]||'warn'])[1],why:m[2]}}
