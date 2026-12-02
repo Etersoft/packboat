@@ -15,8 +15,8 @@ Usage:
                           [--model sonnet|opus|haiku] [--type update|build|general-purpose|...]
                           [--first]          put an agent job into the queue (the prompt is stored in it);
                                              --first: to the head (direct requests of the user);
-                                             --kind research is refused while the dispatcher owns the
-                                             queue: research goes to a main-session agent (start + Agent)
+                                             --kind research and review are refused while the dispatcher owns the
+                                             queue: they go to a main-session agent (start + Agent)
   board-agents.py owner [dispatcher|agent]   inspect owner; change only after service/workers stop
   board-agents.py next [--json]              agent mode: take queued jobs for the free places (FIFO; research/review
                                              kinds always), register them as started and print them:
@@ -331,6 +331,13 @@ def main():
             print(f'{args.id}: --model {args.model} is for session agents; the dispatcher picks its own model',
                   file=sys.stderr)
             args.model = ''
+        if 'review' in (args.kind, args.type) and owner == 'dispatcher':
+            # a Codex review runs read-only without network: it can neither fetch the girar task nor write
+            # board-record (mentee-review-441651-try2, mentee-review-442265-try2, 2026-12-02)
+            print(f'{args.id}: review jobs go to a main-session agent, not the dispatcher queue: '
+                  f'board-agents.py start {args.id} --kind review --description ... --package ..., '
+                  'then the Agent tool (subagent review)', file=sys.stderr)
+            return 2
         if args.kind == 'research' and owner == 'dispatcher':
             # dispatcher workers have no DNS to GitHub and write only their own dirs (msitools-review, 2026-11-08)
             print(f'{args.id}: research jobs go to a main-session agent, not the dispatcher queue: '
