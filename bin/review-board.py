@@ -3010,15 +3010,20 @@ class Board:
                        status=order['status'], note=order.get('note', ''))
         return [o['id'] for o in found]
 
-    def add_order(self, name, text, user, source, attach=False, kind="build-order"):
+    def add_order(self, name, text, user, source, attach=False, kind="build-order", separate=False):
         """A new build order: stored, written to the package history and sent to the main session as build-order.
         A busy package (our Sisyphus task, an agent at work, the queue, an open order; branch tasks don't count)
-        is refused with the reasons, unless attach: then the order is an addition to that work."""
+        is refused with the reasons, unless attach: then the order is an addition to that work, or separate:
+        then it is an own order that goes after that work (lav 2026-12-07: «а если я хочу продолжить отдельно?»)."""
         if kind not in ('build-order', 'check-order') or (kind == 'check-order' and not text.strip()):
             return 400, {'error': 'нужен тип заказа и вопрос для проверки'}
         found = ([] if kind == 'check-order' else
                  package_busy.busy([name], self.directory, rows=self.gita_ls()[0]).get(name, []))
         blocking = [r for r in found if not branch_only(r)]
+        if blocking and separate:
+            after, blocking = blocking, []
+        else:
+            after = []
         if blocking and not attach:
             return 409, {'error': f'{name} уже в работе: ' + '; '.join(blocking), 'busy': blocking}
         # open tasks of other users with the package: not refused, the worker asks on the board first
@@ -3029,16 +3034,19 @@ class Board:
                      'kind': kind, 'status': 'attached' if blocking else 'requested', 'source': source, 'user': user, 'at': stamp}
             if blocking:
                 order['attached_to'] = blocking
+            elif after:
+                order['after'] = after
             elif others:
                 order['foreign'] = others
             orders.append(order)
         HISTORY.mkdir(parents=True, exist_ok=True)
         with open(HISTORY / f'{name}.md', 'a') as stream:
-            stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Заказ на проверку' if kind == 'check-order' else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
+            stream.write(f"- {'Дополнение к текущей работе' if blocking else 'Отдельный заказ после текущей работы' if after else 'Заказ на проверку' if kind == 'check-order' else 'Заказ на сборку'} #{order['id']} ({source}, пользователь{' ' + user if user else ''}, "
                          f"{stamp[:16].replace('T', ' ')} UTC)" + (f": {' '.join(text.split())}" if text else '') + "\n"
-                         + ''.join(f'  - {reason}\n' for reason in others))
+                         + ''.join(f'  - {reason}\n' for reason in others + after))
         self.event(kind, None, id=order['id'], package=name, text=text, source=source, user=user,
-                   **({'attach': True, 'busy': blocking} if blocking else {'foreign': others} if others else {}))
+                   **({'attach': True, 'busy': blocking} if blocking else {'after': after} if after else
+                      {'foreign': others} if others else {}))
         return 200, order
 
     # build plan: notes «build this some day»; nothing is started until «Собрать» turns an item into an order
@@ -3859,7 +3867,8 @@ class Handler(BaseHTTPRequestHandler):
             # the page asks the user first
             return self.send(*self.board.add_order(name, text[:4000], self.user, source,
                                                    attach=bool(body.get('attach', source == 'api')),
-                                                   kind=body.get('kind', 'build-order')))
+                                                   kind=body.get('kind', 'build-order'),
+                                                   separate=bool(body.get('separate'))))
         if self.path == '/api/plan':  # «План на сборку»: add / remove / ordered (after «Собрать» made an order)
             action = str(body.get('action', 'add'))
             if action == 'add':
@@ -5098,11 +5107,11 @@ const QHOLD=new Set(['in-progress','ready','built','needs-review','pending']);
 const QIGN=new Set(['held','blocked']);
 const QORD=new Set(['ready','held','blocked','needs-disambiguation','current-version-unavailable','needs-approval']);
 // a build order; a busy package is offered as an addition to the work already going on (attach)
-async function submitOrder(n,text,source,kind="build-order"){const post=attach=>fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source,attach,kind})});
+async function submitOrder(n,text,source,kind="build-order"){const post=(attach,separate=false)=>fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:n,text,source,attach,separate,kind})});
  let r=await post(false),j=await r.json();
- if(r.status===409&&j.busy){const a=await ask('',false,'',false,{html:`<b>${esc(n)} уже в работе:</b><ul>${j.busy.map(b=>'<li>'+esc(b)+'</li>').join('')}</ul>Добавить заказ к этой работе? Агент учтёт комментарий в текущей сборке (задача на проверке — переделка в тот же релиз).`,buttons:[['cancel','Отмена',''],['attach','Добавить к текущей работе','primary']]});
-  if(!a)return false;r=await post(true);j=await r.json()}
- toast(r.ok?(j.status==='attached'?'Дополнение #'+j.id+' к работе над '+n+' передано агенту':'Заказ #'+j.id+' на '+n+' передан агенту'):'Ошибка: '+(j.error||r.status));return r.ok&&j}
+ if(r.status===409&&j.busy){const a=await ask('',false,'',false,{html:`<b>${esc(n)} уже в работе:</b><ul>${j.busy.map(b=>'<li>'+esc(b)+'</li>').join('')}</ul>Добавить заказ к этой работе? Агент учтёт комментарий в текущей сборке (задача на проверке — переделка в тот же релиз). Или отдельным заказом — он начнётся после текущей работы.`,buttons:[['cancel','Отмена',''],['separate','Отдельным заказом',''],['attach','Добавить к текущей работе','primary']]});
+  if(!a)return false;r=await post(a.value!=='separate',a.value==='separate');j=await r.json()}
+ toast(r.ok?(j.status==='attached'?'Дополнение #'+j.id+' к работе над '+n+' передано агенту':j.after?'Отдельный заказ #'+j.id+' на '+n+' — после текущей работы':'Заказ #'+j.id+' на '+n+' передан агенту'):'Ошибка: '+(j.error||r.status));return r.ok&&j}
 // «В сборку» orders at once, without a comment dialog (lav 2026-12-03: orders were lost when the dialog was
 // dismissed); the item shows its order right away, a comment goes on the Заказы page («Прокомментировать»)
 async function orderPkg(n,btn){btn.disabled=true;btn.textContent='заказываю…';const j=await submitOrder(n,'','queue');
