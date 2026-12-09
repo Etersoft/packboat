@@ -104,3 +104,7 @@ TESTED, которые выполняет `stapel-docker-tests.timer`.
 tests/test-board.sh              # все наборы, строка на набор; без других репозиториев на sys.path
 tests/test-board.sh -v NAME      # один набор (tests/test-NAME.py) подробно
 ```
+
+## Лицензия
+
+AGPL-3.0-or-later, текст — [LICENSE](LICENSE). Copyright (C) 2026 Etersoft, Vitaly Lipatov <lav@altlinux.ru>.
