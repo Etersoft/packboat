@@ -7,7 +7,7 @@
 делает сопровождающий.
 
 Адрес: `http://HOST:PORT` — `REVIEW_BOARD_FQDN` и порт доски (по умолчанию `30000 + uid % 30000`,
-у lav — `http://builder64.office.etersoft.ru:30502`).
+например `http://board.example.org:30502`).
 
 ## Авторизация
 
@@ -20,7 +20,7 @@
 ```sh
 curl --negotiate -u : -X POST -H 'Content-Type: application/json' \
      -d '{"package": "python3-module-foo", "text": "обновить до 2.1, нужен для bar"}' \
-     http://builder64.office.etersoft.ru:30502/api/orders
+     http://board.example.org:30502/api/orders
 ```
 
 Ответ `200` — заказ: `{"id": 24, "package": ..., "text": ..., "status": "requested", "user": ..., "at": ...}`.
@@ -38,7 +38,7 @@ curl --negotiate -u : -X POST -H 'Content-Type: application/json' \
 ## Состояние заказа
 
 ```sh
-curl http://builder64.office.etersoft.ru:30502/api/orders/24
+curl http://board.example.org:30502/api/orders/24
 ```
 
 ```json
@@ -90,7 +90,7 @@ curl http://builder64.office.etersoft.ru:30502/api/orders/24
 ```sh
 curl --negotiate -u : -X POST -H 'Content-Type: application/json' \
      -d '{"id": 24, "text": "нужна ещё сборка с systemd-юнитом"}' \
-     http://builder64.office.etersoft.ru:30502/api/order-comment
+     http://board.example.org:30502/api/order-comment
 ```
 
 `POST /api/order-comment {"id", "text"}` — комментарий добавляется в `comments` заказа (`{text, user, at}`) и

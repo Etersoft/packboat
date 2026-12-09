@@ -172,7 +172,7 @@ class Settings:
             return None
         names = {socket.gethostname().lower(), socket.getfqdn().lower()}
         names |= {name.split('.')[0] for name in names}
-        if wanted in names or wanted.split('.')[0] in names:  # builder64 = builder64.office.etersoft.ru
+        if wanted in names or wanted.split('.')[0] in names:  # builder64 = builder64.example.org
             return None
         return (f'this is {socket.getfqdn()}, the board runs only on {wanted} '
                 '(BOARD_SERVICE_HOST / REVIEW_BOARD_FQDN of config.local.md)')

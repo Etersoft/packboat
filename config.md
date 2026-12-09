@@ -256,7 +256,7 @@ REVIEW_BOARD_AUTH:
 перечисленным в REVIEW_BOARD_PRINCIPALS (по умолчанию пусто);
 пользователь пишется в review-events.jsonl. Вход принимает gssproxy (`GSS_USE_PROXY=yes`, доска
 выставляет сама): у пользователя доски должна быть секция `[service/...]` в /etc/gssproxy с ключом
-`HTTP/<FQDN>` (заводит администратор, https://wiki.office.etersoft.ru/admin/KerberosWebServices);
+`HTTP/<FQDN>` (заводит администратор Kerberos);
 своего keytab у доски нет и не поддерживается. Нужен python3-module-gssapi; проверка — `$PACKAGING_AGENTS_DIR/scripts/doctor.py`. Открывать только по http://REVIEW_BOARD_FQDN:порт/ (127.0.0.1
 слушается, т.к. FQDN локально резолвится в него, но перенаправляется на FQDN); короткие
 имена хоста перенаправляются на REVIEW_BOARD_FQDN. В браузере разрешить Negotiate для

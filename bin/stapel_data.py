@@ -34,7 +34,7 @@ import settings
 
 KINDS = {'bug-repro': 'воспроизвёл баг', 'bug-found': 'нашёл ошибку', 'regression': 'регрессия',
          'packaging': 'ошибка сборки пакета'}
-PROXMOX_UI = {'etersoft': 'https://gefest.office.etersoft.ru:8006'}
+PROXMOX_UI = {}  # instance -> Proxmox web UI; the setting PROXMOX_UI is used first
 MISSING_TESTS = 'evidence/docker-tests-missing.json'
 
 

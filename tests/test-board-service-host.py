@@ -14,13 +14,13 @@ class BoardServiceHost(unittest.TestCase):
             return board.foreign_board_host()
 
     def test_host_names(self):
-        here = ('builder64', 'builder64.office.etersoft.ru')
-        self.assertIsNone(self.foreign({'BOARD_SERVICE_HOST': 'builder64.office.etersoft.ru'}, *here))
-        self.assertIsNone(self.foreign({'BOARD_SERVICE_HOST': 'builder64'}, *here))
-        self.assertIsNone(self.foreign({'REVIEW_BOARD_FQDN': 'Builder64.office.etersoft.ru'}, *here))
-        self.assertIn('server.office', self.foreign({'REVIEW_BOARD_FQDN': 'builder64.office.etersoft.ru'},
-                                                    'server', 'server.office.etersoft.ru'))
-        self.assertIsNone(self.foreign({}, 'server', 'server.office.etersoft.ru'))  # nothing set: any host
+        here = ('board', 'board.example.org')
+        self.assertIsNone(self.foreign({'BOARD_SERVICE_HOST': 'board.example.org'}, *here))
+        self.assertIsNone(self.foreign({'BOARD_SERVICE_HOST': 'board'}, *here))
+        self.assertIsNone(self.foreign({'REVIEW_BOARD_FQDN': 'Board.example.org'}, *here))
+        self.assertIn('server.example', self.foreign({'REVIEW_BOARD_FQDN': 'board.example.org'},
+                                                    'server', 'server.example.org'))
+        self.assertIsNone(self.foreign({}, 'server', 'server.example.org'))  # nothing set: any host
 
 
 if __name__ == '__main__':
