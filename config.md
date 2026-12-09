@@ -284,3 +284,8 @@ DISTROS: fedora, aur, arch, rosa, ubuntu, debian
 Пусто или не ссылка — Repology не спрашивается, используются только ответы из кэша. Задавать в `config.local.md`.
 
 REPOLOGY_CONTACT:
+
+Прокси для запросов к Repology (`socks5://HOST:PORT`, `http://HOST:PORT`): когда прямой путь к repology.org
+закрыт. Пусто — напрямую. Задавать в `config.local.md`.
+
+REPOLOGY_PROXY:

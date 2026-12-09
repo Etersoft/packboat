@@ -22,6 +22,7 @@ source code repository with an accessible issue tracker; others are blocked. The
 repology-client...)» got us banned (2026-11-29). The link is the setting REPOLOGY_CONTACT (https://...); without it
 Repology is not asked and only cached answers are used. The pace and a daily cap (DAILY_CAP) are kept across all
 processes (board, agents, CLI) by a lock file.
+REPOLOGY_PROXY (socks5://HOST:PORT, http://HOST:PORT) sends the requests through a proxy.
 """
 
 import argparse
@@ -103,6 +104,15 @@ def _run(coroutine, timeout=180):  # a worker's command runner kills longer wait
     return asyncio.run_coroutine_threadsafe(coroutine, _loop).result(timeout)
 
 
+def _connector():
+    """A connector through REPOLOGY_PROXY (socks5://, http://), None - directly."""
+    proxy = (settings.get('REPOLOGY_PROXY') or '').strip()
+    if not proxy:
+        return None
+    from aiohttp_socks import ProxyConnector
+    return ProxyConnector.from_url(proxy, rdns=True)
+
+
 async def _call(function, *args, **kwargs):
     import aiohttp
 
@@ -118,7 +128,7 @@ async def _call(function, *args, **kwargs):
     trace.on_request_start.append(start)
     trace.on_request_end.append(end)
     async with aiohttp.ClientSession(headers={'user-agent': user_agent()}, timeout=aiohttp.ClientTimeout(total=60),
-                                     trace_configs=[trace]) as session:
+                                     trace_configs=[trace], connector=_connector()) as session:
         return await function(*args, session=session, **kwargs)
 
 
