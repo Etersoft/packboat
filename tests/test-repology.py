@@ -68,6 +68,7 @@ class RequestsTest(unittest.TestCase):
     def test_empty_answer_is_kept_a_week(self):
         calls = []
         with patch.object(repology.cache, 'status', return_value=(True, [], False, False)), \
+                patch.object(repology, 'contact', return_value='https://example.org'), \
                 patch.object(repology.cache, 'cached', side_effect=lambda *a, **k: calls.append(k['ttl'])):
             repology._cached('project-nothing', lambda: [])
         self.assertEqual(calls, [repology.EMPTY_TTL])
@@ -77,6 +78,39 @@ class RequestsTest(unittest.TestCase):
             def model_dump(self):
                 return {'repo': 'arch', 'srcname': 'x', 'version': '1', 'summary': 'long', 'licenses': ['MIT']}
         self.assertEqual(repology._dump([P()]), [{'repo': 'arch', 'srcname': 'x', 'version': '1'}])
+
+
+class TermsTest(unittest.TestCase):
+    """Repology terms: our own User-Agent with a contact, one request a second over all processes."""
+
+    def test_user_agent_names_us_and_the_contact(self):
+        with patch.object(repology, 'contact', return_value='https://example.org/packboat'):
+            agent = repology.user_agent()
+        self.assertNotIn('Mozilla', agent)
+        self.assertIn('packboat', agent)
+        self.assertIn('https://example.org/packboat', agent)
+
+    def test_without_contact_only_the_cache(self):
+        fetch = []
+        with patch.object(repology, 'contact', return_value=''), \
+                patch.object(repology.cache, 'cached', side_effect=lambda *a, **k: fetch.append(a)):
+            with patch.object(repology.cache, 'status', return_value=(True, ['old'], False, False)):
+                self.assertEqual(repology._cached('project-x', lambda: ['new']), ['old'])
+            with patch.object(repology.cache, 'status', return_value=(False, None, False, False)):
+                with self.assertRaises(repology.cache.Unavailable):
+                    repology._cached('project-y', lambda: ['new'])
+        self.assertEqual(fetch, [])
+
+    def test_pace_spaces_requests(self):
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory(dir=repology.settings.tmp_dir()) as temp, \
+                patch.object(repology.cache, 'path_of', return_value=Path(temp) / 'pace.json'), \
+                patch.object(repology, 'PACE', 0.3):
+            start = time.monotonic()
+            for _ in range(3):
+                repology._pace()
+            self.assertGreaterEqual(time.monotonic() - start, 0.55)
 
 
 if __name__ == '__main__':

@@ -14,12 +14,18 @@
 Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for a day (bin/cache.py
 'repology', --refresh asks again; while Repology fails the last answer is used). Repology data is noisy: a project can
 join neighbouring packages (certbot + acme), so names are chosen by name match and a guess is flagged
-(exact: False). The client keeps Repology's rate limit (1 request / 1.25 s); requests go to the netlog.
+(exact: False). Requests go to the netlog.
+
+Repology's terms (https://repology.org/api): a User-Agent naming the client with a way to contact its operator
+(the library's «Mozilla/5.0 (compatible; repology-client...)» got us banned, 2026-11-29) and at most one request
+a second. The contact is the setting REPOLOGY_CONTACT (an URL or an email); without it Repology is not asked and
+only cached answers are used. The pace is kept across all processes (board, agents, CLI) by a lock file.
 """
 
 import argparse
 import asyncio
 import atexit
+import fcntl
 import json
 import re
 import sys
@@ -46,6 +52,34 @@ STALE = ('legacy', 'ignored', 'noscheme', 'incorrect', 'untrusted')
 refresh = False
 _loop = None
 _lock = threading.Lock()
+PACE = 1.25  # seconds between requests of all our processes (Repology: at most 1 request a second)
+
+
+def contact():
+    return (settings.get('REPOLOGY_CONTACT') or '').strip()
+
+
+def user_agent():
+    return f'packboat-repology/1.0 (ALT Linux Sisyphus packaging assistant; +{contact()})'
+
+
+def _pace():
+    """Wait for our turn: one request per PACE seconds over every process sharing the cache."""
+    path = cache.path_of('repology', 'pace').with_name('.pace')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        try:
+            last = float(f.read().strip() or 0)
+        except ValueError:
+            last = 0
+        wait = last + PACE - time.time()
+        if wait > 0:
+            time.sleep(min(wait, PACE))
+        f.seek(0)
+        f.truncate()
+        f.write(f'{time.time()}\n')
 
 
 def _run(coroutine, timeout=180):  # a worker's command runner kills longer waits
@@ -61,11 +95,11 @@ def _run(coroutine, timeout=180):  # a worker's command runner kills longer wait
 
 async def _call(function, *args, **kwargs):
     import aiohttp
-    from repology_client.constants import USER_AGENT
 
     trace = aiohttp.TraceConfig()
 
     async def start(session, context, params):
+        await asyncio.to_thread(_pace)
         context.started = time.monotonic()
 
     async def end(session, context, params):
@@ -73,7 +107,7 @@ async def _call(function, *args, **kwargs):
 
     trace.on_request_start.append(start)
     trace.on_request_end.append(end)
-    async with aiohttp.ClientSession(headers={'user-agent': USER_AGENT}, timeout=aiohttp.ClientTimeout(total=60),
+    async with aiohttp.ClientSession(headers={'user-agent': user_agent()}, timeout=aiohttp.ClientTimeout(total=60),
                                      trace_configs=[trace]) as session:
         return await function(*args, session=session, **kwargs)
 
@@ -95,8 +129,13 @@ FIELDS = ('repo', 'subrepo', 'srcname', 'binname', 'visiblename', 'version', 'or
 
 
 def _cached(key, compute):
-    has, value, _, _ = cache.status('repology', key)
+    has, value, fresh, _ = cache.status('repology', key)
     ttl = EMPTY_TTL if has and value == [] else ...
+    if not contact() and not (fresh and not refresh):
+        if has:
+            return value
+        raise cache.Unavailable('repology: REPOLOGY_CONTACT is not set (Repology terms need a contact '
+                                'in the User-Agent), only cached answers are used')
     return cache.cached('repology', key, compute, refresh=refresh, ttl=ttl)
 
 

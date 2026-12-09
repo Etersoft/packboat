@@ -278,3 +278,9 @@ BOARD_SERVICE_HOST:
 ## Другие дистрибутивы
 
 DISTROS: fedora, aur, arch, rosa, ubuntu, debian
+
+Контакт для User-Agent запросов к Repology (URL или email): правила Repology требуют, чтобы клиент
+назывался и давал способ связаться с ним; общий `Mozilla/...` банится. Пусто — Repology не спрашивается,
+используются только ответы из кэша. Задавать в `config.local.md`.
+
+REPOLOGY_CONTACT:
