@@ -16,10 +16,12 @@ Python: names(), alt(), newest(), outdated(), packages(). Answers are cached for
 join neighbouring packages (certbot + acme), so names are chosen by name match and a guess is flagged
 (exact: False). Requests go to the netlog.
 
-Repology's terms (https://repology.org/api): a User-Agent naming the client with a way to contact its operator
-(the library's «Mozilla/5.0 (compatible; repology-client...)» got us banned, 2026-11-29) and at most one request
-a second. The contact is the setting REPOLOGY_CONTACT (an URL or an email); without it Repology is not asked and
-only cached answers are used. The pace is kept across all processes (board, agents, CLI) by a lock file.
+Repology's terms (https://repology.org/api, read 2026-12-09): at most 1 request a second; more than 1000 requests
+a day are bulk use (a database dump is advised), and such clients MUST send a custom User-Agent with a link to their
+source code repository with an accessible issue tracker; others are blocked. The library's «Mozilla/5.0 (compatible;
+repology-client...)» got us banned (2026-11-29). The link is the setting REPOLOGY_CONTACT (https://...); without it
+Repology is not asked and only cached answers are used. The pace and a daily cap (DAILY_CAP) are kept across all
+processes (board, agents, CLI) by a lock file.
 """
 
 import argparse
@@ -53,10 +55,13 @@ refresh = False
 _loop = None
 _lock = threading.Lock()
 PACE = 1.25  # seconds between requests of all our processes (Repology: at most 1 request a second)
+DAILY_CAP = 900  # requests a day of all our processes (Repology: more than 1000 is bulk use)
 
 
 def contact():
-    return (settings.get('REPOLOGY_CONTACT') or '').strip()
+    """REPOLOGY_CONTACT when it is a link (the terms want a source repository with an issue tracker), else ''."""
+    value = (settings.get('REPOLOGY_CONTACT') or '').strip()
+    return value if value.startswith(('https://', 'http://')) else ''
 
 
 def user_agent():
@@ -71,15 +76,20 @@ def _pace():
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
         try:
-            last = float(f.read().strip() or 0)
+            last, day, count = f.read().split()
+            last, count = float(last), int(count)
         except ValueError:
-            last = 0
+            last, day, count = 0, '', 0
+        today = time.strftime('%Y-%m-%d')
+        count = count if day == today else 0
+        if count >= DAILY_CAP:
+            raise RuntimeError(f'repology: {DAILY_CAP} requests today already, the rest waits for tomorrow')
         wait = last + PACE - time.time()
         if wait > 0:
             time.sleep(min(wait, PACE))
         f.seek(0)
         f.truncate()
-        f.write(f'{time.time()}\n')
+        f.write(f'{time.time()} {today} {count + 1}\n')
 
 
 def _run(coroutine, timeout=180):  # a worker's command runner kills longer waits
@@ -134,8 +144,8 @@ def _cached(key, compute):
     if not contact() and not (fresh and not refresh):
         if has:
             return value
-        raise cache.Unavailable('repology: REPOLOGY_CONTACT is not set (Repology terms need a contact '
-                                'in the User-Agent), only cached answers are used')
+        raise cache.Unavailable('repology: REPOLOGY_CONTACT is not a link (Repology terms need our source '
+                                'repository in the User-Agent), only cached answers are used')
     return cache.cached('repology', key, compute, refresh=refresh, ttl=ttl)
 
 

@@ -112,6 +112,22 @@ class TermsTest(unittest.TestCase):
                 repology._pace()
             self.assertGreaterEqual(time.monotonic() - start, 0.55)
 
+    def test_daily_cap(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=repology.settings.tmp_dir()) as temp, \
+                patch.object(repology.cache, 'path_of', return_value=Path(temp) / 'pace.json'), \
+                patch.object(repology, 'PACE', 0), patch.object(repology, 'DAILY_CAP', 2):
+            repology._pace()
+            repology._pace()
+            with self.assertRaises(RuntimeError):
+                repology._pace()
+
+    def test_contact_must_be_a_link(self):
+        with patch.object(repology.settings, 'get', return_value='someone@example.org'):
+            self.assertEqual(repology.contact(), '')
+        with patch.object(repology.settings, 'get', return_value='https://example.org/x'):
+            self.assertEqual(repology.contact(), 'https://example.org/x')
+
 
 if __name__ == '__main__':
     unittest.main()
