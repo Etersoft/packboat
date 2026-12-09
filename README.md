@@ -6,7 +6,7 @@
 
 Packboat is the service of the ALT Linux packaging agents: the local web board where the work of the
 agents is seen and decided on (review cards, «Требуется решение» — decisions needed, girar tasks,
-branches, FTBFS, PRs, mentees, orders), the dispatcher that runs board events and queued jobs as
+branches, FTBFS, PRs, mentees, orders, deferred jobs), the dispatcher that runs board events and queued jobs as
 Codex/Claude CLI workers, the job ledger and the update queue, and the shared core the packaging
 scripts use too (settings, caches, girar/taskoteka/RDB helpers, package groups, busy checks).
 

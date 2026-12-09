@@ -90,6 +90,7 @@ import girar_quota  # noqa: E402
 from disk_space import tmp_status  # noqa: E402
 import gpg_cache  # noqa: E402
 import package_busy  # noqa: E402
+import board_deferred  # noqa: E402
 import watch_mismatches  # noqa: E402
 netlog.enable()  # log external requests (urllib, eget, ssh) with the caller
 
@@ -3688,6 +3689,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.board.mentee_tasks(force='force=1' in self.path))
         elif self.path == '/orders':
             self.send(200, ORDERS_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/deferred':
+            self.send(200, DEFERRED_PAGE.encode(), 'text/html; charset=utf-8')
+        elif self.path == '/api/deferred':
+            self.send(200, {'jobs': board_deferred.overview(), 'meaning': board_deferred.MEANING})
         elif self.path == '/api/orders':
             rows = {r['task']: r for r in self.board.gita_ls()[0]}
             cards = {int(c['task']) for c in self.board.review()}
@@ -3857,6 +3862,26 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[a-z0-9_.-]+', nick) or action not in ('add', 'remove'):
                 return self.send(400, {'error': 'нужен ник и действие'})
             return self.send(200, {'mentees': self.board.set_mentee(nick, action)})
+        if self.path == '/api/deferred':
+            action = str(body.get('action', 'add'))
+            if action == 'cancel':
+                try:
+                    job = board_deferred.cancel(int(body.get('id')), self.user)
+                except (TypeError, ValueError):
+                    return self.send(400, {'error': 'нужен id'})
+                return self.send(200, job) if job else self.send(404, {'error': 'нет такого ждущего задания'})
+            if action != 'add':
+                return self.send(400, {'error': 'action: add или cancel'})
+            try:
+                job = board_deferred.add(body.get('due'), str(body.get('kind', '')), body.get('title'), body.get('text'),
+                                         user=self.user, source=str(body.get('source') or 'api')[:20],
+                                         package=body.get('package'), kind=str(body.get('order_kind') or ''),
+                                         options=body.get('options') or [])
+            except ValueError as error:
+                return self.send(400, {'error': str(error)})
+            self.board.event('deferred-add', None, id=job['id'], due=job['due'], action=job['action'],
+                             title=job['title'], user=self.user)
+            return self.send(200, job)
         if self.path == '/api/orders':
             name, text = str(body.get('package', '')).strip(), str(body.get('text', '')).strip()
             source = str(body.get('source', 'api'))
@@ -5758,6 +5783,53 @@ checkAuth();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=t
 load();setInterval(load,30000);
 </script></body></html>"""
 
+# deferred jobs (bin/board_deferred.py): the form and the list
+DEFERRED_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Отложенные</title>') + r"""
+.ord td{vertical-align:top;font-size:14px}.ord .txt{white-space:pre-wrap}.ord .m{color:var(--mute);font-size:12px}
+.orderform{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:grid;gap:8px;max-width:760px}
+.orderform input,.orderform textarea,.orderform select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.orderform textarea{min-height:70px}.orderform .actions{display:flex;gap:10px;align-items:center}.orderform .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.orderform [hidden]{display:none!important}main>h2{font-size:18px;margin:10px 0 6px}
+.st-waiting{color:var(--warn)}.st-firing{color:var(--accent)}.st-done{color:var(--ok)}.st-failed{color:var(--bad)}.st-cancelled{color:var(--mute)}
+dialog#ask{width:min(760px,96vw)}body.noauth .orderform{opacity:.45;pointer-events:none}
+</style></head><body><main>
+@@NAV /deferred Перечитать список отложенных заданий@@
+<header><h1>Отложенные<span id="n"></span></h1></header>
+<form class="orderform" id="df" onsubmit="sendDeferred(event)">
+<div class="row"><label for="ddue"><b>Когда</b></label><input id="ddue" type="datetime-local" required>
+<label for="dkind"><b>Что сделать</b></label><select id="dkind" onchange="kindChanged()"><option value="question">Вопрос в «Требуется решение»</option><option value="order">Заказ (сборка или проверка)</option><option value="event">Событие основной сессии</option></select></div>
+<div class="row" id="dorder" hidden><label for="dpkg">Пакет</label><input id="dpkg" pattern="[A-Za-z0-9_.+\-]+" autocomplete="off"><select id="dokind"><option value="check-order">Проверка / исследование</option><option value="build-order">Сборка / обновление</option></select></div>
+<label for="dtitle"><b>Заголовок</b></label><input id="dtitle" maxlength="300" placeholder="коротко: о чём">
+<label for="dtext"><b>Текст</b> <span class="mute">— что проверить или сделать; для заказа — комментарий или вопрос</span></label><textarea id="dtext"></textarea>
+<div id="dopts"><label for="doptions">Варианты ответа <span class="mute">— по одному в строке; первый — рекомендуемый</span></label><textarea id="doptions" style="min-height:48px"></textarea></div>
+<div class="actions"><span class="mute">В срок доска выполнит задание один раз (проверка раз в минуту; остановленная доска — при запуске).</span><span class="spacer"></span><button type="submit">Отложить</button></div></form>
+<h2>Задания</h2>
+<table class="ord"><thead><tr><th>#</th><th>Срок</th><th>Что</th><th>Текст</th><th>Состояние</th><th>Кто, когда</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="mute"><span class="spin"></span> загрузка…</td></tr></tbody></table>
+</main><dialog id="ask"><form method="dialog"><div class="q chk" style="white-space:pre-wrap;margin:0 0 10px"></div><textarea class="a" style="width:100%;min-height:60px"></textarea><div class="actions" style="margin-top:12px"></div></form></dialog>
+<div id="toast"></div>
+<script>
+""" + js_blocks(BRANCH_PAGE, ('const $=', 'const TASKURL', 'function toast', 'function ask(', 'const askConfirm', 'document.addEventListener')) + r"""
+const DKIND={question:'вопрос',order:'заказ',event:'событие сессии'};let DATA={jobs:[],meaning:{}};
+function local(iso){if(!iso)return '';const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'})}
+function kindChanged(){const k=$('#dkind').value;$('#dorder').hidden=k!=='order';$('#dopts').hidden=k!=='question';$('#dpkg').required=k==='order'}
+function what(x){return x.action==='order'?`${x.kind==='check-order'?'проверка':'сборка'} <b>${esc(x.package||'')}</b>`:esc(DKIND[x.action]||x.action)}
+function outcome(x){const r=x.result||{};return (x.error?`<div class="m">${esc(x.error)}</div>`:'')+(r.decision?`<div class="m"><a href="/#decisions">вопрос ${esc(r.decision)}</a></div>`:'')+(r.order?`<div class="m"><a href="/orders#order-${parseInt(r.order,10)}">заказ #${parseInt(r.order,10)}</a> ${esc(r.order_status||'')}</div>`:'')+(r.event?`<div class="m">событие ${esc(r.event)}</div>`:'')}
+function render(){const rows=DATA.jobs||[];const open=rows.filter(x=>x.status==='waiting'||x.status==='firing').length;$('#n').textContent=open?` · ждут: ${open}`:'';
+ $('#rows').innerHTML=rows.map(x=>`<tr id="deferred-${x.id}"><td>${x.id}</td><td>${esc(local(x.due))}</td><td>${what(x)}</td>
+  <td class="txt"><b>${esc(x.title||'')}</b>${x.text?'<div>'+esc(x.text)+'</div>':''}${(x.options||[]).length?'<div class="m">варианты: '+x.options.map(esc).join(' · ')+'</div>':''}</td>
+  <td><span class="st-${esc(x.status)}">${esc((DATA.meaning||{})[x.status]||x.status)}</span>${x.fired_at?'<div class="m">'+esc(local(x.fired_at))+'</div>':''}${outcome(x)}${x.status==='waiting'?` <button class="sm" data-id="${x.id}" onclick="cancelDeferred(+this.dataset.id,this)">Отменить</button>`:''}</td>
+  <td class="m">${esc(x.user||x.source||'')}<br>${esc(local(x.at))}</td></tr>`).join('')||'<tr><td colspan="6" class="mute">Отложенных заданий нет.</td></tr>'}
+async function post(body){const r=await fetch('/api/deferred',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));if(!r.ok)toast('Ошибка: '+(j.error||r.status));return r.ok&&j}
+async function sendDeferred(e){e.preventDefault();const k=$('#dkind').value;const due=new Date($('#ddue').value);if(isNaN(due)){toast('Нужен срок');return}
+ const j=await post({action:'add',due:due.toISOString(),kind:k,title:$('#dtitle').value.trim(),text:$('#dtext').value.trim(),package:$('#dpkg').value.trim(),order_kind:$('#dokind').value,options:$('#doptions').value.split('\n').map(s=>s.trim()).filter(Boolean),source:'form'});
+ if(j){toast(`Отложено #${j.id} до ${local(j.due)}`);['#dtitle','#dtext','#dpkg','#doptions'].forEach(s=>$(s).value='');load()}}
+async function cancelDeferred(id,btn){const x=(DATA.jobs||[]).find(j=>j.id===id);if(!x||!await askConfirm(`Отменить отложенное задание #${id} «${x.title}»?`))return;btn.disabled=true;if(await post({action:'cancel',id}))load();else btn.disabled=false}
+async function load(){const r=await fetch('/api/deferred');DATA=await r.json();render()}
+""" + js_blocks(BRANCH_PAGE, ("let WHO=", "async function checkAuth")) + r"""
+checkAuth();kindChanged();$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await load();toast('Обновлено',2500)}catch(x){toast('Ошибка: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};
+load();setInterval(load,30000);
+</script></body></html>"""
+
 QUEUE_PAGE = PAGE[:PAGE.index('</style>')].replace('<title>Задачи на проверку</title>', '<title>Очередь girar</title>') + r"""
 .q{width:100%}.q td{vertical-align:top;font-size:14px}.q .bg td{border-top:2px solid var(--line)}.q td.pg{width:120px;min-width:90px}.q td.pg .bar{display:block;width:100%;min-width:80px;margin-top:6px}.q td.tm{white-space:nowrap}.q td.qd{max-width:300px}.q .br{font-weight:600;white-space:nowrap}.q .m{color:var(--mute);font-size:12px}
 .q .run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}.q .bar{width:110px;height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:inline-block}
@@ -6025,6 +6097,7 @@ NAV_TABS = [('/', 'Главная', 'Агенты в работе, решени�
             ('/tests', 'Журнал тестов', 'Что нашли тесты пакетов: воспроизведённые баги, ошибки; покрытие специфическими тестами'),
             ('/agents', 'Журнал агентов', 'История запусков агентов, задания и расход токенов'),
             ('/orders', 'Заказы', 'Заказы на сборку пакетов и план на сборку: форма и статусы'),
+            ('/deferred', 'Отложенные', 'Отложенные задания: вопрос, заказ или событие сессии в назначенное время'),
             ('/events', 'Журнал событий доски', 'Нажатия кнопок, решения, заказы; что ещё не разобрано сессией')]
 
 
@@ -6045,6 +6118,7 @@ NAV_ICONS = {
     '/tests': '<path d="M8 3h8m-6 0v7L4 20h16l-6-10V3M7 15h10"/>',
     '/agents': '<circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3M8 17h8"/>',
     '/orders': '<path d="M4 5h16v16H4zm4-2v4m8-4v4m-4 5v6m-3-3h6"/>',
+    '/deferred': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4m-4 7v3l2 1"/>',
     '/events': '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
 }
 
@@ -6234,7 +6308,7 @@ PAGE = PAGE.replace('<body><main>', '<body data-view="main"><main>', 1).replace(
                                                                             '<title>Packboat</title>', 1)
 PAGE = PAGE.replace('<div id="stands"></div>', '<section id="dispatcher" aria-label="Диспетчер агентов"></section><div id="stands"></div>', 1)
 PAGE = PAGE.replace('</body>', '<script src="/dispatcher-ui.js" defer></script></body>', 1)
-for _name in ('PAGE', 'UPDATES_PAGE', 'BUGS_PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'IGNORED_PAGE', 'PRS_PAGE', 'ORDERS_PAGE',
+for _name in ('PAGE', 'UPDATES_PAGE', 'BUGS_PAGE', 'REVIEW_PAGE', 'TASKS_PAGE', 'QUEUE_PAGE', 'EVENTS_PAGE', 'BRANCH_PAGE', 'BRANCH_TASKS_PAGE', 'MENTEE_PAGE', 'FTBFS_PAGE', 'IGNORED_PAGE', 'PRS_PAGE', 'ORDERS_PAGE', 'DEFERRED_PAGE',
               'ARCHIVE_PAGE', 'TESTS_PAGE', 'AGENTS_PAGE'):
     globals()[_name] = re.sub(r'@@NAV (\S+) ([^@]*)@@', lambda m: topbar(m[1], m[2]), globals()[_name])
     # window title: «Packboat · page»
@@ -6366,6 +6440,21 @@ def main():
         Handler.board.gitery_scan()  # once a day: what can be removed from gitery (gitery-cleanup.py)
         return quotas
     watch('quota', 30 * 60, quota_poll)
+
+    # deferred jobs (board_deferred.py): every minute, not through watch(): a backoff would delay them by hours
+    def deferred_loop():
+        for ident in board_deferred.interrupted():
+            print(f'deferred #{ident}: interrupted by a restart, marked failed', flush=True)
+        while True:
+            try:
+                for ident in board_deferred.fire_due(Handler.board.directory, Handler.board.add_order,
+                                                     Handler.board.event):
+                    print(f'deferred #{ident}: done', flush=True)
+            except Exception as error:  # noqa: BLE001 - the loop must survive anything
+                print(f'deferred: {type(error).__name__}: {error}', flush=True)
+            time.sleep(60)
+    if Board.watchers:
+        threading.Thread(target=deferred_loop, name='deferred', daemon=True).start()
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     for host in hosts:
