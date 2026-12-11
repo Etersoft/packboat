@@ -821,19 +821,22 @@ class Board:
                 result[name] = [{k: bug.get(k) for k in ('id', 'status', 'severity', 'summary', 'url', 'assignee', 'product')}
                                 for bug in record.get('bugs', [])]
         ftbfs = self.ftbfs()
-        try:  # bugs we answered or closed ourselves (board-record.py bug --replied/--closed): RDB lists only open ones
+        return {'packages': result, 'closes': self.closes(item), 'handled': self.handled_bugs(item),
+                'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
+
+    def handled_bugs(self, item):
+        """Bug replies and closures recorded for the card."""
+        try:
             fixes = json.loads((self.directory / 'evidence/bug-fix.json').read_text())
         except (OSError, ValueError):
             fixes = {}
         names = set(card_packages(item))
         # a reply of another task belongs to that card; a closed bug without a task is history
         # (#57075 answered in #439164 showed on telegram-desktop #439797)
-        handled = [{'id': int(bug), **{k: entry.get(k) for k in ('package', 'note', 'replied', 'closed', 'status')}}
-                   for bug, entry in fixes.items() if str(bug).isdigit() and entry.get('package') in names
-                   and (entry.get('replied') or entry.get('closed'))
-                   and (str(entry['task']) == str(item.get('task')) if entry.get('task') else not entry.get('closed'))]
-        return {'packages': result, 'closes': self.closes(item), 'handled': handled,
-                'ftbfs': {name: ftbfs[name] for name in card_packages(item) if name in ftbfs}}
+        return [{'id': int(bug), **{k: entry.get(k) for k in ('package', 'note', 'replied', 'closed', 'status')}}
+                for bug, entry in fixes.items() if str(bug).isdigit() and entry.get('package') in names
+                and (entry.get('replied') or entry.get('closed'))
+                and (str(entry['task']) == str(item.get('task')) if entry.get('task') else not entry.get('closed'))]
 
     @staticmethod
     def closes(item, released=False):
@@ -987,7 +990,6 @@ class Board:
                 for row in view.events():
                     if row['state'] in ('waiting-human', 'repair'):
                         failed.add(json.dumps(row['event'], sort_keys=True))
-            with board_ledger.snapshot(self.directory) as view:
                 busy.update(board_ledger.busy_packages(view))
                 busy.update(p for row in board_ledger.queued(view) for p in row.get('packages', []))
         except (OSError, ValueError, TypeError):
@@ -1294,8 +1296,9 @@ class Board:
         self.upstream_check()
         rows, error = self.gita_ls(force, wait=False)
         # lite: cards with an open question keep their checks, the question is answered on them
-        questioned = {int(d['task']) for d in self.review('decisions')
-                      if not d.get('answer') and str(d.get('task') or '').isdigit()} if lite else set()
+        decisions = [d for d in self.review('decisions') if not d.get('answer')]
+        questioned = {int(d['task']) for d in decisions
+                      if str(d.get('task') or '').isdigit()} if lite else set()
         by_task = {row['task']: row for row in rows}
         requests, asked, commits, groups, cleaned = {}, {}, {}, {}, set()
         try:
@@ -1323,7 +1326,8 @@ class Board:
                        for new in groups}
         member_of = {int(task): new for new, event in groups.items() for task in event.get('tasks', [])
                      if group_state[new] not in ('FAILED', 'EPERM')}
-        items = {int(item['task']): item for item in self.review()}
+        cards = self.review()
+        items = {int(item['task']): item for item in cards}
         for new, event in sorted(groups.items(), reverse=True):
             members = [items[int(task)] for task in event.get('tasks', []) if int(task) in items]
             live = by_task.get(new) or {'state': group_state[new] or 'DONE?', 'try': '', 'branch': '', 'subtasks': ''}
@@ -1339,7 +1343,7 @@ class Board:
                               + (f" ({event['user']})" if event.get('user') else '')}, live, error))
             if group_state[new] == 'DONE' and new not in cleaned:
                 self.cleanup_group(new, [int(t) for t in event.get('tasks', [])], by_task)
-        for item in self.review():
+        for item in cards:
             if int(item['task']) in member_of:
                 continue  # shown inside its group commit
             request = requests.get(int(item['task']))
@@ -1358,7 +1362,7 @@ class Board:
             if not live and rows and not error:
                 waits = self.branch_waits(int(item['task']))
                 if waits:  # in Sisyphus, but its branch copies are not done yet: the card stays, dimmed (the user, 2026-10-20)
-                    review.append({**item, 'branch_wait': waits, 'bugs': {'handled': self.bugs(item).get('handled', [])},
+                    review.append({**item, 'branch_wait': waits, 'bugs': {'handled': self.handled_bugs(item)},
                                    'live': {'state': 'DONE', 'try': '', 'branch': 'sisyphus', 'subtasks': ''}})
                 continue  # committed (DONE) or removed: no longer awaits review
             rework = item.get('rework') or {}
@@ -1375,7 +1379,7 @@ class Board:
             if (live and ('[test-only]' not in live.get('subtasks', '') or recommitted)
                     and not (request and request.get('source') == 'tasks-return'
                              and (item.get('rework') or {}).get('status') != 'done')):
-                committed.append({**item, 'live': live, 'bugs': {'handled': self.bugs(item).get('handled', [])},
+                committed.append({**item, 'live': live, 'bugs': {'handled': self.handled_bugs(item)},
                                   'docker': self.docker_tests(item), 'cves': self.card_cves(item)})  # sent to commit: girar builds it for Sisyphus
                 continue
             if lite and int(item['task']) not in questioned:
@@ -1385,16 +1389,17 @@ class Board:
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в taskoteka (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
-        carded = ({int(item['task']) for item in self.review()} | set(groups) | set(member_of)
-                  | {int(t) for t in self.review('hidden')})  # hidden: held by the user, stay in taskoteka only
+        hidden = {int(t) for t in self.review('hidden')}  # held by the user, stay in taskoteka only
+        carded = set(items) | set(groups) | set(member_of) | hidden
         first = min(carded) if carded else 0
+        test_rebuilds = self.test_rebuilds()
         for row in rows:
             test_only = '[test-only]' in row['subtasks']
             if row['branch'] == 'sisyphus':
                 wanted = test_only and row['state'] in ('TESTED', 'FAILED', 'AWAITING', 'BUILDING', 'PENDING')
             else:
                 wanted = row['state'] == 'FAILED' or (test_only and row['state'] == 'TESTED')
-            test_of = self.test_rebuilds().get(row['task'])
+            test_of = test_rebuilds.get(row['task'])
             if row['task'] >= first and row['task'] not in carded and wanted:
                 names = re.findall(r'(\S+?)(?:\.git)?=\S+', row['subtasks'])
                 if test_of:  # «Пересобрать зависимых»: shown apart, never committed
@@ -1429,7 +1434,7 @@ class Board:
         pending = [{**item, 'docker': self.docker_tests(item), 'bugs': self.bugs(item),
                     'ahead': repo_ahead(card_releases(item), 'sisyphus')} for item in self.review('pending')]
         pending.reverse()  # newest first (cards are appended as work goes)
-        decisions = sorted((dict(d) for d in self.review('decisions') if not d.get('answer')),
+        decisions = sorted((dict(d) for d in decisions),
                            key=lambda d: d.get('at') or '', reverse=True)  # newest questions first
         for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
@@ -1463,7 +1468,7 @@ class Board:
         return {'review': review, 'in_work': [{'task': item['task'], 'packages': card_packages(item) or item.get('packages', []),
                                                'why': why[int(item['task'])]} for item in in_work],
                 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
-                'stands': stapel_data.stands(), 'archived': sorted(archived), 'hidden': sorted(int(t) for t in self.review('hidden')), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
+                'stands': stapel_data.stands(), 'archived': sorted(archived), 'hidden': sorted(hidden), 'unsent_upstream': len(self.unsent_upstream(rows, archived)),
                 'task_returns': {str(row['task']): self.task_return_options(row, return_context) for row in rows},
                 'allowed': {action: sorted(states) for action, states in ALLOWED.items()},
                 'external': self.external_overview(),
