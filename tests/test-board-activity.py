@@ -3,15 +3,18 @@
 from packboat_tests import BIN  # noqa: F401,E402 - bin/ on sys.path
 import json
 from pathlib import Path
+import os
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 import board_activity as activity
 
 
 class ActivityTest(unittest.TestCase):
     def setUp(self):
-        root = Path.home() / 'tmp/claude'
+        root = Path(os.environ['TMPDIR']) / 'claude'
         root.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(dir=root, prefix='board-activity-')
         self.addCleanup(self.tmp.cleanup)
@@ -89,6 +92,39 @@ class ActivityTest(unittest.TestCase):
             'input_tokens': 50, 'cached_input_tokens': 20, 'output_tokens': 5}}) + '\n')
         activity._CACHE[str(self.queue)]['at'] = 0
         self.assertEqual(activity.snapshot(self.queue)['jobs'][0]['usage']['input_tokens'], 50)
+
+    def test_slow_history_refresh_keeps_serving_live_data(self):
+        self.job('live', status='running')
+        from ledger_fixture import seed
+        seed(self.queue, [{'id': 'live', 'packages': ['example'], 'executor': 'codex-cli'}])
+        initial = activity.snapshot(self.queue)
+        cached = activity._CACHE[str(self.queue)]
+        cached['at'] = 0
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        refresh = activity.refresh_history
+
+        def delayed_refresh(*args):
+            started.set()
+            try:
+                release.wait(5)
+                refresh(*args)
+            finally:
+                finished.set()
+
+        with patch.object(activity, 'refresh_history', side_effect=delayed_refresh) as worker:
+            try:
+                first = activity.snapshot(self.queue, background=True)
+                self.assertTrue(started.wait(5))
+                second = activity.snapshot(self.queue, background=True)
+                self.assertEqual(first['jobs'], initial['jobs'])
+                self.assertEqual(second['jobs'], first['jobs'])
+                self.assertIn('live', second['live'])
+                worker.assert_called_once()
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(5))
 
     def test_cli_count_requires_spawn_and_excludes_runtime_scripts(self):
         path = self.job('launched')

@@ -16,7 +16,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 spec = importlib.util.spec_from_file_location('board', BIN.joinpath('review-board.py'))
@@ -37,12 +37,16 @@ class FixtureHandler(board.Handler):
     visits = Counter()
     agents_fixture = []
     activity_fixture = {'jobs': [], 'live': {}}
+    delayed_work = None
+    review_fixture = []
 
     def do_GET(self):
         path = urlsplit(self.path).path
         self.visits[path] += 1
+        if self.delayed_work and path in ('/api/events', '/api/work-activity'):
+            self.delayed_work.wait(10)
         fixtures = {
-            '/api/state': dict(review=[], other=[], committed=[], decisions=[],
+            '/api/state': dict(review=self.review_fixture, other=[], committed=[], decisions=[],
                                allowed={}, updated='fixture', build='fixture'),
             '/api/queue': {'groups': [{'status': 'ready', 'items': [
                 dict(name='sample-package', current='1', target='2', status='ready')]}]},
@@ -62,6 +66,11 @@ class FixtureHandler(board.Handler):
             # Navigation preferences also work when privileged actions are disabled.
             '/api/whoami': {'kerberos': True, 'authenticated': False, 'allowed': False},
         }
+        if path == '/api/review-card':
+            task = int(parse_qs(urlsplit(self.path).query)['task'][0])
+            self.visits[f'/api/review-card:{task}'] += 1
+            card = next(t for t in self.review_fixture if t['task'] == task)
+            return self.send(200, dict(card, lazy=False, commit_blockers=[]))
         if path.startswith('/api/'):
             return self.send(200, fixtures.get(path, {}))
         if path == '/head-only':
@@ -173,13 +182,41 @@ class BrowserNavigation(BoardNavigation):
         self.browser.execute_script('localStorage.clear()')
         self.browser.refresh()
         self.wait.until(lambda b: b.execute_script('return !!document.documentElement.dataset.navMode'))
-        self.wait.until(lambda b: b.execute_script("return typeof LASTS!=='undefined'&&LASTS?.build==='fixture'&&typeof WORKBUSY!=='undefined'&&!WORKBUSY"))
+        self.wait.until(lambda b: b.execute_script("return LASTS?.build==='fixture'&&!WORK_REQUESTS.size"))
         self.browser.get_log('browser')
 
     def tearDown(self):
         errors = [entry['message'] for entry in self.browser.get_log('browser')
                   if entry['level'] == 'SEVERE']
         self.assertEqual(errors, [], '\n'.join(errors))
+
+    def test_work_renders_before_events_and_activity(self):
+        release = threading.Event()
+        FixtureHandler.delayed_work = release
+        FixtureHandler.agents_fixture = [dict(id='active', packages=['sample-package'], description='Build',
+                                              started='2026-10-24T06:00:00Z', executor='codex-cli')]
+        self.addCleanup(setattr, FixtureHandler, 'delayed_work', None)
+        self.addCleanup(setattr, FixtureHandler, 'agents_fixture', [])
+        self.addCleanup(release.set)
+        self.browser.refresh()
+        self.wait.until(lambda b: 'sample-package' in b.find_element(By.ID, 'work').text)
+        self.assertTrue(self.js("""return WORK_REQUESTS.has('/api/work-activity')
+            && WORK_REQUESTS.has('/api/events?status=pending&limit=500')"""))
+
+    def test_review_checks_load_when_cards_enter_view(self):
+        first, last = 440001, 440040
+        FixtureHandler.review_fixture = [
+            dict(task=task, packages=[f'sample-{task}'], live={'state': 'TESTED'},
+                 lazy=True, commit_blockers=['wait'])
+            for task in range(first, last + 1)
+        ]
+        self.addCleanup(setattr, FixtureHandler, 'review_fixture', [])
+        self.browser.get(self.url + '/review')
+        self.wait.until(lambda b: b.find_element(By.ID, f'card-{first}'))
+        self.wait.until(lambda b: FixtureHandler.visits[f'/api/review-card:{first}'])
+        self.assertEqual(FixtureHandler.visits[f'/api/review-card:{last}'], 0)
+        self.js(f"document.getElementById('card-{last}').scrollIntoView()")
+        self.wait.until(lambda b: FixtureHandler.visits[f'/api/review-card:{last}'])
 
     def test_live_work_keeps_details_open_and_sums_all_attempts(self):
         FixtureHandler.agents_fixture = [dict(id='active', packages=['sample-package'], description='Build',
@@ -200,7 +237,7 @@ class BrowserNavigation(BoardNavigation):
         FixtureHandler.activity_fixture['live']['active'].update(stage='Проверка пакета', actions=[
             dict(id='one', label='Сборка в hasher', status='completed', exit_code=0, detail='echo <script>bad()</script>'),
             dict(id='two', label='Проверка пакета', status='running', exit_code=None)])
-        self.js('loadWork()')
+        self.js('loadWorkActivity()')
         self.wait.until(lambda b: 'Проверка пакета' in b.execute_script("return document.querySelector('.work-stage')?.textContent || ''"))
         self.assertTrue(self.node('.work-activity details').get_attribute('open'))
         self.assertEqual(len(self.browser.find_elements(By.CSS_SELECTOR, '.work-timeline li')), 3)
@@ -210,10 +247,10 @@ class BrowserNavigation(BoardNavigation):
         self.assertFalse(self.browser.find_elements(By.CSS_SELECTOR, '.work-timeline script'))
         self.assertIn('вход 300 · без кэша 280 · выход 30', self.node('.work-tokens').text)  # refresh never adds the same spend again
         FixtureHandler.activity_fixture['jobs'].append(job('retry', 50, 5))
-        self.js('loadWork()')
+        self.js('loadWorkActivity()')
         self.wait.until(lambda b: 'вход 350 · без кэша 320 · выход 35' in b.execute_script("return document.querySelector('.work-tokens')?.textContent || ''"))
         FixtureHandler.activity_fixture['jobs'].append(dict(id='not-reported', packages=['sample-package'], usage={}))
-        self.js('loadWork()')
+        self.js('loadWorkActivity()')
         self.wait.until(lambda b: 'без полного расхода: 1' in b.execute_script("return document.querySelector('.work-tokens')?.textContent || ''"))
         self.assertIn('≥', self.node('.work-tokens').text)
 

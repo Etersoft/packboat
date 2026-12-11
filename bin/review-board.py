@@ -3773,7 +3773,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, summary)
         elif route.path == '/api/work-activity':
             from board_activity import snapshot
-            self.send(200, snapshot(self.board.directory))
+            self.send(200, snapshot(self.board.directory, background=True))
         elif self.path.startswith('/api/agents'):
             try:
                 agents = board_ledger.agent_rows(self.board.directory)
@@ -4375,7 +4375,7 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space,#gpg-wait){display:none
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span></header><div class="filterbar"><span class="legend" id="blegend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></div>
-<div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested()" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
+<div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested(this)" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </section>
 <section id="taskssec"><div class="quotabox"></div><div class="filterbar"><span class="legend" id="tlegend"></span><input id="tf" type="search" placeholder="отбор: номер задачи, пакет, состояние…" autocomplete="off" title="Показать только задачи, где номер, пакеты или состояние содержат этот текст (сохраняется в браузере)"></div><h2 id="committedh">Отправлены на коммит<span id="ncommitted"></span></h2>
@@ -4474,6 +4474,8 @@ function setTasksBranch(b,btn){TBR=TBR===b?'':b;try{localStorage.setItem('rbTask
 let LASTS=null,RF='';try{RF=localStorage.getItem('rbReviewFilter')||''}catch(e){}
 function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[])].join(' ').toLowerCase().includes(f)}
 function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase();
+ reviewSummary(s.review);
+ if(VIEW!=='review')return;
  const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&(!BFILTER||cardBranch(t)===BFILTER)&&rmatch(t,f));
  // POSTPONED tasks waiting for a shown task go under it (folded by default)
  const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
@@ -4490,8 +4492,10 @@ function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowe
   :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER||BFILTER?'Нет задач с этим отбором.':'Нет задач на согласование.'}</div>`;
  if(plain)$('#review').innerHTML=html;else patch($('#review'),html);
  $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
- reviewSummary(s.review);
- const ok=new Set(shown.filter(t=>t.live.state==='TESTED'&&!(t.commit_blockers||[]).length).map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();jumpCard()}
+ const ok=new Set(shown.filter(t=>t.live.state==='TESTED'&&!(t.commit_blockers||[]).length).map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();jumpCard();
+ CARD_OBSERVER.disconnect();
+ $('#review').querySelectorAll('[data-lazy-task]:not(.gone)').forEach(el=>CARD_OBSERVER.observe(el));
+}
 // the main page links to the review page with a summary; old /#card-TASK links move there
 const VIEW=document.body.dataset.view||'main';
 // cards scrolled to stop below the sticky top bar (its height changes with the window width)
@@ -4525,19 +4529,71 @@ function staleBuild(b){if(!b)return;if(BUILD0===null){BUILD0=b;return}if(b===BUI
  const busy=document.activeElement&&/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)&&document.activeElement.value||document.querySelector('dialog:modal');
  if(busy){const u=document.getElementById('upd');if(u)u.innerHTML='<b>Packboat обновлён — перезагрузите страницу</b>';return}
  location.reload()}
-// review cards come lite (without their checks) and are loaded one by one: the whole state took minutes (2026-11-18)
-const CARDS={};let CARDGEN=0,CARDDRAW=0;
-function cardLater(){if(!CARDDRAW)CARDDRAW=setTimeout(()=>{CARDDRAW=0;renderReview()},250)}
-function fillCards(s,force){const gen=++CARDGEN,now=Date.now(),queue=[];
- s.review.forEach((t,i)=>{if(!t.lazy)return;const key=JSON.stringify(t),c=CARDS[t.task];
-  if(c&&c.key===key&&!force&&now-c.at<120000)s.review[i]=c.card;else{if(c)s.review[i]={...c.card,live:t.live,rework:t.rework,commit_blockers:t.commit_blockers,lazy:true};queue.push([t.task,key])}});
- if(!$('#review'))return;
- const next=async()=>{while(queue.length&&gen===CARDGEN){const [task,key]=queue.shift();
-  try{const r=await fetch('/api/review-card?task='+task);if(!r.ok)continue;const card=await r.json();
-   if(gen!==CARDGEN)return;CARDS[task]={key,card,at:Date.now()};
-   const i=LASTS.review.findIndex(x=>x.task===task);if(i>=0){LASTS.review[i]=card;cardLater()}}catch(e){}}};
- for(let k=0;k<3;k++)next()}
-async function load(force){const r=await fetch('/api/state?lite=1'+(force?'&force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);fillCards(s,force);
+// Fetch the checks for cards near the viewport, with up to three requests in flight.
+const CARDS=new Map(),CARD_KEYS=new Map(),CARD_REQUESTS=new Map(),CARD_QUEUE=[];
+let CARD_ACTIVE=0,CARDDRAW=0;
+const CARD_OBSERVER=new IntersectionObserver(entries=>{
+ for(const {isIntersecting,target} of entries)
+  if(isIntersecting)loadCardChecks(Number(target.dataset.lazyTask));
+},{rootMargin:'200px 0px'});
+function applyCachedCards(s,force){
+ CARD_KEYS.clear();
+ if(VIEW!=='review')return;
+ const now=Date.now();
+ s.review.forEach((t,i)=>{
+  if(!t.lazy)return;
+  const key=JSON.stringify(t),cached=CARDS.get(t.task);
+  if(cached?.key===key&&!force&&now-cached.at<120000)s.review[i]=cached.card;
+  else{
+   CARD_KEYS.set(t.task,key);
+   if(cached)s.review[i]={...cached.card,live:t.live,rework:t.rework,commit_blockers:t.commit_blockers,lazy:true};
+  }
+ });
+}
+function loadCardChecks(task){
+ const key=CARD_KEYS.get(task);
+ if(!key)return;
+ const pending=CARD_REQUESTS.get(task);
+ if(pending)return pending.key===key?pending.done:pending.done.then(()=>loadCardChecks(task));
+ const done=new Promise(resolve=>CARD_QUEUE.push({task,key,resolve}));
+ CARD_REQUESTS.set(task,{key,done});
+ drainCardChecks();
+ return done;
+}
+function drainCardChecks(){
+ while(CARD_ACTIVE<3&&CARD_QUEUE.length){
+  const {task,key,resolve}=CARD_QUEUE.shift();
+  CARD_ACTIVE++;
+  fetchCardChecks(task,key).finally(()=>{
+   CARD_ACTIVE--;
+   CARD_REQUESTS.delete(task);
+   resolve();
+   drainCardChecks();
+  });
+ }
+}
+async function fetchCardChecks(task,key){
+ if(CARD_KEYS.get(task)!==key)return;
+ try{
+  const response=await fetch('/api/review-card?task='+task,{signal:AbortSignal.timeout(60000)});
+  if(!response.ok)return;
+  const card=await response.json();
+  if(CARD_KEYS.get(task)!==key)return;
+  const index=LASTS.review.findIndex(t=>t.task===task);
+  if(index<0)return;
+  CARDS.set(task,{key,card,at:Date.now()});
+  CARD_KEYS.delete(task);
+  LASTS.review[index]=card;
+  if(!CARDDRAW)CARDDRAW=setTimeout(()=>{CARDDRAW=0;renderReview()},250);
+ }catch(e){}
+}
+let STATE_REQUEST;
+function load(force){
+ if(STATE_REQUEST)return force?STATE_REQUEST.catch(()=>{}).then(()=>load(true)):STATE_REQUEST;
+ STATE_REQUEST=loadState(force).finally(()=>{STATE_REQUEST=null});
+ return STATE_REQUEST;
+}
+async function loadState(force){const r=await fetch('/api/state?lite=1'+(force?'&force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);applyCachedCards(s,force);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка получения задач: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
@@ -4805,7 +4861,19 @@ async function showDiff(task){$('#htitle').textContent='Diff коммита #'+t
 const SEL=new Set();
 function updSel(){$('#gsel').textContent='Отмечено: '+SEL.size+(SEL.size?' ('+[...SEL].sort().map(x=>'#'+x).join(', ')+')':'');$('#gcommit').disabled=SEL.size<2}
 function toggleSel(task,on){on?SEL.add(task):SEL.delete(task);updSel()}
-function selectTested(){document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});updSel()}
+async function selectTested(button){
+ if(!LASTS)return;
+ button.disabled=true;
+ try{
+  const tested=new Set(LASTS.review.filter(t=>t.lazy&&t.live?.state==='TESTED').map(t=>t.task));
+  const visible=[...document.querySelectorAll('#review [data-lazy-task]:not(.gone)')]
+   .map(el=>Number(el.dataset.lazyTask)).filter(task=>tested.has(task));
+  await Promise.all(visible.map(loadCardChecks));
+  renderReview();
+  document.querySelectorAll('#review .sel:not(:disabled)').forEach(c=>{c.checked=true;SEL.add(+c.dataset.task)});
+  updSel();
+ }finally{button.disabled=false}
+}
 function clearSel(){SEL.clear();document.querySelectorAll('#review .sel').forEach(c=>c.checked=false);updSel()}
 async function groupCommit(btn){const list=[...SEL].sort();
  const message=await askPrompt(bugDepsWarn(((LASTS||{}).review||[]).filter(x=>list.includes(parseInt(x.task,10))))+'Новая задача из '+list.length+' задач ('+list.map(x=>'#'+x).join(', ')+'):\ngita new; gita merge NEW from задачи (теги gear, src.rpm, del, copy); gita commit NEW\n\nКомментарий (-m, необязательно; Отмена — не выполнять):','');if(message===null)return;
@@ -4914,7 +4982,7 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
  el.innerHTML=st.length?`<header><h1>Стенды в работе · ${st.length}</h1></header><div class="card quotacard"><span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}">${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
+function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}"${!q&&t.lazy?' data-lazy-task="'+Number(t.task)+'"':''}>${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, bin/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
@@ -5158,7 +5226,7 @@ let PENDING=[],WORK={work:[],at:''};
 const pkgOf=t=>((t.history||[])[0]||((t.packages||[''])[0]||'').split(' ')[0]);
 async function agentBump(id,btn){btn.disabled=true;const r=await fetch('/api/agent-bump',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});const j=await r.json().catch(()=>({}));
  toast(r.ok?'Задание '+id+' первое в очереди':'Ошибка: '+(j.error||r.status));loadWork()}
-let WORKACT={jobs:[],live:{}},WORKOPEN=new Set(),WORKBUSY=false;
+let WORKACT={jobs:[],live:{}},WORKOPEN=new Set();
 function workToggle(el){if(el.open)WORKOPEN.add(el.dataset.job);else WORKOPEN.delete(el.dataset.job)}
 function usageTotals(jobs){
  const sum=key=>{const values=jobs.map(j=>j.usage?.[key]).filter(Number.isFinite);return values.length?values.reduce((a,b)=>a+b,0):null};
@@ -5200,16 +5268,46 @@ function workActivityHtml(a){
  ${live.last_action?`<div class="sub mute">Последнее: ${esc(live.last_action.label)} · ${states[live.last_action.status]||''}</div>`:''}
  <details data-dk="activity:${esc(a.id)}" data-job="${esc(a.id)}" ontoggle="workToggle(this)"${WORKOPEN.has(a.id)?' open':''}><summary>Действия · ${(live.actions||[]).length}</summary><ol class="work-timeline"><li class="work-cli"><b>Запуск CLI</b> · ${esc(a.started?new Date(a.started).toLocaleString('ru-RU'):'время неизвестно')}</li>${(live.actions||[]).map(e=>`<li class="${e.status==='failed'?'bad':''}"><span>${esc(e.label)}</span> <span class="mute">${states[e.status]||''}${e.exit_code===null?'':' · код '+e.exit_code}</span>${e.detail?'<pre class="work-action-detail">'+esc(e.detail)+'</pre>':''}</li>`).join('')}</ol>${live.truncated?'<div class="mute sub">Последние действия; полный журнал — по ссылке «Полные логи».</div>':''}</details></div>`+workUsageHtml(a.packages||[])
 }
-let AGENTS=[],TASK_EVENTS=[];async function loadWork(){
- if(WORKBUSY||document.hidden)return;WORKBUSY=true;
- try{const [r,a,e,p]=await Promise.all([fetch('/api/work'),fetch('/api/agents'),fetch('/api/events?status=pending&limit=500'),fetch('/api/work-activity')]);
- WORK=await r.json();AGENTS=a.ok?await a.json():[];if(e.ok)TASK_EVENTS=(await e.json()).events||[];
- if(p.ok)WORKACT=await p.json();
- if(!document.body.classList.contains('noauth'))await Promise.all([...WORKOPEN].filter(id=>WORKACT.live?.[id]).slice(0,8).map(async id=>{
-  try{const r=await fetch('/api/agent-activity?job='+encodeURIComponent(id),{credentials:'include',signal:AbortSignal.timeout(5000)});
-  if(r.ok)WORKACT.live[id]=await r.json()}catch(e){}
- }));
- renderWork();refreshCardUsage()}catch(e){}finally{WORKBUSY=false}}
+let AGENTS=[],TASK_EVENTS=[];
+const MAIN_VIEW=document.body.dataset.view==='main';
+const WORK_REQUESTS=new Map();
+async function loadWorkData(path,apply,timeout){
+ if(document.hidden)return;
+ if(WORK_REQUESTS.has(path))return WORK_REQUESTS.get(path);
+ const request=fetch(path,{signal:AbortSignal.timeout(timeout)})
+  .then(async r=>{if(r.ok)await apply(await r.json())})
+  .catch(()=>{})
+  .finally(()=>WORK_REQUESTS.delete(path));
+ WORK_REQUESTS.set(path,request);
+ return request;
+}
+function loadWork(){
+ if(!MAIN_VIEW)return;
+ return Promise.all([
+  loadWorkData('/api/work',data=>{WORK=data;renderWork()},10000),
+  loadWorkData('/api/agents',data=>{AGENTS=data;renderWork()},10000)
+ ]);
+}
+function loadWorkEvents(){
+ if(!MAIN_VIEW)return;
+ return loadWorkData('/api/events?status=pending&limit=500',data=>{
+  TASK_EVENTS=data.events||[];renderWork();
+ },60000);
+}
+function loadWorkActivity(){
+ if(!MAIN_VIEW&&document.body.dataset.view!=='review')return;
+ return loadWorkData('/api/work-activity',async data=>{
+  WORKACT=data;
+  if(MAIN_VIEW)renderWork();
+  refreshCardUsage();
+  if(!MAIN_VIEW||document.body.classList.contains('noauth'))return;
+  await Promise.all([...WORKOPEN].filter(id=>data.live?.[id]).slice(0,8).map(async id=>{
+   try{const r=await fetch('/api/agent-activity?job='+encodeURIComponent(id),{credentials:'include',signal:AbortSignal.timeout(5000)});
+   if(r.ok)data.live[id]=await r.json()}catch(e){}
+  }));
+  renderWork();
+ },60000);
+}
 
 function repairOwner(e){const r=e.execution?.triage?.repair||{};
  if(r.owner==='coordinator'||r.status==='awaiting-coordinator')return 'coordinator';
@@ -5267,7 +5365,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  +group('dependency','Ждут другую задачу',dependent.length+dependencies.length,requestRows(dependencies,'dependency')+requestRows(dependent.map(a=>({kind:a.description,status:'queued',execution:{prerequisite_task:a.prerequisite_task,packages:a.packages}})),'dependency'))
  +group('decision','Ждут решения',decisions.length,requestRows(decisions,'decision'))
  +group('in-work','Собираются в girar или на переделке',inWork.length,inWork.map(t=>`<tr><td><b>${esc((t.packages||[]).map(p=>String(p).split('=')[0].replace(/\.git$/,'')).join(', '))}</b></td><td><span class="st ${t.why==='переделка'?'PENDING':'BUILDING'}">${esc(t.why)}</span></td><td><a href="${TASKURL}${parseInt(t.task,10)}/" target="_blank">#${parseInt(t.task,10)}</a> <span class="mute sub">карточка вернётся в «Задачи на проверку», когда сборка или переделка закончится</span></td></tr>`).join(''))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
-$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,3000);setInterval(loadQueue,30000);setInterval(load,30000);
+$('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';loadWorkEvents();loadWorkActivity();try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadWorkEvents();loadWorkActivity();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,3000);setInterval(loadWorkEvents,10000);setInterval(loadWorkActivity,MAIN_VIEW?3000:30000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 
 

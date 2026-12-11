@@ -110,64 +110,97 @@ def activity(queue, ident, detailed=False):
         return {'stage': 'Подготовка запуска', 'last_action': None, 'actions': [], 'updated_at': None}
 
 
-def snapshot(directory):
-    """Cache historical usage by file version; active activity is a bounded tail read."""
+def history_signature(path):
+    signature = []
+    for name in ('job.json', 'state.json', 'events.jsonl', 'worker.json', 'result.json'):
+        try:
+            info = (path / name).lstat()
+            signature.append((info.st_ino, info.st_size, info.st_mtime_ns))
+        except OSError:
+            signature.append(None)
+    return tuple(signature)
+
+
+def collect_history(queue, previous, agents):
+    records = {}
+    root = queue / 'evidence/cli-jobs'
+    if root.resolve().is_relative_to(queue):
+        for path in root.iterdir() if root.is_dir() else []:
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}', path.name) or path.is_symlink():
+                continue
+            signature = history_signature(path)
+            cached = previous.get(path.name)
+            if cached and cached[0] == signature:
+                records[path.name] = cached
+                continue
+            metadata = journal_json(queue, path / 'job.json', {})
+            state = journal_json(queue, path / 'state.json', {})
+            if not isinstance(metadata, dict) or not isinstance(state, dict):
+                continue
+            if metadata.get('id') != path.name or state.get('id', path.name) != path.name:
+                continue
+            names = metadata.get('packages', [])
+            names = sorted({p for p in names if isinstance(p, str) and p}) if isinstance(names, list) else []
+            if not names:
+                continue
+            usage, source = journal_usage(queue, path, state)
+            worker = journal_json(queue, path / 'worker.json', {})
+            cli = bool(worker.get('pid')) and not (metadata.get('contract') or {}).get('runtime_preflight')
+            record = {'id': path.name, 'packages': names, 'usage': usage,
+                      'cli_calls': int(cli), 'started': worker.get('started') or state.get('started'),
+                      'usage_source': source, 'status': state.get('status', 'unknown'),
+                      'tasks': job_tasks(queue, path), 'event': job_event(path.name)}
+            records[path.name] = signature, record
+
+    jobs = [record for _, record in records.values()]
+    # Session work has no measured token receipt; keep it in coverage, never invent zero.
+    seen = set(records)
+    for row in agents:
+        ident = row.get('id')
+        if not isinstance(ident, str) or ident in seen:
+            continue
+        names = row.get('packages')
+        names = [p for p in names if isinstance(p, str) and p] if isinstance(names, list) else []
+        if names:
+            seen.add(ident)
+            jobs.append({'id': ident, 'packages': names, 'usage': dict.fromkeys(KEYS),
+                         'usage_source': 'unknown', 'status': 'done' if row.get('done') else 'running'})
+    return records, jobs
+
+
+def refresh_history(queue, cached, agents):
+    try:
+        records, jobs = collect_history(queue, cached['records'], agents)
+        with _LOCK:
+            cached.update(records=records, jobs=jobs)
+    finally:
+        with _LOCK:
+            cached.update(at=time.monotonic(), refreshing=False)
+
+
+def snapshot(directory, *, background=False):
+    """Serve live actions and refresh cumulative usage independently of web requests."""
     queue = Path(directory).resolve()
+    agents = board_ledger.agent_rows(queue)
     with _LOCK:
-        cached = _CACHE.setdefault(str(queue), {'at': 0, 'records': {}, 'jobs': []})
-        if time.monotonic() - cached['at'] >= 10:
-            root = queue / 'evidence/cli-jobs'
-            jobs = []
-            seen = set()
-            if root.resolve().is_relative_to(queue):
-                for path in root.iterdir() if root.is_dir() else []:
-                    if path.is_symlink() or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}', path.name):
-                        continue
-                    metadata = journal_json(queue, path / 'job.json', {})
-                    state = journal_json(queue, path / 'state.json', {})
-                    if not isinstance(metadata, dict) or not isinstance(state, dict) or not metadata:
-                        continue
-                    if metadata.get('id') != path.name or state.get('id', path.name) != path.name:
-                        continue
-                    names = metadata.get('packages', [])
-                    names = sorted({p for p in names if isinstance(p, str) and p}) if isinstance(names, list) else []
-                    if not names:
-                        continue
-                    signature = []
-                    for name in ('state.json', 'events.jsonl', 'worker.json'):
-                        try:
-                            s = (path / name).stat()
-                            signature.append((s.st_ino, s.st_size, s.st_mtime_ns))
-                        except OSError:
-                            signature.append(None)
-                    previous = cached['records'].get(path.name)
-                    if not previous or previous[0] != signature:
-                        usage, source = journal_usage(queue, path, state)
-                        worker = journal_json(queue, path / 'worker.json', {})
-                        cli = bool(worker.get('pid')) and not (metadata.get('contract') or {}).get('runtime_preflight')
-                        record = {'id': path.name, 'packages': names, 'usage': usage,
-                                  'cli_calls': int(cli), 'started': worker.get('started') or state.get('started'),
-                                  'usage_source': source, 'status': state.get('status', 'unknown'),
-                                  'tasks': job_tasks(queue, path), 'event': job_event(path.name)}
-                        cached['records'][path.name] = (signature, record)
-                    jobs.append(cached['records'][path.name][1])
-                    seen.add(path.name)
-            # Session work has no measured token receipt; keep it in coverage, never invent zero.
-            legacy = board_ledger.agent_rows(queue)
-            for row in legacy:
-                if (not isinstance(row, dict) or not isinstance(row.get('id'), str)
-                        or row['id'] in seen):
-                    continue
-                names = row.get('packages')
-                names = [p for p in names if isinstance(p, str) and p] if isinstance(names, list) else []
-                if names:
-                    seen.add(row['id'])
-                    jobs.append({'id': row.get('id'), 'packages': names, 'usage': dict.fromkeys(KEYS),
-                                 'usage_source': 'unknown', 'status': 'done' if row.get('done') else 'running'})
-            cached.update(at=time.monotonic(), jobs=jobs)
+        cached = _CACHE.setdefault(str(queue), {'at': 0, 'records': {}, 'jobs': [], 'refreshing': False})
+        refresh = not cached['refreshing'] and time.monotonic() - cached['at'] >= 10
+        if refresh:
+            cached['refreshing'] = True
+    if refresh:
+        if background:
+            worker = threading.Thread(target=refresh_history, args=(queue, cached, agents),
+                                      name='work-history', daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                with _LOCK:
+                    cached['refreshing'] = False
+                raise
+        else:
+            refresh_history(queue, cached, agents)
+    with _LOCK:
         jobs = list(cached['jobs'])
-    active = board_ledger.agent_rows(queue)
-    live = {r['id']: activity(queue, r['id']) for r in active
-            if isinstance(r, dict) and isinstance(r.get('id'), str) and not r.get('done')
-            and r.get('executor') == 'codex-cli'}
+    live = {row['id']: activity(queue, row['id']) for row in agents
+            if isinstance(row.get('id'), str) and not row.get('done') and row.get('executor') == 'codex-cli'}
     return {'jobs': jobs, 'live': live, 'updated_at': stamp(time.time())}
