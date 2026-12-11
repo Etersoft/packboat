@@ -1659,14 +1659,14 @@ class Board:
         threading.Thread(target=work, daemon=True).start()
         return 200, {'started': len(names)}
 
-    def events_log(self, limit=300, status='all'):
+    def events_log(self, limit=300, status='all', *, compact=False):
         """The last LIMIT events of review-events.jsonl, newest first, with a one-line summary each; seen line."""
         from board_event_preview import get_previews
         from board_event_execution import projection, pending as execution_pending
         from board_event_status import category, CATEGORIES
-        execution = projection(self.directory)
+        execution = projection(self.directory, include_usage=not compact)
         receipts = {r['sha256']: r for r in execution['records']}
-        preview = get_previews(self.directory)
+        preview = {'enabled': False} if compact else get_previews(self.directory)
         previews = {r['line']: r for r in preview.get('records', [])}
         try:
             lines = (self.directory / 'review-events.jsonl').read_text().splitlines()
@@ -3638,8 +3638,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, EVENTS_PAGE.encode(), 'text/html; charset=utf-8')
         elif self.path.startswith('/api/events'):
             limit = int((re.search(r'limit=(\d+)', self.path) or [0, 300])[1])
-            status = urllib.parse.parse_qs(route.query).get('status', ['all'])[0]
-            self.send(200, self.board.events_log(limit, status if status in ('pending', 'processed', 'unprocessed', 'queued', 'reserved', 'running', 'linked', 'failed', 'blocked') else 'all'))
+            query = urllib.parse.parse_qs(route.query)
+            status = query.get('status', ['all'])[0]
+            statuses = ('pending', 'processed', 'unprocessed', 'queued', 'reserved', 'running', 'linked', 'failed', 'blocked')
+            self.send(200, self.board.events_log(limit, status if status in statuses else 'all',
+                                                 compact=query.get('compact') == ['1']))
         elif self.path == '/api/girar-queue':
             try:
                 self.send(200, girar_queue.queue())
@@ -5295,7 +5298,7 @@ function loadWork(){
 }
 function loadWorkEvents(){
  if(!MAIN_VIEW)return;
- return loadWorkData('/api/events?status=pending&limit=500',data=>{
+ return loadWorkData('/api/events?status=pending&limit=500&compact=1',data=>{
   TASK_EVENTS=data.events||[];renderWork();
  },60000);
 }

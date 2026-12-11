@@ -242,6 +242,17 @@ class EventTest(unittest.TestCase):
         self.assertFalse(execution.pending(self.events.read_text().strip(), 1, 0, {
             r['sha256']: r for r in execution.projection(self.queue)['records']}))
 
+    def test_compact_projection_keeps_event_state_without_reading_usage(self):
+        self.started()
+        full = execution.projection(self.queue)
+        with patch.object(execution, 'journal_usage', side_effect=AssertionError('unexpected journal read')):
+            compact = execution.projection(self.queue, include_usage=False)
+        self.assertTrue(full['records'])
+        self.assertEqual(compact['records'], [
+            {key: value for key, value in row.items() if key not in ('usage', 'usage_source')}
+            for row in full['records']
+        ])
+
     def test_checkout_preparation_failure_is_a_repair_not_a_question(self):
         row = self.started()
         self.finish(row['jobs'][0], 'failed', 'worker exit 127: ' + execution.CHECKOUT_FAILED + ': Uncommitted')

@@ -959,14 +959,14 @@ def close_question(queue, ident):
         board_decision('close', '--if-unanswered', ident, queue)
 
 
-def projection(queue):
+def projection(queue, *, include_usage=True):
     """Events in the shape of the old execution receipts for the board pages and board-events.py."""
     try:
         cfg = config(queue)
         with board_ledger.snapshot(queue) as view:
             rows = view.events()
             jobs = {r['id']: r for r in view.jobs()}
-        result = [shown(queue, row, jobs) for row in rows if row['state'] != 'session']
+        result = [shown(queue, row, jobs, include_usage=include_usage) for row in rows if row['state'] != 'session']
         return {'enabled': cfg['enabled'], 'baseline': cfg['baseline'], 'records': result}
     except (OSError, ValueError, TypeError, KeyError):
         return {'enabled': False, 'error': 'Execution ledger unreadable; execution stopped', 'records': []}
@@ -986,7 +986,7 @@ STATUS = {'open': 'intent', 'running': 'running', 'waiting-human': 'blocked', gp
           'deferred': 'linked', 'done': 'done', 'linked': 'linked'}
 
 
-def shown(queue, row, jobs):
+def shown(queue, row, jobs, *, include_usage=True):
     ident = row['jobs'][-1] if row['jobs'] else exec_id(row['sha'])
     job = jobs.get(ident) or {}
     status, pending_work, triage = STATUS[row['state']], {}, {}
@@ -1005,14 +1005,17 @@ def shown(queue, row, jobs):
             'owner': 'coordinator', 'status': 'awaiting-coordinator', 'reason': row.get('reason')}}
     if row.get('diagnosis'):
         triage['diagnosis'] = row['diagnosis']
-    directory = queue / 'evidence/cli-jobs' / ident
-    usage, source = journal_usage(queue, directory, journal_json(queue, directory / 'state.json', {}))
-    return {'sha256': row['sha'], 'line': row['line'], 'job_id': ident, 'status': status, 'state': row['state'],
-            'step': row.get('step', EXEC), 'reason': row.get('reason'), 'links': row.get('links'),
-            'decision_id': row.get('decision_id'), 'usage': usage, 'usage_source': source,
-            'pending_work': pending_work, 'prerequisite_task': row.get('prerequisite_task'),
-            'packages': row.get('packages') or job.get('packages', []), 'triage': triage,
-            'budget': row['budget'], 'jobs': row['jobs'][-10:]}
+    record = {'sha256': row['sha'], 'line': row['line'], 'job_id': ident, 'status': status, 'state': row['state'],
+              'step': row.get('step', EXEC), 'reason': row.get('reason'), 'links': row.get('links'),
+              'decision_id': row.get('decision_id'), 'pending_work': pending_work,
+              'prerequisite_task': row.get('prerequisite_task'),
+              'packages': row.get('packages') or job.get('packages', []), 'triage': triage,
+              'budget': row['budget'], 'jobs': row['jobs'][-10:]}
+    if include_usage:
+        directory = queue / 'evidence/cli-jobs' / ident
+        usage, source = journal_usage(queue, directory, journal_json(queue, directory / 'state.json', {}))
+        record.update(usage=usage, usage_source=source)
+    return record
 
 
 def pending(raw, number, seen, records):

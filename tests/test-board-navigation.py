@@ -201,7 +201,7 @@ class BrowserNavigation(BoardNavigation):
         self.browser.refresh()
         self.wait.until(lambda b: 'sample-package' in b.find_element(By.ID, 'work').text)
         self.assertTrue(self.js("""return WORK_REQUESTS.has('/api/work-activity')
-            && WORK_REQUESTS.has('/api/events?status=pending&limit=500')"""))
+            && WORK_REQUESTS.has('/api/events?status=pending&limit=500&compact=1')"""))
 
     def test_review_checks_load_when_cards_enter_view(self):
         first, last = 440001, 440040
