@@ -209,7 +209,10 @@ def rows(directory, gita_rows, committed_tasks, branches=BRANCHES):
         card = next((c for c in reversed(cards) if any(l.split()[0] == name for l in c.get('packages', []))), {})
         directory_ = package_dir(name, cards)
         entries = changelog(spec_text(name, directory_))
-        ours = entries[0][0] if entries else versions[name].get('sisyphus')
+        sisyphus = versions[name].get('sisyphus')
+        ours = entries[0][0] if entries else sisyphus
+        if sisyphus and ours != sisyphus and evr_cmp(queue, sisyphus, ours) > 0:
+            ours = sisyphus  # a stale checkout: Sisyphus got newer releases from other maintainers
         row = {'name': name, 'ours': ours, 'sisyphus': versions[name].get('sisyphus'),
                'sisyphus_task': sis_task.get(name), 'branches': {}, 'group': None, 'dir': str(directory_ or '')}
         if name in group_of:
