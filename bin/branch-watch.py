@@ -783,11 +783,14 @@ NEWER_BRANCH = {'p9': 'p10', 'p10': 'p11', 'p11': 'sisyphus'}
 
 CERT_BASE = {'c11f1': 'p11', 'c10f2': 'p10', 'c10f1': 'p10', 'c9f2': 'p9'}
 
+# girar neighbour check between c-branches of one base: c10f1 <= c10f2 (eepm c10f1 #444345 FAILED 2026-12-11)
+CERT_NEWER = {'c10f1': 'c10f2'}
+
 
 def newer_branches(branch):
-    """Branches a task of BRANCH may wait for: the newer p-branches up to Sisyphus (a c-branch: its
-    p-branch and those above it)."""
-    chain, current = [], CERT_BASE.get(branch)
+    """Branches a task of BRANCH may wait for: the newer p-branches up to Sisyphus (a c-branch: the newer
+    c-branch of the same base, its p-branch and those above it)."""
+    chain, current = [CERT_NEWER[branch]] if branch in CERT_NEWER else [], CERT_BASE.get(branch)
     if current:
         chain.append(current)
     else:
@@ -826,8 +829,9 @@ def dependency_allowed(task, dep, gita_rows, log=None):
 def above_newer_branch(name, evr, branch, gita_rows):
     """(refusal, task): a p-branch must not get a release newer than the next branch has (RDB) or gets from
     our open task there; refusal is why sending NAME EVR to BRANCH is refused (None when allowed), task is
-    that open task of the next branch when only it carries the release (dependency policy is separate)."""
-    newer = NEWER_BRANCH.get(branch)
+    that open task of the next branch when only it carries the release (dependency policy is separate).
+    c10f1 is bounded by c10f2 the same way (CERT_NEWER)."""
+    newer = CERT_NEWER.get(branch) or NEWER_BRANCH.get(branch)
     if not newer:
         return None, None
     queue = queue_module()

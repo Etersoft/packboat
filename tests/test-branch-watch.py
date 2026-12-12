@@ -150,6 +150,20 @@ class BranchDependencies(unittest.TestCase):
         self.assertEqual((rc, task), (1, None), log)
         self.assertEqual(self.commands, [])
 
+    def test_c10f1_is_not_newer_than_c10f2(self):
+        """girar neighbour check (eepm c10f1 #444345): c10f1 must not get a release newer than c10f2."""
+        self.package['branches']['c10f1'] = {'version': '1-alt1'}
+        rc, task, log = watch.send(Path('/unused'), 'c10f1', ['example'], 'fix', self.tasks, [])
+        self.assertEqual((rc, task), (1, None), log)
+        self.assertIn('c10f2', log[-1])
+        self.assertEqual(self.commands, [])
+        self.tasks.append({'task': 40000, 'branch': 'c10f2', 'state': 'TESTED',
+                           'items': [{'pkgname': 'example', 'tag': '2-alt1'}]})
+        rc, _, log = watch.send(Path('/unused'), 'c10f1', ['example'], 'fix', self.tasks, [])
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self.dependencies(), [['gita', 'deps', '30000', 'add', '40000']])
+        self.assertIn('c10f2', watch.newer_branches('c10f1'))
+
     def test_send_into_existing_task_keeps_existing_dependencies(self):
         rc, task, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [], into=20000)
         self.assertEqual((rc, task), (0, 20000), log)
