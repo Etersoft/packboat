@@ -367,8 +367,9 @@ def enqueue(directory, spec, tx=None, **fields):
     # security backports go first: the user expects branch tasks right after the Sisyphus build (authlib #439263
     # waited behind 30 updates, 2026-10-31)
     if light(job):  # ahead of the package work, in the order of arrival among themselves
-        job.update(light=True, priority=LIGHT_PRIORITY)
-    board_ledger.enqueue(tx, job, first='branch-send' in (spec.get('authorized_actions') or []))
+        job.update(light=True, priority=max(LIGHT_PRIORITY, job.get('priority', 0)))
+    first = 'branch-send' in (spec.get('authorized_actions') or []) and not fields.get('priority')
+    board_ledger.enqueue(tx, job, first=first)
     return {'id': job['id'], 'status': 'queued'}
 
 

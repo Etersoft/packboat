@@ -394,6 +394,23 @@ class EventTest(unittest.TestCase):
         row = self.tick()[0]
         self.assertEqual((row['step'], row['budget']['resumes']), ('resume', 0))  # the answer authorized it
 
+    def test_answer_preserves_bumped_priority_across_repeated_questions(self):
+        row = self.started()
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'ordinary'})
+            board_ledger.update_job(tx, row['jobs'][-1], priority=board_ledger.top_priority(tx) + 1)
+            board_ledger.enqueue(tx, {'id': 'newer-first'}, first=True)
+        for question in ('first-q', 'second-q'):
+            job = row['jobs'][-1]
+            self.board([{'id': question, 'source_event': row['sha'], 'source_job': job}])
+            self.finish(job, 'needs-input', 'Waiting for an answer')
+            self.tick()
+            self.answer(question, 'Continue')
+            row = self.tick()[0]
+            with board_ledger.snapshot(self.queue) as view:
+                self.assertEqual([j['id'] for j in board_ledger.queued(view)],
+                                 ['newer-first', row['jobs'][-1], 'ordinary'])
+
     def test_worker_question_is_adopted_and_its_answer_resumes(self):
         row = self.started()
         job = row['jobs'][0]
@@ -408,6 +425,7 @@ class EventTest(unittest.TestCase):
         self.assertEqual((row['state'], row['step']), ('running', 'resume'))
         self.tick()
         self.assertEqual(self.row()['answers'], ['sample-acl'])
+        self.assertEqual(self.job(row['jobs'][-1])['priority'], 0)
 
     def test_answer_missing_from_the_board_is_taken_from_the_journal(self):
         """The answered question left the board (archive move) before the tick: the event journal has it."""
@@ -429,7 +447,7 @@ class EventTest(unittest.TestCase):
         directory.mkdir(parents=True)
         (directory / 'job.json').write_text(json.dumps({'contract': contract}))
         with board_ledger.ledger(self.queue) as tx:
-            board_ledger.enqueue(tx, {'id': 'direct-1', 'description': 'Direct', 'packages': ['sample']})
+            board_ledger.enqueue(tx, {'id': 'direct-1', 'description': 'Direct', 'packages': ['sample']}, first=True)
         self.finish('direct-1', 'needs-input', 'Вопрос на доске')
         self.board([{'id': 'direct-q', 'title': 'Как быть?', 'packages': ['sample'], 'source_job': 'direct-1',
                      'answer': 'Так'}])
@@ -438,6 +456,7 @@ class EventTest(unittest.TestCase):
         self.assertEqual(row['state'], 'running')
         job = self.job(row['jobs'][-1])
         self.assertNotEqual(job['id'], 'direct-1')
+        self.assertEqual(job['priority'], 1)
         self.assertIn('по ответу «Так»', job['description'])
         prompt = json.dumps(job, ensure_ascii=False)
         self.assertIn('Original task.', prompt)
@@ -667,6 +686,8 @@ class EventTest(unittest.TestCase):
         self.answer('node', 'Ждать')
         row = self.tick()[0]
         self.assertEqual(row['state'], 'running')
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.update_job(tx, row['jobs'][0], priority=7)
         self.board([{'id': 'node', 'task': 123, 'answer': 'Ждать'}, {'id': 'second', 'task': 123}], [card])
         row = self.tick()[0]
         self.assertEqual(row['state'], 'open')
@@ -674,6 +695,7 @@ class EventTest(unittest.TestCase):
         self.board([{'id': 'second', 'task': 123, 'answer': 'ok'}], [card])
         row = self.tick()[0]
         self.assertEqual((row['state'], len(row['jobs'])), ('running', 2))
+        self.assertEqual(self.job(row['jobs'][-1])['priority'], 7)
 
     def test_branch_notification_shares_the_security_transfer(self):
         card = {'task': 123, 'history': ['sample'], 'comment': 'fix CVE-2026-12345'}

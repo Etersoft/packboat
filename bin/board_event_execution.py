@@ -553,8 +553,16 @@ def start(ctx, row):
         note = '\nOperator note for this attempt (evidence, not a scope expansion):\n' + row.pop('note')
         spec['prompt'] += note
     fields = {}
-    if step != DIAGNOSE and current.get('session_source'):
-        source, prompt = current['session_source']
+    # A new job ID must not undo a queue bump. Direct jobs enter their first
+    # event on answer, even when there is no CLI session left to continue.
+    previous = row['jobs'][-1] if row['jobs'] else signing_source(row)
+    session_source = current.get('session_source') if step != DIAGNOSE else None
+    if session_source and not previous:
+        previous = session_source[0]
+    if previous:
+        fields['priority'] = (ctx.job(previous) or {}).get('priority', 0)
+    if session_source:
+        source, prompt = session_source
         session = ctx.dispatcher.session_from(ctx.queue, source, prompt + note)
         if session:
             fields['session'] = session

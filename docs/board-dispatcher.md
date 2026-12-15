@@ -47,6 +47,11 @@ handler becomes one ledger event with one job at a time:
   a free answer to our question → one more diagnostic with it (and its resume);
   «отложить» → deferred. Every answer is accepted once and buys one step.
 
+A continuation inherits the previous job's numeric queue priority, including
+manual promotion with `bump` or `--first`. This also applies to direct jobs
+resumed by an answer and to intermediate diagnostics. Equal priorities use
+the new enqueue order. Security and priority-project ordering still applies.
+
 Without answers an event gets at most one diagnostic and one resume. Environment
 failures are not diagnosed by models: a confirmed `SYSTEM_BLOCKER` pauses the queue
 (`board_queue_health.py`, host probes) and the continuation job joins the same event.
