@@ -32,6 +32,7 @@ class BoardWaitTest(unittest.TestCase):
         agents.board_queue.transfer(self.directory, 'agent')
         self.clock = 1_800_000_000
         for target, name, replacement in (
+                (watch.lavtomate_agent, 'call', lambda *args: {}),
                 (watch, 'agents_module', lambda: agents),
                 (watch, 'failed_tasks', lambda: []),
                 (watch.time, 'time', lambda: self.clock),
@@ -52,6 +53,32 @@ class BoardWaitTest(unittest.TestCase):
 
     def wake(self, **kwargs):
         return watch.agent_wakeups(self.directory, **kwargs)
+
+    def test_codex_uses_current_thread_and_does_not_inherit_mail_count(self):
+        registry = watch.lavtomate_agent
+        watch.update(self.directory, lavtomate_address='old', lavtomate_unread_told=1)
+        with patch.dict(registry.os.environ, CODEX_THREAD_ID='current'), \
+                patch.object(registry, 'identity', side_effect=AssertionError), \
+                patch.object(registry, 'call', side_effect=[
+                    {'name': 'current-agent'}, {'agents': [{'name': 'current-agent', 'unread': 1}]}] * 2) as call:
+            self.assertIn('current-agent', watch.lavtomate_beat(self.directory, 'Codex · model'))
+            self.assertFalse(watch.lavtomate_beat(self.directory, 'Codex'))
+            for registration in call.call_args_list[::2]:
+                data = registration.args[1]
+                self.assertEqual((data['client'], data['client_session_id']), ('codex', 'current'))
+
+    def test_missing_codex_thread_never_refreshes_claude(self):
+        registry = watch.lavtomate_agent
+        with patch.dict(registry.os.environ, CODEX_THREAD_ID=''), patch.object(registry, 'call') as call:
+            self.assertIsNone(registry.heartbeat('Codex'))
+            call.assert_not_called()
+
+    def test_claude_keeps_hook_identity(self):
+        registry = watch.lavtomate_agent
+        with patch.object(registry, 'identity', return_value={'session': 'original', 'name': 'hook'}), \
+                patch.object(registry, 'call', return_value={}) as call:
+            self.assertEqual(registry.heartbeat('Claude'), ('hook', 0))
+            self.assertEqual(call.call_args_list[0].args[1]['client'], 'claude')
 
     def test_dispatcher_ownership_suppresses_manual_slot_prompt(self):
         agents.board_queue.transfer(self.directory, 'dispatcher')

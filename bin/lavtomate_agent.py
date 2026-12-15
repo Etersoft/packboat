@@ -17,6 +17,7 @@ Identity: STATE_DIR/evidence/lavtomate-agent.json. Transport: the Lavtomate MCP 
 """
 import argparse
 import json
+import os
 import socket
 import sys
 import urllib.request
@@ -77,13 +78,19 @@ def call(tool, arguments, timeout=30):
 
 def register(me):
     return call('agent_register', {k: v for k, v in {
-        'client': 'claude', 'client_session_id': me.get('session'), 'machine': me.get('machine'),
+        'client': me.get('client', 'claude'), 'client_session_id': me.get('session'), 'machine': me.get('machine'),
         'project': me.get('project'), 'cwd': me.get('cwd'), 'name': me.get('name'), 'task': me.get('task')}.items() if v})
 
 
-def heartbeat():
+def heartbeat(agent=None):
     """Re-register the stored identity; -> (name, unread messages) or None without an identity."""
-    me = identity()
+    # Codex has no Claude SessionStart hook. Keep its thread separate from the shared Claude identity.
+    if agent and agent.strip() and agent.split()[0].lower() == 'codex':
+        me = dict(client='codex', session=os.environ.get('CODEX_THREAD_ID'),
+                  machine=socket.gethostname().split('.')[0], project=ROOT.name, cwd=str(ROOT),
+                  task='Packboat main session: ALT packaging board')
+    else:
+        me = identity()
     if not me.get('session'):
         return None
     name = register(me).get('name') or me.get('name')

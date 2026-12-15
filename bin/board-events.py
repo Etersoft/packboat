@@ -53,20 +53,22 @@ SLOT_WAKE_MAX = 3600  # optional backoff applies only to unchanged queue reminde
 ALIVE = 60  # s: heartbeat older than this - the session is not watching
 
 
-def lavtomate_beat(directory):
+def lavtomate_beat(directory, agent=None):
     """Keep the session's Lavtomate address online (it goes offline between the session's own calls) and
     return a wake-up line when unread mail is waiting; told once per unread count."""
     try:
-        beat = lavtomate_agent.heartbeat()
+        beat = lavtomate_agent.heartbeat(agent)
     except Exception as error:  # Lavtomate down must never stop the watch over board events
         print(f'lavtomate heartbeat: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
         return ''
     if not beat:
         return ''
     name, unread = beat
-    told = state(directory).get('lavtomate_unread_told', 0)
-    if unread != told:
-        update(directory, lavtomate_unread_told=unread)
+    previous = state(directory)
+    changed = previous.get('lavtomate_address') != name
+    told = 0 if changed else previous.get('lavtomate_unread_told', 0)
+    if changed or unread != told:
+        update(directory, lavtomate_address=name, lavtomate_unread_told=unread)
     if unread > told:
         return (f'lavtomate: {unread} unread message(s) for {name} - read them: agent_inbox as={name}, '
                 'answer or act, then start the wait again')
@@ -260,7 +262,7 @@ def wait(directory, start, agent=None, queue_slots=None, slot_backoff=False):
     while True:
         if time.time() - beat > lavtomate_agent.BEAT:
             beat = time.time()
-            mail = lavtomate_beat(directory)
+            mail = lavtomate_beat(directory, agent or state(directory).get('agent'))
             if mail:
                 print(mail)
                 return 0
