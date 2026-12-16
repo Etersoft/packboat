@@ -35,6 +35,7 @@ except ImportError:
 
 class FixtureHandler(board.Handler):
     visits = Counter()
+    quota_fixture = []
     agents_fixture = []
     activity_fixture = {'jobs': [], 'live': {}}
     delayed_work = None
@@ -61,7 +62,7 @@ class FixtureHandler(board.Handler):
                 'running': True, 'status': 'running', 'heartbeat_fresh': True,
                 'queue_health': {'paused': True, 'reason': 'Hasher: group <100> mismatch',
                                  'decision_id': 'queue-health-fixture'}}},
-            '/api/quota': {'quotas': [], 'tmpdir': {'path': '/tmp/fixture', 'level': 'low',
+            '/api/quota': {'quotas': self.quota_fixture, 'tmpdir': {'path': '/tmp/fixture', 'level': 'low',
                            'free_gib': 10.9, 'total_gib': 100, 'minimum_gib': 20}},
             # Navigation preferences also work when privileged actions are disabled.
             '/api/whoami': {'kerberos': True, 'authenticated': False, 'allowed': False},
@@ -253,6 +254,24 @@ class BrowserNavigation(BoardNavigation):
         self.js('loadWorkActivity()')
         self.wait.until(lambda b: 'без полного расхода: 1' in b.execute_script("return document.querySelector('.work-tokens')?.textContent || ''"))
         self.assertIn('≥', self.node('.work-tokens').text)
+
+    def test_home_quota_table_stays_visible_below_warning_threshold(self):
+        selector = '.quotabox[data-compact] table.quota'
+        self.wait.until(lambda b: 'Нет данных о квотах' in self.node(selector).text)
+        self.addCleanup(setattr, FixtureHandler, 'quota_fixture', [])
+        FixtureHandler.quota_fixture = [
+            dict(host=host, what=host, level='ok', space_mb=1024, quota_mb=4096, limit_mb=5120,
+                 files=100, files_quota=200) for host in ('gitery', 'gyle')]
+        self.js('loadQuota()')
+        self.wait.until(lambda b: self.node(selector).text.count('в норме') == 2)
+        self.assertTrue(self.node(selector).is_displayed())
+        for host in ('gitery', 'gyle'):
+            self.assertIn(host, self.node(selector).text)
+        self.assertEqual(len(self.browser.find_elements(By.CSS_SELECTOR, selector+' th')), 5)
+        FixtureHandler.quota_fixture[1].update(level='near', space_mb=3800)
+        self.js('loadQuota()')
+        self.wait.until(lambda b: 'почти квота' in self.node(selector).text)
+        self.assertIn('gyle', self.node(selector+' tr.warn').text)
 
     def test_tmp_space_without_remote_quota_and_status_changes(self):
         self.wait.until(lambda b: b.find_element(By.ID, 'tmp-space').is_displayed())
