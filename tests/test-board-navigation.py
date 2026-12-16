@@ -267,11 +267,18 @@ class BrowserNavigation(BoardNavigation):
         self.assertTrue(self.node(selector).is_displayed())
         for host in ('gitery', 'gyle'):
             self.assertIn(host, self.node(selector).text)
-        self.assertEqual(len(self.browser.find_elements(By.CSS_SELECTOR, selector+' th')), 5)
+        headers = self.browser.find_elements(By.CSS_SELECTOR, selector+' th')
+        self.assertEqual(len(headers), 6)
+        self.assertEqual(headers[2].text, 'Свободно')
+        self.assertEqual(self.node(selector+' tbody td:nth-child(3)').text, '3.0 ГБ')
         FixtureHandler.quota_fixture[1].update(level='near', space_mb=3800)
         self.js('loadQuota()')
         self.wait.until(lambda b: 'почти квота' in self.node(selector).text)
         self.assertIn('gyle', self.node(selector+' tr.warn').text)
+        FixtureHandler.quota_fixture[1].update(level='over', space_mb=4608)
+        self.js('loadQuota()')
+        self.wait.until(lambda b: 'сверх квоты' in self.node(selector).text)
+        self.assertEqual(self.node(selector+' tr.alarm td:nth-child(3)').text, '−0.5 ГБ')
 
     def test_tmp_space_without_remote_quota_and_status_changes(self):
         self.wait.until(lambda b: b.find_element(By.ID, 'tmp-space').is_displayed())

@@ -6349,17 +6349,17 @@ loadWatch();setInterval(loadWatch,30000);
 async function loadQuota(){const el=document.getElementById('quotabar');if(!el)return;let q;
  let G={},tmp;try{const r=await fetch('/api/quota');if(!r.ok)throw Error(r.status);const j=await r.json();q=j.quotas||[];G=j.gitery||{};tmp=j.tmpdir}catch(e){if(document.querySelector('.quotabox table.quota'))return;q=[]}
  const gb=x=>(x/1024).toFixed(1),bad=q.filter(x=>x.level=='over'||x.level=='full'||x.level=='near');
+ const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
  // Show both tables at every quota level. Only the warning colours depend on usage.
  for(const box of document.querySelectorAll('.quotabox')){const lv={ok:'',near:'warn',over:'alarm',full:'alarm',unknown:''},txt={ok:'в норме',near:'почти квота',over:'сверх квоты',full:'у жёсткого предела: push и сборки падают',unknown:'нет данных'};
-  box.innerHTML='<h2'+(box.dataset.compact?'':' id="quota"')+'>Квота girar</h2><table class="tt quota"><thead><tr><th>Сервер</th><th>Занято</th><th>Квота / предел</th><th>Файлы</th><th></th></tr></thead><tbody>'+
-   (q.length?q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="4" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
+  box.innerHTML='<h2'+(box.dataset.compact?'':' id="quota"')+'>Квота girar</h2><table class="tt quota"><thead><tr><th>Сервер</th><th>Занято</th><th title="Остаток до мягкой квоты. Минус означает превышение">Свободно</th><th>Квота / предел</th><th>Файлы</th><th></th></tr></thead><tbody>'+
+   (q.length?q.map(x=>x.error?`<tr><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td colspan="5" class="mute">${x.error.replace(/[<&]/g,'')}</td></tr>`:
     `<tr class="${lv[x.level]}"><td><b>${x.host}</b> <span class="mute">${x.what}</span></td><td>${gb(x.space_mb)} ГБ <span class="qbar"><span style="width:${Math.min(100,100*x.space_mb/x.limit_mb).toFixed(0)}%"></span><i style="left:${(100*x.quota_mb/x.limit_mb).toFixed(0)}%"></i></span></td>`+
-    `<td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join(''):'<tr><td colspan="5" class="mute">Нет данных о квотах</td></tr>')+
+    `<td class="dk"><b>${left(x)} ГБ</b></td><td>${gb(x.quota_mb)} / ${gb(x.limit_mb)} ГБ${x.grace?' · льготный срок '+x.grace:''}</td><td>${x.files??''}${x.files_quota?' / '+x.files_quota:''}</td><td>${txt[x.level]||x.level}</td></tr>`).join(''):'<tr><td colspan="6" class="mute">Нет данных о квотах</td></tr>')+
    '</tbody></table>'+(box.dataset.compact?'':'<p><button class="sm" onclick="bigTasks(this)" title="Наши открытые задачи girar (любая ветка, кроме DONE), упорядоченные по размеру собранных RPM и src.rpm (оценка по листингам git.altlinux.org/tasks/N/build/repo/)">10 самых больших задач</button></p><div id="bigtasks"></div>')+giteryHtml(G,box.dataset.compact)+'<p class="mute">gyle — задачи girar: место освобождают старые FAILED и тестовые задачи (scripts/task-remove.py). gitery — личные git-репозитории: репозитории без открытых задач, чьи релизы уже в /gears (ssh gitery rm-db packages/ИМЯ.git). Обновляется раз в 30 мин.</p>'}
  renderTmpSpace(tmp);
  // the top bar: a coloured dot and what is left up to the soft quota per host (minus: over the quota)
  const ok=q.filter(x=>!x.error);el.hidden=!ok.length;if(!ok.length)return;
- const left=x=>{const v=(x.quota_mb-x.space_mb)/1024;return (v<0?'−':'')+Math.abs(v).toFixed(1)};
  const worst=bad.some(x=>x.level!='near')?'bad':bad.length?'warn':'ok';
  el.innerHTML='<span class="dot '+worst+'"></span>'+ok.map(x=>x.host+' '+left(x)).join(' / ');
  el.className='watch'+(worst=='bad'?' alarm':worst=='warn'?' warn':'');
