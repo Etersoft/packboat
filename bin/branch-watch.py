@@ -618,15 +618,26 @@ def plain_row(name, branch):
             'dir': '', 'group': None, 'branches': {branch: {'version': versions.get(branch)}}}
 
 
-def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
+def valid_release(tag):
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+~]*-alt[A-Za-z0-9._+]+', tag))
+
+
+def release_row(row, sis_open, restore_tag):
+    if row and restore_tag:
+        return {**row, 'ours': restore_tag, 'sisyphus_task': None,
+                'dir': row.get('dir') or settings.package_dir(row['name'])}
+    return row and with_open_sisyphus(row, sis_open)
+
+
+def check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None, restore_tag=None):
     """_check plus open tasks of other users carrying NAMES in BRANCH: entry['foreign'], result['foreign']."""
-    result = _check(directory, branch, names, gita_rows, committed_tasks, data, log)
+    result = _check(directory, branch, names, gita_rows, committed_tasks, data, log, restore_tag)
     others = package_busy.foreign(names, branch)
     packages = {name: {**entry, 'foreign': others.get(name, [])} for name, entry in result['packages'].items()}
     return {**result, 'packages': packages, 'foreign': bool(others)}
 
 
-def _check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None):
+def _check(directory, branch, names, gita_rows, committed_tasks, data=None, log=None, restore_tag=None):
     """Unmet build/runtime dependencies of NAMES (sent together) in BRANCH.
 
     {'packages': {name: {'evr', 'build': [...], 'runtime': [...], 'notes': [...]}}, 'ok': bool,
@@ -640,7 +651,7 @@ def _check(directory, branch, names, gita_rows, committed_tasks, data=None, log=
     sis_open = open_sisyphus(gita_rows)
     for name in names:
         row = data.get(name) or plain_row(name, branch)
-        row = row and with_open_sisyphus(row, sis_open)
+        row = release_row(row, sis_open, restore_tag)
         entry = report[name] = {'evr': row and row['ours'], 'build': [], 'runtime': [], 'notes': []}
         if not row or not row['ours']:
             entry['notes'].append('нет данных о версии')
@@ -861,7 +872,7 @@ def needs_branch_dependency(task, gita_rows):
 
 
 def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=False, extra_copies=(),
-         commit=False, into=None, deletes=(), allow_foreign=False):
+         commit=False, into=None, deletes=(), allow_foreign=False, restore_tag=None):
     """One branch task with all NAMES (group order kept); EXTRA_COPIES (Sisyphus source packages the
     branch lacks) go first as `copy` subtasks, DELETES (packages to remove from the branch) last;
     INTO: add to that open branch task instead of a new one (releases it already carries are skipped);
@@ -878,13 +889,20 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
     if into and (not target or target['branch'] != branch):
         return 1, None, [f'#{into}: не наша открытая задача в {branch}']
     carried = {(n, e) for n, e, _ in _subtask_releases(target)} if target else set()
+    if restore_tag:
+        if (not target or branch == 'sisyphus' or target['state'] != 'FAILED' or commit or
+                extra_copies or deletes or len(names) != 1 or not valid_release(restore_tag) or
+                not any(n == names[0] and kind == 'build' for n, _, kind in _subtask_releases(target))):
+            return 1, None, ['restore requires one existing build in a failed branch task, test-only']
+        if not gitery_tag_id(names[0], restore_tag, fresh=True):
+            return 1, None, [f'cannot confirm gitery tag {restore_tag}']
     removed = {i.get('pkgname') for i in (target or {}).get('items', []) if i.get('type') == 'delete'}
     for name in names:
         row = data.get(name) or plain_row(name, branch)
         if not row and sis_open.get(name):  # not in Sisyphus yet: only in our open task
             row = {'name': name, 'ours': None, 'sisyphus': None, 'sisyphus_task': None, 'dir': '', 'group': None,
                    'branches': {branch: {'version': rdb_versions(name).get(branch)}}}
-        row = row and with_open_sisyphus(row, sis_open)
+        row = release_row(row, sis_open, restore_tag)
         if not row or not row['ours']:
             return 1, None, [f'{name}: нет данных о версии']
         evr = row['ours']
@@ -900,7 +918,7 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             deps.add(waits)
         if (name, evr) in carried:
             log.append(f'{name}: #{into} already carries {evr}, skipped')
-        elif tag_exists(name, evr):
+        elif restore_tag or tag_exists(name, evr):
             adds.append(['build', f'{name}.git={evr}'])
         elif row['sisyphus'] == evr:
             adds.append(['copy', name])
@@ -926,8 +944,10 @@ def send(directory, branch, names, message, gita_rows, committed_tasks, dry_run=
             'или отправлять своё); отправить всё равно — --allow-foreign']
     final = 'commit' if commit else 'run'
     if dry_run:
-        return 0, None, log + ([] if into else [f'gita new {branch}']) + [f'gita add NEW {" ".join(a)}' for a in adds] + \
-            [f'gita deps NEW add {t}' for t in sorted(deps)] + [f'gita {final} NEW -m {message!r}']
+        planned = into or 'NEW'
+        return 0, None, log + ([] if into else [f'gita new {branch}']) + \
+            [f'gita add {planned} {" ".join(a)}' for a in adds] + \
+            [f'gita deps {planned} add {t}' for t in sorted(deps)] + [f'gita {final} {planned} -m {message!r}']
     if into:
         new = int(into)
     else:
@@ -1191,10 +1211,15 @@ def main():
     parser.add_argument('--commit', action='store_true', help='send: gita commit the new task (default: gita run, test-only)')
     parser.add_argument('--task', type=int, help='send: add to this open branch task instead of gita new; '
                         'chain: only this branch task')
+    parser.add_argument('--restore-tag', help='check/send: use this exact personal tag for one package in a failed branch task')
     parser.add_argument('--allow-foreign', action='store_true', help='send: even when another user has an open task with the package in the branch')
     parser.add_argument('--del', dest='deletes', nargs='+', default=[], help='send: packages to delete from the branch')
     args = parser.parse_args()
     words = list(args.args)
+    if args.restore_tag is not None and (not valid_release(args.restore_tag) or len(words) != 3 or
+            words[0] not in ('check', 'send') or (words[0] == 'send' and not args.task) or
+            args.commit or args.copy or args.deletes or args.allow_foreign):
+        parser.error('--restore-tag requires check or test-only send --task with one package')
     if words[:1] in (['links'], ['resync'], ['chain']):
         rows_ = task_rows()
         if words[0] == 'chain':
@@ -1238,14 +1263,14 @@ def main():
         if len(words) < 3 or not args.message:
             parser.error('send BRANCH PKG ... -m REASON')
         rc, new, log = send(directory, words[1], words[2:], args.message, gita_rows, committed, args.dry_run,
-                            args.copy, args.commit, args.task, args.deletes, args.allow_foreign)
+                            args.copy, args.commit, args.task, args.deletes, args.allow_foreign, args.restore_tag)
         print('\n\n'.join(log))
         print(f'task: {new}' if new else '')
         return rc
     if checking:
         if len(words) < 3:
             parser.error('check BRANCH PKG ...')
-        result = check(directory, words[1], words[2:], gita_rows, committed)
+        result = check(directory, words[1], words[2:], gita_rows, committed, restore_tag=args.restore_tag)
         print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else format_check(result))
         return 0 if result['ok'] else 2
     data = rows(directory, gita_rows, committed)

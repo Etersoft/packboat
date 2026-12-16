@@ -164,6 +164,29 @@ class BranchDependencies(unittest.TestCase):
         self.assertEqual(self.dependencies(), [['gita', 'deps', '30000', 'add', '40000']])
         self.assertIn('c10f2', watch.newer_branches('c10f1'))
 
+    def test_restore_uses_exact_tag_even_with_newer_sisyphus_build(self):
+        self.source['state'] = 'BUILDING'
+        self.target['items'][0]['tag'] = '2-alt1'
+        self.target['depends'] = []
+        self.package['branches']['p11']['version'] = '0-alt1'
+        with patch.object(watch, 'gitery_tag_id', return_value='signed-tag'):
+            rc, task, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [],
+                                       into=20000, restore_tag='1-alt1')
+        self.assertEqual((rc, task), (0, 20000), log)
+        self.assertEqual(self.commands, [['gita', 'add', '20000', 'build', 'example.git=1-alt1'],
+                                         ['gita', 'run', '20000', '-m', 'fix']])
+        self.assertEqual(self.package['ours'], '2-alt1')
+
+    def test_restore_refuses_unconfirmed_tag_and_unrelated_mutations(self):
+        for opts in ({}, {'into': 20000}, {'into': 20000, 'commit': True},
+                     {'into': 20000, 'extra_copies': ['other']}, {'into': 20000, 'deletes': ['other']}):
+            with patch.object(watch, 'gitery_tag_id', return_value=None) as verify:
+                rc, _, _ = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [],
+                                      restore_tag='1.0-alt1.p10.1', **opts)
+                self.assertEqual(verify.called, opts == {'into': 20000})
+                self.assertNotEqual(rc, 0)
+        self.assertFalse(self.commands)
+
     def test_send_into_existing_task_keeps_existing_dependencies(self):
         rc, task, log = watch.send(Path('/unused'), 'p11', ['example'], 'fix', self.tasks, [], into=20000)
         self.assertEqual((rc, task), (0, 20000), log)
