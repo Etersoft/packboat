@@ -27,7 +27,9 @@ class EventTest(unittest.TestCase):
     def setUp(self):
         capacity = patch.object(execution.settings, 'get', wraps=execution.settings.get)
         configured = execution.settings.get
-        capacity.start().side_effect = lambda key: '2' if key == 'AGENT_CONCURRENCY' else configured(key)
+        self.repair_executor = 'coordinator'
+        capacity.start().side_effect = lambda key: (self.repair_executor if key == 'INTERNAL_REPAIR_EXECUTOR'
+                                                    else '2' if key == 'AGENT_CONCURRENCY' else configured(key))
         self.addCleanup(capacity.stop)
         # the handlers of events the main session takes by default are exercised here
         kinds = patch.object(execution.settings, 'get_list', wraps=execution.settings.get_list)
@@ -339,6 +341,44 @@ class EventTest(unittest.TestCase):
         self.assertIn('Original task.', job['contract']['prompt'])
         self.assertEqual(job['session']['thread'], 'direct-thread')
 
+    def direct_package_failure(self, action='package-build'):
+        self.repair_executor = 'agent'
+        execution.enable(self.queue, True)
+        spec = dict(self.spec, id='direct', packages=['sample'], sandbox='workspace-write',
+                    authorized_actions=[action])
+        directory = self.queue / 'evidence/cli-jobs/direct'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({'contract': spec}))
+        with board_ledger.ledger(self.queue) as tx:
+            board_ledger.enqueue(tx, {'id': 'direct', 'description': 'Direct', 'packages': ['sample']})
+        self.finish('direct', 'blocked', 'check failed')
+        return self.append(kind='agent-result', job='direct', packages=['sample'], status='blocked',
+                           summary='check failed', next_action='')
+
+    def test_failed_direct_package_job_diagnosed_once_before_resume(self):
+        event = self.direct_package_failure()
+        self.append(**event, at='again')
+        row, duplicate = self.tick()
+        self.assertEqual(duplicate['state'], 'session')
+        self.assertEqual(row['step'], 'diagnose')
+        self.assertEqual(execution.attempt(row), 'direct')
+        self.finish(row['jobs'][-1], 'done', 'verified', self.diagnosis(True))
+        row = self.tick()[0]
+        self.assertEqual(row['step'], 'resume')
+        job = self.job(row['jobs'][-1])
+        self.assertEqual(job['contract']['authorized_actions'], ['package-build'])
+        self.assertIn(self.spec['prompt'], job['contract']['prompt'])
+
+    def test_direct_publication_failure_is_never_replayed(self):
+        self.direct_package_failure('upstream-pr')
+        self.assertEqual(self.tick()[0]['state'], 'session')
+
+    def test_busy_package_keeps_internal_repair_pending(self):
+        self.internal_fault()
+        with patch.object(execution, 'reserved', return_value={'sample'}):
+            self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['step'], 'repair')
+
     def test_plain_agent_result_still_goes_to_the_session(self):
         execution.enable(self.queue, True)
         self.append(kind='agent-result', task=None, job='direct-x', description='Direct', packages=['sample'],
@@ -506,6 +546,55 @@ class EventTest(unittest.TestCase):
         self.answer('sample-check-r1', 'Проверено')
         row = self.tick()[0]
         self.assertEqual((row['state'], row['step']), ('running', 'resume'))
+
+    def internal_fault(self):
+        original = self.started()['jobs'][0]
+        self.finish(original, 'blocked', 'internal error')
+        self.finish(self.tick()[0]['jobs'][-1], 'blocked', 'checked', self.diagnosis(False))
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.repair_executor = 'agent'
+        return original
+
+    def test_repair_backlog_waits_for_question_and_requires_independent_verification(self):
+        original = self.internal_fault()
+        self.board([{'id': 'choice', 'packages': ['sample']}])
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.answer('choice', 'resolved')
+        row = self.tick()[0]
+        self.assertEqual(row['step'], 'repair')
+        repair = row['jobs'][-1]
+        spec = self.job(repair)['contract']
+        self.assertNotIn('authorized_actions', spec)
+        self.assertTrue(spec['role_file'].endswith('/board-internal-repair.md'))
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+        self.finish(repair, 'done', 'fixed', self.diagnosis(True))
+        row = self.tick()[0]
+        self.assertEqual(row['step'], 'diagnose')
+        self.assertEqual(execution.attempt(row), original)
+        verify = self.job(row['jobs'][-1])['contract']
+        self.assertIn(repair, verify['prompt'])
+        self.assertEqual(verify['diagnostic_source']['job_id'], original)
+        self.finish(row['jobs'][-1], 'done', 'verified', self.diagnosis(True))
+        row = self.tick()[0]
+        self.assertEqual((row['step'], row['budget']['resumes']), ('resume', 1))
+        self.finish(row['jobs'][-1], 'failed', 'still broken')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+
+    def test_repair_does_not_loop_or_continue_without_proof(self):
+        self.internal_fault()
+        row = self.tick()[0]
+        self.finish(row['jobs'][-1], 'done', 'no evidence')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+
+    def test_repair_negative_verification_stays_visible(self):
+        self.internal_fault()
+        self.finish(self.tick()[0]['jobs'][-1], 'done', 'fixed', self.diagnosis(True))
+        row = self.tick()[0]
+        self.finish(row['jobs'][-1], 'blocked', 'unsafe', self.diagnosis(False))
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
 
     def test_internal_fault_waits_for_the_session_and_retry_resumes(self):
         row = self.started()

@@ -52,7 +52,17 @@ manual promotion with `bump` or `--first`. This also applies to direct jobs
 resumed by an answer and to intermediate diagnostics. Equal priorities use
 the new enqueue order. Security and priority-project ordering still applies.
 
-Without answers an event gets at most one diagnostic and one resume. Environment
+Without answers an event gets at most one initial diagnostic and one resume.
+With `INTERNAL_REPAIR_EXECUTOR: agent`, the dispatcher also takes pending internal
+blockers after a valid negative diagnosis. It checks the current request, package
+reservations and open questions, then queues one local repair without authority
+to perform the original action. A documented repair gets an independent read-only
+check before the original resume can be spent. Failure or missing evidence stays
+visible to the coordinator. No second repair is scheduled for the same event.
+New blocked or failed direct package jobs enter diagnosis only when the ledger
+receipt and saved package contract match. Session actions, publishing jobs and
+human decisions stay with the session. The default `coordinator` mode leaves
+all such interventions to the main session. Environment
 failures are not diagnosed by models: a confirmed `SYSTEM_BLOCKER` pauses the queue
 (`board_queue_health.py`, host probes) and the continuation job joins the same event.
 A line without a handler, and a line of a kind listed in `SESSION_EVENT_KINDS`
