@@ -71,7 +71,7 @@ import poll_backoff  # noqa: E402
 import host_env  # noqa: E402
 import netlog  # noqa: E402
 from jsonstore import locked  # noqa: E402
-from girar_tasks import RUNNING, USER, build_subtasks, full_tasks, listing, task_info, task_rows  # noqa: E402
+from girar_tasks import FINAL, RUNNING, USER, build_subtasks, full_tasks, listing, task_info, task_rows  # noqa: E402
 from altrepo_sync import dump, rdb, taskoteka  # noqa: E402
 import upstream_prs  # noqa: E402
 import settings  # noqa: E402
@@ -326,7 +326,7 @@ GIRAR_BUSY = ('AWAITING', 'PENDING', 'BUILDING', 'COMMITTING')  # NEW is not bui
 
 def in_work_reason(item, busy=(), asked=()):
     """Why a card is not ready for review ('' = it is): its girar task is building right now, or a running job
-    reworks its packages. A card with an open question to the user always stays on review (the questions are
+    reworks its packages. These tasks also get summary cards in the review list. A card with an open question to the user always stays on review (the questions are
     answered there), and a requested rework nobody has taken stays too (the user, 2026-10-28)."""
     if int(item['task']) in asked:
         return ''
@@ -335,6 +335,32 @@ def in_work_reason(item, busy=(), asked=()):
         return 'переделка'
     state = (item.get('live') or {}).get('state') or ''
     return state if state in GIRAR_BUSY else ''
+
+
+def include_open_tasks(review, rows, committed, in_work, hidden, member_of):
+    """Keep normal review actions exclusive to checked cards, but show every live task."""
+    cards = {int(t['task']): t for t in review}
+    sent = {int(t['task']): t for t in committed}
+    for row in rows:
+        task = row['task']
+        if task in cards or row['state'] in FINAL:
+            continue
+        if task in hidden:
+            reason = 'Отложена'
+        elif task in member_of:
+            reason = f'В составе групповой задачи #{member_of[task]}'
+        elif in_work.get(task):
+            reason = 'На переделке' if in_work[task] == 'переделка' else 'В работе'
+        elif task in sent:
+            reason = 'Отправлена на коммит'
+        else:
+            reason = 'Без карточки проверки'
+        packages = [item['pkgname'] for item in row.get('items', []) if item.get('pkgname')]
+        if not packages:
+            packages = sent.get(task, {}).get('packages') or re.findall(r'(\S+?)(?:\.git)?=\S+', row.get('subtasks', ''))
+        cards[task] = {'task': task, 'live': row, 'packages': packages,
+                       'summary_only': reason, 'commit_blockers': [reason]}
+    return [cards[n] for n in sorted(cards, reverse=True)]
 
 
 def card_packages(item):
@@ -1389,7 +1415,7 @@ class Board:
             review.append({**item, 'live': live or {'state': 'DONE?', 'try': '', 'branch': '', 'subtasks': 'нет в taskoteka (закоммичена или удалена)'}})
         # own tasks of this round without a card: shown anyway, nothing gets lost (Sisyphus test-only ones;
         # branch tasks when they need attention: FAILED, or TESTED test-only; EPERM there is the usual wait for approval)
-        hidden = {int(t) for t in self.review('hidden')}  # held by the user, stay in taskoteka only
+        hidden = {int(t) for t in self.review('hidden')}  # held tasks get summary cards only
         carded = set(items) | set(groups) | set(member_of) | hidden
         first = min(carded) if carded else 0
         test_rebuilds = self.test_rebuilds()
@@ -1436,7 +1462,7 @@ class Board:
         pending.reverse()  # newest first (cards are appended as work goes)
         decisions = sorted((dict(d) for d in decisions),
                            key=lambda d: d.get('at') or '', reverse=True)  # newest questions first
-        for d in decisions:  # the task's own card (it stays in review and shows the question), or packages' rdeps/docker
+        for d in decisions:  # the full review card or package checks for a standalone question
             card = next((item for item in review if d.get('task') and int(item['task']) == int(d['task'])), None)
             if not card:
                 card = {'packages': d.get('packages', []), 'history': d.get('packages', []),
@@ -1465,6 +1491,7 @@ class Board:
         why = {int(item['task']): in_work_reason(item, busy, asked) for item in review}
         in_work = [item for item in review if why[int(item['task'])]]
         review = [item for item in review if not why[int(item['task'])]]
+        review = include_open_tasks(review, rows, committed, why, hidden, member_of)
         return {'review': review, 'in_work': [{'task': item['task'], 'packages': card_packages(item) or item.get('packages', []),
                                                'why': why[int(item['task'])]} for item in in_work],
                 'committed': committed, 'pending': pending, 'decisions': decisions, 'other': [row for row in rows if row['task'] not in listed],
@@ -4383,6 +4410,7 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space,#gpg-wait){display:none
 <section id="decsec" hidden><header><h1>Требуется решение<span id="ndec"></span></h1><input id="df" type="search" placeholder="отбор: пакет, задача, текст…" autocomplete="off" title="Показать только вопросы, где пакет, номер задачи, заголовок или текст содержит этот текст (сохраняется в браузере)"></header><div id="decisions"></div></section>
 <div id="reviewlink"></div><div id="taskslink"></div>
 <section id="reviewsec"><header><h1>Задачи на проверку<span id="nreview"></span></h1><span class="legend" id="legend"></span></header><div class="filterbar"><span class="legend" id="blegend"></span><input id="rf" type="search" placeholder="отбор: пакет или номер задачи…" autocomplete="off" title="Показать только задачи, где название пакета или номер задачи содержит этот текст (сохраняется в браузере)"></div>
+<div class="filterbar"><span class="legend" id="slegend"></span></div>
 <div class="groupbar" id="groupbar"><span id="gsel">Отмечено: 0</span><button onclick="selectTested(this)" title="Отметить все задачи в состоянии TESTED для группового коммита">Отметить все TESTED</button><button onclick="clearSel()" title="Снять все отметки группового коммита">Снять</button><span class="spacer"></span><button class="primary" id="gcommit" disabled onclick="groupCommit(this)" title="Собрать отмеченные задачи в одну: gita new + add всех тегов + gita commit; исходные задачи удалятся после DONE">Commit одной задачей</button></div>
 <div class="cards" id="review"><div class="card mute"><span class="spin"></span> загрузка задач из girar…</div></div>
 </section>
@@ -4401,6 +4429,8 @@ body:not([data-view="main"]) :is(.queue-pause,#tmp-space,#gpg-wait){display:none
 <script>
 let FILTER='';try{FILTER=localStorage.getItem('rbFilter')||''}catch(e){}
 let BFILTER='';try{BFILTER=localStorage.getItem('rbBranchFilter')||''}catch(e){}
+let SFILTER='';try{SFILTER=localStorage.getItem('rbStateFilter')||''}catch(e){}
+function setStateFilter(state){SFILTER=state;try{localStorage.setItem('rbStateFilter',state)}catch(e){}renderReview(true)}
 function cardBranch(t){return ((t.live||{}).branch||t.branch||'sisyphus').toLowerCase()}
 function rwExec(x){if(!x)return '';const job=x.job?` <a class="mute" href="/agent-logs?job=${encodeURIComponent(x.job)}">задание</a>`:'';
  const text=x.position?`в очереди агентов: ${x.position}-я из ${x.total}`:x.working?'исполнитель работает':
@@ -4480,11 +4510,16 @@ let TBR='',TF='';try{TBR=localStorage.getItem('rbTasksBranch')||'';TF=localStora
 let TPLAIN=false;
 function setTasksBranch(b,btn){TBR=TBR===b?'':b;try{localStorage.setItem('rbTasksBranch',TBR)}catch(e){};TPLAIN=true;filtBusy(btn,!!TBR);filtLater(()=>load())}
 let LASTS=null,RF='';try{RF=localStorage.getItem('rbReviewFilter')||''}catch(e){}
-function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[])].join(' ').toLowerCase().includes(f)}
+function rmatch(t,f){return !f||[String(t.task),...(t.packages||[]),...(t.history||[]),t.summary_only?t.live.subtasks:''].join(' ').toLowerCase().includes(f)}
 function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowerCase();
  reviewSummary(s.review);
  if(VIEW!=='review')return;
- const shown=s.review.filter(t=>(!FILTER||t.level===FILTER)&&(!BFILTER||cardBranch(t)===BFILTER)&&rmatch(t,f));
+ const counts=new Map();
+ for(const t of s.review){const state=t.live.state;counts.set(state,(counts.get(state)||0)+1)}
+ if(SFILTER&&!counts.has(SFILTER))counts.set(SFILTER,0);
+ $('#slegend').innerHTML='<span class="mute">Состояние</span> '+[['',s.review.length],...[...counts].sort()].map(([state,n])=>
+  `<button class="badge filt${SFILTER===state?' on':''}" aria-pressed="${SFILTER===state}" data-state="${esc(state)}" onclick="setStateFilter(this.dataset.state===SFILTER?'':this.dataset.state)">${esc(state||'Все')} · ${n}</button>`).join('');
+ const shown=s.review.filter(t=>(!SFILTER||t.live.state===SFILTER)&&(!FILTER||t.level===FILTER)&&(!BFILTER||cardBranch(t)===BFILTER)&&rmatch(t,f));
  // POSTPONED tasks waiting for a shown task go under it (folded by default)
  const ids=new Set(shown.map(t=>parseInt(t.task,10))),kids={};
  const parentOf=t=>t.test_rebuild&&ids.has(parseInt(t.test_rebuild,10))?parseInt(t.test_rebuild,10)
@@ -4497,9 +4532,9 @@ function renderReview(plain){const s=LASTS;if(!s)return;const f=RF.trim().toLowe
  shown.forEach(t=>{const r=rootOf(t);if(r)(kids[r]=kids[r]||[]).push(t)});
  const top=shown.filter(t=>!rootOf(t));
  const html=top.length?top.map(t=>reviewCard(t)+((kids[t.task]||[]).length?`<div class="kids">${kids[t.task].map(k=>reviewCard(k)).join('')}</div>`:'')).join('')
-  :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER||BFILTER?'Нет задач с этим отбором.':'Нет задач на согласование.'}</div>`;
+  :`<div class="card mute">${f?'Ничего не найдено по «'+esc(RF)+'».':FILTER||BFILTER||SFILTER?'Нет задач с этим отбором.':'Нет задач на согласование.'}</div>`;
  if(plain)$('#review').innerHTML=html;else patch($('#review'),html);
- $('#nreview').textContent=' · '+(f||FILTER?shown.length+' из ':'')+s.review.length;
+ $('#nreview').textContent=' · '+(f||FILTER||BFILTER||SFILTER?shown.length+' из ':'')+s.review.length;
  const ok=new Set(shown.filter(t=>t.live.state==='TESTED'&&!(t.commit_blockers||[]).length).map(t=>t.task));SEL.forEach(x=>{if(!ok.has(x))SEL.delete(x)});updSel();jumpCard();
  CARD_OBSERVER.disconnect();
  $('#review').querySelectorAll('[data-lazy-task]:not(.gone)').forEach(el=>CARD_OBSERVER.observe(el));
@@ -4521,14 +4556,11 @@ function reviewSummary(list){const el=$('#reviewlink');if(!el)return;const by=s=
 function jumpRow(){if(!location.hash.startsWith('#ctask-'))return;const el=document.getElementById(location.hash.slice(1));if(!el||el.dataset.j)return;
  el.dataset.j=1;el.scrollIntoView({block:'center'});el.classList.add('hl')}
 // /review#card-TASK (links from /prs and elsewhere): scroll to the card once and mark it
-let JUMPED=false,HIDDEN=new Set();function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
+let JUMPED=false;function jumpCard(){if(JUMPED||!location.hash.startsWith('#card-'))return;const el=document.getElementById(location.hash.slice(1));
  const n=parseInt(location.hash.slice(6),10);
- if(!el&&ARCH().has(n)){JUMPED=true;location.replace('/archive'+location.hash);return}
- // a held card (the user postponed the task): say so instead of an empty page
- if(!el&&((LASTS||{}).in_work||[]).some(t=>parseInt(t.task,10)===n)){JUMPED=true;showInfo(`Задача #${n} ещё собирается в girar или на переделке, поэтому её нет в «Задачах на проверку»: она в разделе «В работе» и вернётся сюда, когда закончится. Задача в girar: ${TASKURL}${n}/`);return}
- if(!el&&HIDDEN.has(n)){JUMPED=true;showInfo(`Карточка #${n} скрыта: задачу отложили («Переделать» с ответом отложить), поэтому её нет в «Задачах на проверку». Задача осталась в girar: ${TASKURL}${n}/\n\nВернуть её в работу — кнопка «Вернуть в работу» у задачи на странице «Задачи girar» (/tasks).`);return}
+ if(!el&&ARCH().has(n)&&!LASTS?.review?.some(t=>Number(t.task)===n)){JUMPED=true;location.replace('/archive'+location.hash);return}
  // the card is there but a filter hides it: drop the filters and draw again
- if(!el&&LASTS&&(LASTS.review||[]).some(t=>parseInt(t.task,10)===n)&&(FILTER||BFILTER||RF)){FILTER=BFILTER=RF='';try{localStorage.setItem('rbFilter','');localStorage.setItem('rbBranchFilter','');localStorage.setItem('rbReviewFilter','')}catch(e){};const rf=$('#rf');if(rf)rf.value='';renderReview(true);load();return}
+ if(!el&&LASTS&&(LASTS.review||[]).some(t=>parseInt(t.task,10)===n)&&(FILTER||BFILTER||SFILTER||RF)){FILTER=BFILTER=SFILTER=RF='';try{localStorage.removeItem('rbStateFilter');localStorage.setItem('rbFilter','');localStorage.setItem('rbBranchFilter','');localStorage.setItem('rbReviewFilter','')}catch(e){};const rf=$('#rf');if(rf)rf.value='';renderReview(true);load();return}
  // no card at all (another user's task, never ours): say so and offer girar instead of an unmoved page
  if(!el&&LASTS){JUMPED=true;showInfo(`Карточки задачи #${n} на доске нет: это не наша задача на проверку (например, чужая задача girar). Задача в girar: ${TASKURL}${n}/`);return}
  if(!el)return;JUMPED=true;el.scrollIntoView({block:'start'})}
@@ -4601,7 +4633,7 @@ function load(force){
  STATE_REQUEST=loadState(force).finally(()=>{STATE_REQUEST=null});
  return STATE_REQUEST;
 }
-async function loadState(force){const r=await fetch('/api/state?lite=1'+(force?'&force=1':''));const s=await r.json();staleBuild(s.build);HIDDEN=new Set(s.hidden||[]);applyCachedCards(s,force);
+async function loadState(force){const r=await fetch('/api/state?lite=1'+(force?'&force=1':''));const s=await r.json();staleBuild(s.build);applyCachedCards(s,force);
  $('#upd').textContent='обновлено '+s.updated+(s.error?' · ошибка получения задач: '+s.error:'');
  const counts={};s.review.forEach(t=>counts[t.level]=(counts[t.level]||0)+1);
  const bcounts={};s.review.forEach(t=>{const b=cardBranch(t);bcounts[b]=(bcounts[b]||0)+1});
@@ -4609,7 +4641,7 @@ async function loadState(force){const r=await fetch('/api/state?lite=1'+(force?'
  $('#legend').innerHTML=Object.keys(LV).map(l=>`<button class="badge lv-${l} filt${FILTER===l?' on':''}" onclick="setFilter('${l}',this)" title="${filtTitle(FILTER===l,'этот уровень')}">${LV[l]} · ${counts[l]||0}${FILTER===l?' ✕':''}</button>`).join('');
  $('#blegend').innerHTML=(bkeys.length>1||BFILTER?'<span class="mute">ветка:</span> '+bkeys.map(b=>`<button class="badge filt${BFILTER===b?' on':''}" onclick="setBranchFilter('${b}',this)" title="${filtTitle(BFILTER===b,'задачи ветки '+b)}">${b==='sisyphus'?'Sisyphus':b} · ${bcounts[b]}${BFILTER===b?' ✕':''}</button>`).join(''):'');
  LASTS=s;renderReview();renderStands();
- renderDecisions(s.decisions||[]);
+ if(VIEW==='main')renderDecisions(s.decisions||[]);
  PENDING=s.pending||[];renderWork();
  $('#ncommitted').textContent=' · '+(s.committed||[]).length;setTimeout(jumpRow,0);$('#nother').textContent=' · '+s.other.length;
  tasksSummary(s);
@@ -4902,18 +4934,20 @@ function questionHtml(d,inCard){return `<div id="decision-${esc(d.id)}" class="r
 function taskQuestion(d){const c=d.card,t=parseInt(c.task,10),st=(c.live||{}).state||'';
  return `<div class="card" id="dq-${esc(d.id)}"><div class="top"><a class="task" href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку»">#${t}</a>${branchBadge(d.branch,true)}<span class="pkgs">${pkgsHead(c)}</span><span class="spacer"></span>${st?`<span class="st ${esc(st)}">${esc(st)}</span>`:''}</div>
   ${questionHtml(d)}<div class="actions"><a href="/review#card-${t}" onclick="return goCard(${t})">карточка задачи #${t} →</a>${(c.history||[]).map(h=>` · <a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join('')}<span class="spacer"></span></div></div>`}
-// Questions belonging to existing tasks are answered only on their cards.
+// The same decision can be answered on the home page and on its task card.
 function cardQuestions(t){return ((LASTS||{}).decisions||[]).filter(d=>parseInt((d.card||{}).task||d.task,10)===parseInt(t.task,10)).map(d=>questionHtml(d,true)).join('')}
 // «Требуется решение»: the filter field sits in the static header, the questions below are patched
 let DF='',DLIST=[];try{DF=localStorage.getItem('rbDecisionFilter')||''}catch(e){}
 function dmatch(d,f){return !f||[d.id,d.title,d.text,d.task,...(d.packages||[]),...(d.options||[])].some(x=>String(x||'').toLowerCase().includes(f))}
-function renderDecisions(all,plain){DLIST=all||[];const cards=[...((LASTS||{}).review||[]),...((LASTS||{}).committed||[])];
- const standalone=DLIST.filter(d=>!d.card?.task&&!cards.some(t=>d.task&&Number(t.task)===Number(d.task)));
- const put=h=>plain?$('#decisions').innerHTML=h:patch($('#decisions'),h);$('#decsec').hidden=!standalone.length;if(!standalone.length){$('#decisions').innerHTML='';$('#ndec').textContent='';return}
- const f=DF.trim().toLowerCase(),list=standalone.filter(d=>dmatch(d,f));
- $('#ndec').textContent=' · '+(f?list.length+' из '+standalone.length:standalone.length);
+function renderDecisions(all,plain){DLIST=all||[];
+ const cards=new Map((LASTS?.review||[]).map(t=>[Number(t.task),t]));
+ if(!DQJUMPED&&location.hash.startsWith('#dq-')&&DLIST.some(d=>'#dq-'+encodeURIComponent(d.id)===location.hash&&!dmatch(d,DF.trim().toLowerCase()))){
+  DF='';$('#df').value='';try{localStorage.removeItem('rbDecisionFilter')}catch(e){}}
+ const put=h=>plain?$('#decisions').innerHTML=h:patch($('#decisions'),h);$('#decsec').hidden=!DLIST.length;if(!DLIST.length){$('#decisions').innerHTML='';$('#ndec').textContent='';return}
+ const f=DF.trim().toLowerCase(),list=DLIST.filter(d=>dmatch(d,f));
+ $('#ndec').textContent=' · '+(f?list.length+' из '+DLIST.length:DLIST.length);
  if(!list.length){put(`<div class="cards"><div class="card mute">Ничего не найдено по «${esc(DF)}».</div></div>`);return}
- put(`<div class="cards">`+list.map(d=>d.card&&d.card.task?taskQuestion(d):`<div class="card" id="dq-${esc(d.id)}">
+ put(`<div class="cards">`+list.map(d=>cards.has(Number(d.task))||d.card?.task?taskQuestion({...d,card:cards.get(Number(d.task))||d.card}):`<div class="card" id="dq-${esc(d.id)}">
   <div class="top">${branchBadge(d.branch,true)}<span class="pkgs">${esc((d.packages||[]).join(', '))}</span><span class="spacer"></span><span class="st">не в girar</span></div>
   ${d.card?pkgTableHtml(d.card,'d:'+d.id)+bugsHtml(d.card):''}${pkgTasksHtml(d.packages||[])}${questionHtml(d)}
   <div class="actions">${(d.packages||[]).map(h=>`<a href="#" onclick="showHist('${esc(h)}');return false">история: ${esc(h)}</a>`).join(' · ')}<span class="spacer"></span></div></div>`).join('')+'</div>');
@@ -4990,7 +5024,14 @@ function standsOf(t){const pk=new Set([...(t.history||[]),...(t.packages||[]).ma
 function standsHtml(t){const st=standsOf(t);return st.length?`<div class="distros stands"><b>Стенды</b> <span class="mute">(удалить по завершении работы)</span>${st.map(x=>'<div>'+standLine(x)+'</div>').join('')}</div>`:''}
 function renderStands(){const el=document.getElementById('stands');if(!el)return;const st=(LASTS||{}).stands||[];
  el.innerHTML=st.length?`<header><h1>Стенды в работе · ${st.length}</h1></header><div class="card quotacard"><span class="mute">ВМ и контейнеры для проверки пакетов: удалить, когда работа закончена</span>${st.map(x=>`<div>${esc((x.packages||[]).join(' '))}${x.task?' · <a href="/review#card-'+x.task+'">#'+x.task+'</a>':''}: ${standLine(x)}</div>`).join('')}</div>`:''}
-function reviewCard(t,q=''){const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}"${!q&&t.lazy?' data-lazy-task="'+Number(t.task)+'"':''}>${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
+function summaryCard(t){
+ const n=Number(t.task),r=t.live;
+ return `<div class="card" id="card-${n}"><div class="top"><a class="task" href="${TASKURL}${n}/" target="_blank">#${n}</a>${branchBadge(r.branch)}
+  <span class="pkgs">${pkgsHead(t)}</span><span class="spacer"></span><span class="st ${esc(r.state)}">${esc(r.state)}</span></div>
+  <div class="sub">${esc(t.summary_only)} · ${subtasksHtml(r.subtasks)}</div>${approvalsHtml(r.subtasks)}${dependsHtml(t)}${cardQuestions(t)}
+  <div class="actions"><a href="${GIRAR}${n}/logs/" target="_blank">Логи girar</a> ${taskReturnButton(n,LASTS)}</div></div>`}
+function reviewCard(t,q=''){if(t.summary_only)return summaryCard(t);
+ const st=(t.live||{}).state||'';const tr=t.test_rebuild;const ig=t.in_group,blockers=t.commit_blockers||[],blocked=blockers.length>0,why=blockers.join('\n');return `<div class="card${tr?' testrb':''}${ig?' ingroup':''}${t.branch_wait?' bwait':''}${!q&&location.hash==='#card-'+t.task?' hl':''}" id="${q?'dcard':'card'}-${t.task}"${!q&&t.lazy?' data-lazy-task="'+Number(t.task)+'"':''}>${t.lazy?'<div class="mute"><span class="spin"></span> загружаю проверки карточки…</div>':''}${t.branch_wait?`<div class="bw" title="Задача Сизифа выполнена (DONE); карточка уйдёт в архив, когда будут готовы копии в ветках">✓ в Сизифе · ждёт веток: ${t.branch_wait.map(w=>`${esc(w.branch)} ${taskA(w.task)} <span class="st ${esc(w.state)}">${esc(w.state)}</span>`).join(' · ')}</div>`:''}${ig?`<div class="igroup">в групповом commit → ${ig.new?`${taskA(ig.new)}`:'новая задача'} · ${esc(ig.step||'')} <span class="spin"></span></div>`:''}
   <div class="top">${tr?`<span class="badge trb" title="Тестовая пересборка зависимых: не коммитится">тестовая пересборка зависимых для <a href="#card-${tr}" onclick="jumpTo(${tr});return false">#${tr}</a>${(()=>{const m=((LASTS||{}).review||[]).find(x=>parseInt(x.task,10)===parseInt(tr,10));return m?' ('+esc(pkgsPlain(m))+')':''})()}</span>`:''}<input type="checkbox" class="sel" data-task="${t.task}" ${tr?'hidden':''} ${SEL.has(t.task)?'checked':''} ${blocked?'disabled title="'+esc(why)+'"':t.in_group?'disabled title="уже в групповом commit"':st==='TESTED'&&!(t.rework&&['requested','working'].includes(t.rework.status))?'':'disabled title="только TESTED без переделки"'} onchange="toggleSel(${t.task},this.checked)"><a class="task" href="${TASKURL}${t.task}/" target="_blank">#${t.task}</a>${(t.live||{}).branch&&t.live.branch!=='sisyphus'?`<span class="brb" title="задача в ветке ${esc(t.live.branch)}">${esc(t.live.branch)}</span>`:''}<span class="pkgs">${pkgsHead(t)}</span>
   <span class="badge lv-${esc(t.level)}">${esc(LV[t.level]||t.level)}</span>${cveBadge(t)}${aclHtml(t)}<span class="spacer"></span><span class="st ${esc(st)}">${esc(st)}${t.live.try?' · try '+esc(t.live.try):''}</span>${t.live.try?` <a class="mute" href="${GIRAR}${parseInt(t.task,10)}/logs/" target="_blank" title="Логи girar этой задачи (events.TRY.ITER.log — ход проверок и причина FAILED)">логи</a>`:''}<button class="sm fold" onclick="foldCard(${t.task})" title="Свернуть/развернуть карточку (остаётся первая строка)">${cardFolded(t)?'▸':'▾'}</button></div>
   <div class="cbody"${cardFolded(t)?' hidden':''}>${cardUsageHtml(t)}${dependsHtml(t)}${bugDepsHtml(t)}${commentHtml(t.comment,t.task)}${(t.source_warnings||[]).map(w=>`<div class="rework rw-requested" title="Пакет в Sisyphus собирается из src.rpm (самая свежая сборка в Sisyphus — srpm или rebuild .src.rpm, bin/package-source.py), а в задачу отправлен git-репозиторием. Нужно переотправить src.rpm: rpmbs -B -a ЗАДАЧА -S"><b>Отправлен git-ом, а пакет src.rpm</b><div>${esc(w)}</div></div>`).join('')}
@@ -5159,7 +5200,7 @@ function bugStateHtml(r){const s=esc(bugState(r)),t=parseInt(r.task,10);if(!(t>0
  return s.slice(0,-String(t).length-1)+`<a href="/review#card-${t}" onclick="return goCard(${t})" title="карточка задачи в «Задачах на проверку» (нет карточки — задача в girar)">#${t}</a>`}
 // the card of a task: on this page, on /review, or in /archive once the task left girar (DONE, removed)
 const ARCH=()=>new Set(((LASTS||{}).archived||[]).map(x=>parseInt(x,10)));
-function goCard(t){t=parseInt(t,10);const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
+function goCard(t){t=parseInt(t,10);if(!document.getElementById('card-'+t)&&LASTS?.review?.some(c=>Number(c.task)===t)){location.href='/review#card-'+t;return false}const c=document.getElementById('card-'+t);if(!c){if(ARCH().has(t))location.href='/archive#card-'+t;else window.open(TASKURL+t+'/','_blank');return false}if(!c.offsetParent){location.href='/review#card-'+t;return false}c.scrollIntoView({behavior:'smooth',block:'center'});c.classList.add('hl');setTimeout(()=>c.classList.remove('hl'),3000);history.replaceState(null,'','#card-'+t);return false}
 function draftHtml(b,r,task){if(bugReplyPosted(r))return '';const rp=r.reply||{},pending=['requested','after-commit'].includes(rp.status),state=rp.status==='after-commit'?'отправка после коммита #'+(rp.task||'?')+' (задача DONE)':rp.status==='requested'?'ответ отправляется':rp.status==='declined'?'не отправлять — выбран отказ':'отправка не запланирована',closing=pending?(rp.close?' · с закрытием бага':' · без закрытия бага'):'';task=parseInt(task||r.task,10)||0;return `<details class="draft"><summary>черновик ответа · <strong>${esc(state)}</strong>${closing}</summary><div class="dt">${esc(r.draft)}</div>${screenshotSlot('bug',b.id)}</details>${pending?(rp.status==='after-commit'&&task&&String(rp.task)!==String(task)?`<button class="sm" onclick="declineBug('${esc(b.component)}',${b.id},this)">Не отправлять</button>`:''):`<button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},false,this)" title="Отправить (можно поправить) текст комментарием в баг, не закрывая">Ответить</button> <button class="sm fix" onclick="replyBug('${esc(b.component)}',${b.id},true,this)" title="Отправить (можно поправить) текст в баг и закрыть его${r.resolution?' как '+esc(r.resolution):''}">Ответить и закрыть${r.resolution?' ('+esc(r.resolution)+')':''}</button>${task?` <button class="sm" onclick="replyBug('${esc(b.component)}',${b.id},${r.resolution&&r.status!=='needs-info'?'true':'false'},this,${task})" title="Ответ подождёт, пока задача #${task} станет DONE (пакет в репозитории), и тогда уйдёт в баг${r.resolution?' с закрытием '+esc(r.resolution):''}">Ответить после коммита #${task}</button>`:''}${rp.status==='declined'?'':` <button class="sm" onclick="declineBug('${esc(b.component)}',${b.id},this)" title="Сохранить черновик, но не отправлять сообщение в баг">Не отправлять</button>`}`}`}
 async function declineBug(name,bug,btn){if(!await askConfirm('Не отправлять сообщение в баг #'+bug+'? Черновик сохранится.'))return;btn.disabled=true;try{const x=await fetch('/api/bug-reply-decline',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,bug})});const j=await x.json();toast(x.ok?'Баг #'+bug+': сообщение не будет отправлено':'Ошибка: '+(j.error||x.status));await loadMyBugs();await load()}finally{btn.disabled=false}}
 async function replyBug(name,bug,close,btn,after){const r=((BDATA||{}).requested||{})[bug]||{};const text=await askPrompt(`Ответ в баг #${bug}${close?' (и закрыть)':''}${after?' — уйдёт после коммита #'+after+' (задача DONE)':''} — можно поправить:`,r.draft||'');if(text===null||!text.trim())return;
@@ -5372,7 +5413,7 @@ function renderWork(){const live=WORK.work||[],names=new Set(live.map(i=>i.packa
  +group('repair','Требуют доработки',unassignedRepairs.length,requestRows(unassignedRepairs))
  +group('dependency','Ждут другую задачу',dependent.length+dependencies.length,requestRows(dependencies,'dependency')+requestRows(dependent.map(a=>({kind:a.description,status:'queued',execution:{prerequisite_task:a.prerequisite_task,packages:a.packages}})),'dependency'))
  +group('decision','Ждут решения',decisions.length,requestRows(decisions,'decision'))
- +group('in-work','Собираются в girar или на переделке',inWork.length,inWork.map(t=>`<tr><td><b>${esc((t.packages||[]).map(p=>String(p).split('=')[0].replace(/\.git$/,'')).join(', '))}</b></td><td><span class="st ${t.why==='переделка'?'PENDING':'BUILDING'}">${esc(t.why)}</span></td><td><a href="${TASKURL}${parseInt(t.task,10)}/" target="_blank">#${parseInt(t.task,10)}</a> <span class="mute sub">карточка вернётся в «Задачи на проверку», когда сборка или переделка закончится</span></td></tr>`).join(''))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
+ +group('in-work','Собираются в girar или на переделке',inWork.length,inWork.map(t=>`<tr><td><b>${esc((t.packages||[]).map(p=>String(p).split('=')[0].replace(/\.git$/,'')).join(', '))}</b></td><td><span class="st ${t.why==='переделка'?'PENDING':'BUILDING'}">${esc(t.why)}</span></td><td><a href="${TASKURL}${parseInt(t.task,10)}/" target="_blank">#${parseInt(t.task,10)}</a> <span class="mute sub"><a href="/review#card-${Number(t.task)}">карточка на проверке</a></span></td></tr>`).join(''))+(n?`<header><h1>В работе · ${n}</h1><span class="mute">${esc(WORK.at||'')}</span></header>`:'')+(live.length||active.length?`<div class="card work"><table>${agentRows(active)}${rows}</table></div>`:'')+(waiting.length?`<div class="cards">${cards}</div>`:''));}
 $('#refresh').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.innerHTML='<span class="spin"></span>обновляю…';loadWorkEvents();loadWorkActivity();try{await Promise.all([load(true),loadQueue(),loadWork()]);toast('Обновлено',2500)}catch(x){toast('Ошибка обновления: '+x)}finally{b.disabled=false;b.textContent='Обновить'}};$('#rf').value=RF;if($('#tf')){$('#tf').value=TF;$('#tf').oninput=e=>{TF=e.target.value;try{localStorage.setItem('rbTasksFilter',TF)}catch(x){}clearTimeout(window._tft);window._tft=setTimeout(()=>{TPLAIN=true;load()},300)}}$('#rf').oninput=e=>{RF=e.target.value;try{localStorage.setItem('rbReviewFilter',RF)}catch(x){}renderReview(true)};$('#df').value=DF;$('#df').oninput=e=>{DF=e.target.value;try{localStorage.setItem('rbDecisionFilter',DF)}catch(x){}renderDecisions(DLIST,true)};load();loadQueue();loadWork();loadWorkEvents();loadWorkActivity();loadMyBugs();setInterval(loadMyBugs,300000);$('#bf').value=BF;$('#bf').oninput=e=>{BF=e.target.value;try{localStorage.setItem('rbBugFilter',BF)}catch(x){}renderMyBugs()};setInterval(loadWork,3000);setInterval(loadWorkEvents,10000);setInterval(loadWorkActivity,MAIN_VIEW?3000:30000);setInterval(loadQueue,30000);setInterval(load,30000);
 </script></body></html>'''
 

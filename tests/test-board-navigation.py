@@ -93,6 +93,18 @@ class NavigationParser(HTMLParser):
 
 
 class TaskReturnSnapshot(unittest.TestCase):
+    def test_review_includes_each_open_task_once(self):
+        rows = [dict(task=i, state=state, subtasks=f'pkg{i}.git=1')
+                for i, state in enumerate(['TESTED', 'EPERM', 'BUILDING', 'NEW', 'TESTED',
+                                           'POSTPONED', 'DONE', 'DELETED'])]
+        original = dict(task=0, live=rows[0])
+        cards = board.include_open_tasks([original], rows, [{'task': 1}], {2: 'BUILDING'}, {4}, {5: 1})
+        self.assertEqual([c['task'] for c in cards], [5, 4, 3, 2, 1, 0])
+        self.assertIs(cards[-1], original)
+        for card in cards[:-1]:
+            self.assertTrue(card['commit_blockers'])
+            self.assertEqual(card['packages'], [f"pkg{card['task']}"])
+
     def test_snapshot_preserves_blockers_and_fresh_mutation_check(self):
         with tempfile.TemporaryDirectory(dir=settings.tmp_dir()) as tmp:
             root = Path(tmp)
@@ -505,18 +517,39 @@ class BrowserNavigation(BoardNavigation):
         self.assertIn('node', work.text)
         self.assertTrue(work.find_elements(By.CSS_SELECTOR, 'a[href="/review#card-438178"]'))
 
-    def test_task_questions_appear_only_on_the_task_card(self):
-        self.js("""DF='';LASTS={review:[{task:437742}],committed:[],decisions:[
+    def test_task_questions_appear_on_home_and_task_card(self):
+        self.js("""DF='';LASTS={review:[{task:437742},{task:42,live:{state:'EPERM'},summary_only:'Sent'}],decisions:[
+          {id:'sent',task:42,title:'Sent question',card:{packages:['sample']}},
           {id:'task-question',task:437742,title:'Choose source package',text:'Task question',options:['First','Second'],card:{task:437742}},
           {id:'standalone',title:'Separate question',text:'No task yet',options:['Proceed'],packages:[]}
         ]};renderDecisions(LASTS.decisions,true)""")
+        self.assertIn('Sent question', self.node('#dq-sent').text)
+        self.assertEqual(self.node('#dq-sent .task').get_attribute('href'), self.url + '/review#card-42')
         self.assertIn('Separate question', self.node('#decisions').text)
-        self.assertNotIn('Choose source package', self.node('#decisions').text)
+        self.assertIn('Choose source package', self.node('#decisions').text)
         self.assertIn('Choose source package', self.js('return cardQuestions({task:437742})'))
-        self.js('LASTS.decisions=LASTS.decisions.slice(0,1);renderDecisions(LASTS.decisions,true)')
-        self.assertFalse(self.node('#decsec').is_displayed())
+        self.js('LASTS.decisions=LASTS.decisions.slice(1,2);renderDecisions(LASTS.decisions,true)')
+        self.assertTrue(self.node('#decsec').is_displayed())
         self.assertEqual(self.js('return DLIST.length'), 1)
         self.assertIn('Choose source package', self.js('return cardQuestions({task:437742})'))
+
+    def test_state_filter_and_sent_question(self):
+        FixtureHandler.review_fixture = [
+            dict(task=42, packages=['sample'], live=dict(state='EPERM', subtasks='sample=1'),
+                 summary_only='Sent', commit_blockers=['Sent']),
+            dict(task=43, packages=['other'], live=dict(state='TESTED'))]
+        self.addCleanup(setattr, FixtureHandler, 'review_fixture', [])
+        self.browser.get(self.url + '/review')
+        self.wait.until(lambda b: b.find_element(By.ID, 'card-42'))
+        self.js("""LASTS.decisions=[{id:'sent',task:42,title:'Sent question',card:{packages:['sample']}}];
+                   renderReview(true)""")
+        self.assertIn('Sent question', self.node('#card-42').text)
+        self.assertFalse(self.node('#card-42').find_elements(By.CSS_SELECTOR, '.sel'))
+        self.node('#slegend [data-state="EPERM"]').click()
+        self.assertEqual(self.js("return [...document.querySelectorAll('#review .card')].map(c=>c.id)"), ['card-42'])
+        self.assertIn('1 из 2', self.node('#nreview').text)
+        self.node('#slegend [data-state=""]').click()
+        self.assertEqual(self.js("return document.querySelectorAll('#review .card').length"), 2)
 
     def test_each_patch_has_a_separate_pr_action(self):
         self.js("""document.querySelector('#work').innerHTML=upstreamHtml({task:438432,upstream:[
