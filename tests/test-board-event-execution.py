@@ -212,6 +212,9 @@ class EventTest(unittest.TestCase):
         prompt, scope = execution.worker_prompts.package_prompt(
             'rework', 'sample', event, record, self.queue, Path('/repo'), 'update')
         self.assertIn('`rpmbs -B -a 438178 -F`', prompt)
+        self.assertIn('Для src.rpm используй `rpmbs -B -a 438178 -S`', prompt)
+        self.assertIn('`gita run --test-only 438178`', prompt)
+        self.assertNotIn('rpmbs -B -u', prompt)
         self.assertIn('--task 438178', prompt)
 
     def test_free_text_answer_is_a_package_instruction(self):

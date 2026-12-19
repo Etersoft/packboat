@@ -93,8 +93,12 @@ def package_prompt(kind, package, event, record, queue, repo, role):
                 + (f' --task {task}' if task else '')
                 + f' --title ... --text ... --option РЕКОМЕНДУЕМЫЙ --option ... {queue}')
     if kind == 'rework' and task:
-        send = (f'`rpmbs -B -a {task} -F` — переотправка в ту же задачу {task} (если она ещё не DONE). '
-                'Новую задачу (`rpmbs -B -u`) не создавай')
+        send = (f'переотправь в ту же задачу {task}, если она ещё не DONE. '
+                'Выбери команду по результату package-source.py из шага 5. '
+                f'Для gear используй `rpmbs -B -a {task} -F`. '
+                f'Для src.rpm используй `rpmbs -B -a {task} -S`, проверь добавление SRPM '
+                f'и состав задачи, затем запусти `gita run --test-only {task}`, если задача ещё не запущена. '
+                'Новую задачу не создавай')
     else:
         send = '`rpmbs -B -u` (src.rpm-пакет — `rpmbs -B -u -S`)'
     if settings.get('PACKAGE_WORKER_SANDBOX') == 'danger-full-access':
@@ -154,8 +158,7 @@ def package_prompt(kind, package, event, record, queue, repo, role):
         f'   - `{BIN}/package-source.py {package}` — gear или src.rpm\n'
         f'   - `{settings.stapel_dir()}/bin/package-docker-test.sh {package} last` и свой тест пакета '
         f'(`{settings.stapel_dir()}/bin/test-findings.py specific {package}`; нет теста — напиши его по роли)\n'
-        f'6. Отправка: {send}. Отдельный `gpush` не нужен и запрещён: rpmbs сам ставит тег, '
-        'пушит и создаёт или обновляет задачу. Никогда `gita commit` и `rpmbs -G`.\n'
+        f'6. Отправка: {send}. Отдельный `gpush` не нужен и запрещён: rpmbs сам отправляет тег или src.rpm. Никогда `gita commit` и `rpmbs -G`.\n'
         f'7. Карточка: `{BIN}/board-card.py ЗАДАЧА --package "{package} СТАРАЯ -> НОВАЯ" '
         '--dir . --level version|spec|rework --comment "что изменено, тесты, риски"`, '
         f'затем `{BIN}/queue-sync-tasks.py {queue}`.\n'
