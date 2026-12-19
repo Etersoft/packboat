@@ -215,6 +215,8 @@ class EventTest(unittest.TestCase):
         self.assertIn('Для src.rpm используй `rpmbs -B -a 438178 -S`', prompt)
         self.assertIn('`gita run --test-only 438178`', prompt)
         self.assertNotIn('rpmbs -B -u', prompt)
+        self.assertIn('git merge-base --is-ancestor gear/sisyphus HEAD', prompt)
+        self.assertIn('пропусти `gpull -r gear` и продолжай работу', prompt)
         self.assertIn('--task 438178', prompt)
 
     def test_free_text_answer_is_a_package_instruction(self):
