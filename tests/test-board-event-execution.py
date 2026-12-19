@@ -374,6 +374,114 @@ class EventTest(unittest.TestCase):
         self.assertEqual(job['contract']['authorized_actions'], ['package-build'])
         self.assertIn(self.spec['prompt'], job['contract']['prompt'])
 
+    def stalled_package(self):
+        self.direct_package_failure()
+        self.finish(self.tick()[0]['jobs'][-1], 'done', 'ok', self.diagnosis(True))
+        ident = self.tick()[0]['jobs'][-1]
+        self.saved = self.queue / 'evidence/cli-jobs' / ident / 'job.json'
+        self.saved.parent.mkdir(parents=True)
+        self.saved.write_text(json.dumps({'contract': self.job(ident)['contract']}))
+        self.finish(ident, 'blocked', 'worker stopped')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        (self.queue / 'queue-owner.json').write_text('{"owner":"dispatcher"}')
+        self.watch.write_text(json.dumps({'heartbeat': execution.now()}))
+
+    def offline(self):
+        from datetime import datetime, timedelta, timezone
+        clock = patch.object(execution, 'now', return_value=(
+            datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_offline_fallback_once_after_verified_diagnosis(self):
+        self.stalled_package()
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.offline()
+        row = self.tick()[0]
+        ident = row['fallback_job']
+        spec = self.job(ident)['contract']
+        self.assertEqual(spec['model'], 'gpt-6-astra')
+        self.assertFalse(spec.get('authorized_actions'))
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+        self.finish(ident, 'done', 'safe', self.diagnosis(True))
+        row = self.tick()[0]
+        resume = row['fallback_resume']
+        spec = self.job(resume)['contract']
+        self.assertEqual(spec['authorized_actions'], ['package-build'])
+        self.assertEqual(spec['model'], 'gpt-6-astra')
+        self.assertEqual(row['budget']['resumes'], 1)
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+        self.finish(resume, 'failed', 'still broken')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['jobs'], row['jobs'])
+
+    def test_offline_fallback_requires_matching_contract_and_no_question(self):
+        self.stalled_package()
+        self.offline()
+        self.board([{'id': 'wait', 'packages': ['sample']}])
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.board()
+        self.saved.write_text('{}')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+
+    def test_offline_fallback_requires_verified_safe_result(self):
+        self.stalled_package()
+        self.offline()
+        ident = self.tick()[0]['fallback_job']
+        self.finish(ident, 'done', 'unknown', self.diagnosis(False))
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.tick()[0]['jobs'][-1], ident)
+
+    def test_fallback_does_not_run_on_busy_package_or_in_coordinator_mode(self):
+        self.stalled_package()
+        self.offline()
+        with patch.object(execution, 'reserved', return_value={'sample'}):
+            self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.repair_executor = 'coordinator'
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+
+    def test_fallback_checks_event_age_and_disable_switch(self):
+        self.stalled_package()
+        self.watch.write_text('{"heartbeat":"2020-01-01T00:00:00Z"}')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.offline()
+        with patch.object(execution.settings, 'get', return_value='0'):
+            self.assertIsNone(execution.fallback_cutoff(self.queue))
+
+    def test_fallback_ignores_publication_contract(self):
+        self.stalled_package()
+        self.offline()
+        saved = json.loads(self.saved.read_text())
+        saved['contract']['authorized_actions'] = ['upstream-pr']
+        self.saved.write_text(json.dumps(saved))
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+
+    def test_returning_coordinator_cancels_queued_fallback(self):
+        self.stalled_package()
+        self.offline()
+        ident = self.tick()[0]['fallback_job']
+        self.watch.write_text(json.dumps({'heartbeat': execution.now()}))
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.assertEqual(self.job(ident)['state'], 'dropped')
+
+    def test_no_fallback_with_live_coordinator_or_manual_queue(self):
+        self.stalled_package()
+        self.offline()
+        for watch in ({}, {'heartbeat': 'invalid'}, {'heartbeat': execution.now()}):
+            self.watch.write_text(json.dumps(watch))
+            self.assertEqual(self.tick()[0]['state'], 'repair')
+        self.watch.write_text(json.dumps({'heartbeat': board_ledger.now()}))
+        (self.queue / 'queue-owner.json').write_text('{"owner":"agent"}')
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+
+    def test_fallback_rechecks_question_before_continuation(self):
+        self.stalled_package()
+        self.offline()
+        ident = self.tick()[0]['fallback_job']
+        self.finish(ident, 'done', 'safe', self.diagnosis(True))
+        self.board([{'id': 'wait', 'packages': ['sample']}])
+        self.assertEqual(self.tick()[0]['state'], 'repair')
+
     def test_direct_publication_failure_is_never_replayed(self):
         self.direct_package_failure('upstream-pr')
         self.assertEqual(self.tick()[0]['state'], 'session')

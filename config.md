@@ -127,6 +127,11 @@ EXTERNAL_ACTION_CONCURRENCY: 1
 
 LEDGER_STORE: json
 INTERNAL_REPAIR_EXECUTOR: coordinator
+COORDINATOR_FALLBACK_MINUTES: 5
+
+В режиме agent после указанного числа минут без сигнала основной сессии и
+без движения задания в repair диспетчер назначает один резервный разбор
+пакетного задания. Ноль отключает резервный разбор.
 
 События доски, которые исполнитель не берёт, а отдаёт основной сессии (состояние `session`):
 запись в Bugzilla и на форджи идёт через lavtomate, а исполнители codex не вызывают MCP с

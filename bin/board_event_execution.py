@@ -35,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import settings
@@ -110,10 +111,10 @@ def migrated(queue, tx):
         raise board_ledger.board_ledger_store.LedgerCorrupt(f'{queue}: events not migrated to the job ledger yet')
 
 
-def reserved(tx):
+def reserved(tx, exclude=None):
     """Packages held by running jobs and by queued ones that may start (a job waiting for another
     task holds nothing: a rework of that very task must not wait for it)."""
-    return {p for r in tx.jobs() for p in r.get('packages', [])
+    return {p for r in tx.jobs() if r['id'] != exclude for p in r.get('packages', [])
             if r['state'] in board_ledger.ACTIVE
             or (r['state'] == 'queued' and not (r.get('contract') or {}).get('prerequisite_task'))}
 
@@ -404,15 +405,24 @@ def direct_source(row):
         return row.get('direct_job') or (row.get('gpg') or {}).get('job')
 
 
-def source_contract(ctx, row, ident):
-    """The saved contract of the source job of an agent-result event (it has no request of its own)."""
-    source = direct_source(row)
+def saved_contract(ctx, source):
+    """Finished jobs shed their heavy fields. Only load the exact original contract."""
+    if not isinstance(source, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', source):
+        raise ValueError('Invalid source job')
     try:
         contract = json.loads((ctx.queue / 'evidence/cli-jobs' / source / 'job.json').read_text())['contract']
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ValueError(f'Contract of job {source} unavailable: {error}')
-    if row.get('direct_job') and (not isinstance(contract, dict) or contract.get('id') != source
-            or contract.get('authorized_actions') != ['package-build']
+    if not isinstance(contract, dict) or contract.get('id') != source:
+        raise ValueError('Contract does not match the source job')
+    return contract
+
+
+def source_contract(ctx, row, ident):
+    """The saved contract of the source job of an agent-result event (it has no request of its own)."""
+    source = direct_source(row)
+    contract = saved_contract(ctx, source)
+    if row.get('direct_job') and (contract.get('authorized_actions') != ['package-build']
             or contract.get('packages') != row['packages']):
         raise ValueError('Direct package contract no longer matches the job')
     if row.get('direct_job') and any(not d.get('answer') and (d.get('source_job') == source
@@ -669,6 +679,12 @@ def follow(ctx, row):
         board_ledger.move(row, 'repair', reason=f'Задание {ident} не найдено в журнале')
         return
     if job['state'] == 'queued':
+        if ident in (row.get('fallback_job'), row.get('fallback_resume')) and (
+                not ctx.enabled or settings.get('INTERNAL_REPAIR_EXECUTOR') != 'agent'
+                or not fallback_cutoff(ctx.queue) or not available(ctx, row, job['contract'], exclude=ident)):
+            board_ledger.transition(ctx.tx, ident, 'queued', 'dropped')
+            board_ledger.move(row, 'repair', reason='Резервная попытка снята: сессия вернулась или задание занято')
+            return
         wait = waiting_question(ctx, job.get('contract') or {})
         if wait:  # the job's source task got a question: the job leaves the queue until the answer
             board_ledger.transition(ctx.tx, ident, 'queued', 'dropped')
@@ -692,6 +708,8 @@ def follow(ctx, row):
                                   'evidence': [str(item)[:200] for item in proof['evidence'][:8]]}
         board_ledger.move(row, 'open', step=DIAGNOSE, reason='Независимая проверка исправления')
         start(ctx, row)
+    elif ident == row.get('fallback_job'):
+        finish_fallback(ctx, row, job, result)
     elif row.get('step') == DIAGNOSE:
         diagnosed(ctx, row, job, result)
     elif job['state'] == 'done':
@@ -715,6 +733,8 @@ def follow(ctx, row):
     elif row['event'].get('kind') == 'external-action':
         # a command job without a model (board_external_actions.py): no model diagnosis, the session looks at it
         board_ledger.move(row, 'repair', reason=f'Автоматическое действие не выполнено: {summary}'[:TEXT])
+    elif ident == row.get('fallback_resume'):
+        board_ledger.move(row, 'repair', reason=f'Резервная попытка завершилась без результата: {summary}'[:TEXT])
     elif CHECKOUT_FAILED in summary:  # the ledger summary may carry a "worker exit N: " prefix
         # the host could not prepare the checkout, no worker ran: automation to fix, not a question
         board_ledger.move(row, 'repair', reason=summary)
@@ -881,6 +901,112 @@ def diagnostic(ctx, row, ident):
             'packages': [event['package']] if event.get('package') else row.get('packages', [])}
 
 
+def available(ctx, row, current, exclude=None):
+    packages = current.get('packages', [])
+    task = row['event'].get('task')
+    if (not packages or set(packages) & reserved(ctx.tx, exclude) or waiting_question(ctx, current)
+            or any(not d.get('answer') and (d.get('source_event') == row['sha']
+                   or (task and str(d.get('task')) == str(task)) or set(packages) & set(d.get('packages') or []))
+                   for d in ctx.decisions)):
+        return False
+    return True
+
+
+def fallback_cutoff(queue):
+    # The watcher is the coordinator's lease. Never infer absence from a corrupt file.
+    try:
+        delay = int(settings.get('COORDINATOR_FALLBACK_MINUTES') or 0)
+    except ValueError:
+        return None
+    if not 0 < delay <= 525600:
+        return None
+    owner = journal_json(queue, queue / 'queue-owner.json', None)
+    if not isinstance(owner, dict) or owner.get('owner') != 'dispatcher':
+        return None
+    watch = journal_json(queue, queue / 'evidence/events-watch.json', None)
+    beat = board_ledger.stamp(watch.get('heartbeat')) if isinstance(watch, dict) else None
+    cutoff = board_ledger.stamp(now()) - timedelta(minutes=delay)
+    return cutoff if beat and beat <= cutoff else None
+
+
+def fallback_contract(ctx, row, ident):
+    # Rebuild the live contract. A changed target, an existing reservation or a
+    # pending decision always takes precedence over unattended recovery.
+    source = ctx.job(attempt(row)) if attempt(row) else None
+    if (not source or source['state'] not in ('failed', 'blocked')
+            or (source.get('event') != row['sha'] and source['id'] != direct_source(row))):
+        return None
+    try:
+        prior = saved_contract(ctx, source['id'])
+        if (prior.get('authorized_actions') != ['package-build']
+                or prior.get('packages') != source.get('packages')
+                or prior.get('packages') != row.get('packages')):
+            return None
+        spec = (source_contract(ctx, row, ident) if direct_source(row) else
+                make_contract(ctx.queue, record(row, ident), check_reservations=False, tx=ctx.tx))
+    except (ValueError, OSError):
+        return None
+    if (spec.get('authorized_actions') == ['package-build']
+            and spec.get('packages') == prior.get('packages') and available(ctx, row, spec)):
+        return spec
+
+
+def schedule_fallback(ctx, row, cutoff):
+    if (not cutoff or row.get('fallback_job') or row.get('gpg') or not row.get('jobs')
+            or row['event']['kind'] in settings.get_list('SESSION_EVENT_KINDS')):
+        return
+    since = board_ledger.stamp(row['log'][-1].get('at')) if row.get('log') else None
+    if not since or since > cutoff:
+        return
+    ident = new_job_id(ctx, row, DIAGNOSE)
+    current = fallback_contract(ctx, row, ident)
+    if not current:
+        return
+    spec = diagnostic(ctx, row, ident)
+    spec.update(model='gpt-6-astra', reasoning_effort='high', packages=current['packages'],
+                description=f'{label(row)}: резервный разбор без основной сессии')
+    spec['prompt'] += (
+        '\nThe coordinator is offline. Verify the last package attempt and any surviving local or '
+        'remote builds and submissions. Never permit a duplicate. Return safe_to_resume only with '
+        'concrete evidence and a precise next step within the original request. If a build is still '
+        'active, the only safe continuation is to monitor that exact build without restarting it.')
+    try:
+        ctx.dispatcher.enqueue(ctx.queue, spec, ctx.tx, event=row['sha'],
+                               priority=ctx.job(attempt(row)).get('priority', 0))
+    except (ValueError, OSError) as error:
+        board_ledger.move(row, 'repair', reason=f'Резервный разбор не назначен: {error}'[:TEXT])
+        return
+    row['fallback_job'] = ident
+    board_ledger.attach(row, ident, DIAGNOSE)
+
+
+def finish_fallback(ctx, row, job, result):
+    proof = diagnosis(job['state'], result)
+    if (not proof or not proof['safe_to_resume'] or proof.get('intervention_owner', 'internal') != 'internal'
+            or not any(isinstance(item, str) and item.strip() for item in proof['evidence'])):
+        reason = proof['reason'] if proof else result.get('summary') or job['state']
+        board_ledger.move(row, 'repair', reason=f'Резервный разбор не разрешил продолжение: {reason}'[:TEXT])
+        return
+    ident = new_job_id(ctx, row, RESUME)
+    spec = fallback_contract(ctx, row, ident)
+    if (not spec or not ctx.enabled or settings.get('INTERNAL_REPAIR_EXECUTOR') != 'agent'
+            or not fallback_cutoff(ctx.queue)):
+        board_ledger.move(row, 'repair', reason='После разбора нужно проверить актуальность и доступность задания')
+        return
+    row['diagnosis'] = {'safe_to_resume': True, 'owner': 'internal', 'reason': proof['reason'][:TEXT],
+                        'intervention': proof['intervention'][:TEXT],
+                        'evidence': [str(item)[:200] for item in proof['evidence'][:8]]}
+    spec.update(model='gpt-6-astra', reasoning_effort='high')
+    spec['prompt'] += continuation(ctx, row)
+    try:
+        ctx.dispatcher.enqueue(ctx.queue, spec, ctx.tx, event=row['sha'], priority=job.get('priority', 0))
+    except (ValueError, OSError) as error:
+        board_ledger.move(row, 'repair', reason=f'Не удалось продолжить после разбора: {error}'[:TEXT])
+        return
+    row['fallback_resume'] = ident
+    board_ledger.attach(row, ident, RESUME)
+
+
 def schedule_repair(ctx, row):
     """Offer one internal intervention for the latest verified blocker, including an old backlog."""
     problem = row.get('diagnosis') or {}
@@ -899,13 +1025,9 @@ def schedule_repair(ctx, row):
                    make_contract(ctx.queue, record(row, ident), check_reservations=False, tx=ctx.tx))
     except (ValueError, OSError):
         return  # never broaden authority or revive a stale request
-    packages = current.get('packages', [])
-    task = row['event'].get('task')
-    if (not packages or set(packages) & reserved(ctx.tx) or waiting_question(ctx, current)
-            or any(not d.get('answer') and (d.get('source_event') == row['sha']
-                   or (task and str(d.get('task')) == str(task)) or set(packages) & set(d.get('packages') or []))
-                   for d in ctx.decisions)):
+    if not available(ctx, row, current):
         return
+    packages = current['packages']
     spec = {'id': ident, 'description': f'{label(row)}: внутренний разбор блокировки',
             'cwd': str(REPO), 'role_file': str(settings.roles_dir() / 'board-internal-repair.md'),
             'model': 'gpt-6-astra', 'reasoning_effort': 'medium', 'sandbox': 'workspace-write',
@@ -1034,11 +1156,17 @@ def tick(queue):
                     ctx.save(row)
         resolve(ctx)
         if ctx.enabled and settings.get('INTERNAL_REPAIR_EXECUTOR') == 'agent':
+            cutoff = fallback_cutoff(queue)
             for row in tx.events():
-                if row['state'] == 'repair' and not row.get('repair_attempted'):
+                if row['state'] != 'repair' or row.get('fallback_job'):
+                    continue
+                before = json.dumps(row, sort_keys=True)
+                if not row.get('repair_attempted'):
                     schedule_repair(ctx, row)
-                    if row.get('repair_attempted'):
-                        ctx.save(row)
+                if row['state'] == 'repair':
+                    schedule_fallback(ctx, row, cutoff)
+                if before != json.dumps(row, sort_keys=True):
+                    ctx.save(row)
         unasked = [r['sha'] for r in tx.events() if r.get('question')]
     for sha in dict.fromkeys(ctx.asks + unasked):
         ask(queue, sha)
@@ -1119,6 +1247,8 @@ def shown(queue, row, jobs, *, include_usage=True):
     elif row['state'] == 'repair':
         triage = {'status': 'internal-repair-pending', 'repair': {
             'owner': 'coordinator', 'status': 'awaiting-coordinator', 'reason': row.get('reason')}}
+    if row.get('fallback_job'):
+        triage['fallback'] = {'diagnosis': row['fallback_job'], 'resume': row.get('fallback_resume')}
     if row.get('diagnosis'):
         triage['diagnosis'] = row['diagnosis']
     record = {'sha256': row['sha'], 'line': row['line'], 'job_id': ident, 'status': status, 'state': row['state'],

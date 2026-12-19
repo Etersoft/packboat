@@ -59,6 +59,20 @@ reservations and open questions, then queues one local repair without authority
 to perform the original action. A documented repair gets an independent read-only
 check before the original resume can be spent. Failure or missing evidence stays
 visible to the coordinator. No second repair is scheduled for the same event.
+If the coordinator is offline, agent mode has one additional recovery path for
+package builds. Both the latest `repair` transition and the last watcher heartbeat
+in `evidence/events-watch.json` must be at least `COORDINATOR_FALLBACK_MINUTES`
+old (default 5, zero disables it). Missing or invalid heartbeat data, manual
+ownership, a paused queue, open questions and package reservations prevent takeover.
+The dispatcher revalidates the live request against the original package job.
+An Astra diagnostic checks prior side effects without running the build. Only an
+explicit safe result with evidence can queue one Astra continuation under the
+original package permissions. The event retains both job IDs in `triage.fallback`
+across service restarts. A returning watcher cancels queued fallback work on the
+next tick. Running jobs retain their slot. Ambiguous results and failed attempts
+stay visible in `repair` for the coordinator. This path does not grant retries
+for external actions, signing waits or user decisions.
+
 New blocked or failed direct package jobs enter diagnosis only when the ledger
 receipt and saved package contract match. Session actions, publishing jobs and
 human decisions stay with the session. The default `coordinator` mode leaves
