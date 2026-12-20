@@ -204,7 +204,7 @@ class EventTest(unittest.TestCase):
         self.assertIn('Никогда `gita commit` и `rpmbs -G`', contract['prompt'])
         self.assertIn('--source-event ' + row['sha'], contract['prompt'])
         self.assertIn('**Указание пользователя:** «fix»', contract['prompt'])
-        self.assertEqual(contract['reasoning_effort'], 'medium')
+        self.assertEqual(contract['reasoning_effort'], 'high')
 
     def test_rework_prompt_resends_into_same_task(self):
         record = {'sha256': 'a' * 64, 'line': 7, 'job_id': 'event-exec-x'}
@@ -921,7 +921,7 @@ class EventTest(unittest.TestCase):
             taken = agents.take(self.queue)
         self.assertEqual([j['id'] for j in taken], row['jobs'])
         self.assertIn('--outcome done|needs-input|blocked|failed', taken[0]['prompt'])
-        self.assertEqual(taken[0]['model'], 'sonnet')
+        self.assertEqual(taken[0]['model'], 'opus')
         done = subprocess.run([sys.executable, str(Path(agents.__file__)), '--queue', str(self.queue), 'done', row['jobs'][0],
                                '--outcome', 'needs-input', '--summary', 'Нужен ответ'],
                               env=self.env, capture_output=True, text=True, timeout=60)
