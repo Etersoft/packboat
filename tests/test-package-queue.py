@@ -38,7 +38,8 @@ class PackageQueue(unittest.TestCase):
         tasks = TASKS + [dict(task(6, 'EPERM', 'sample'), owner='me'), task(7, 'NEW', 'sample', kind='delete'),
                          task(8, 'TESTED', 'sample', 400)]
         with patch('cache.cached', lambda kind, key, fetch, **kw: fetch()), \
-                patch('altrepo_sync.taskoteka', return_value=tasks):
+                patch('altrepo_sync.taskoteka',  # open_tasks() asks once per state
+                      side_effect=lambda method, path, params: [t for t in tasks if t['state'] == params['state']]):
             found = queue.package_busy.foreign(['sample'], user='me')['sample']
         self.assertEqual([r.split()[2] for r in found], ['#5'])
 
