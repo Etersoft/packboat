@@ -12,7 +12,8 @@ Reasons a package is busy:
     the group is built in one task, so the work joins that task/agent.
 
 Separately, foreign tasks: open girar tasks of other users carrying the package in the branch
-(NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM, built within 60 days; taskoteka search). They don't make
+(NEW/AWAITING/POSTPONED/PENDING/BUILDING/COMMITTING/FAILING/TESTED/EPERM, built within 60 days; taskoteka search;
+older ones are abandoned: printed as a note, they neither block nor change the exit code). They don't make
 the package busy: the work stops and asks on the board (wait for it, join it, or build ours).
 Every package of our task counts, a new dependency packaged on the way too: python3-module-playwright
 came into the crawl4ai task #439981 as a dependency while kuzmaav had prepared it in #435628 for weeks,
@@ -160,9 +161,9 @@ def open_tasks(branch='sisyphus'):
     return index
 
 
-def foreign(names, branch='sisyphus', user=None):
-    """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
-    and other deletes are left out: they don't build the package; tasks the user allowed us to build over too)."""
+def _foreign(names, branch, user, stale):
+    """{name: [reason, ...]}: other users' open tasks carrying NAMES in BRANCH, built within ABANDONED
+    (or, with STALE, the older ones); removals and tasks the user allowed us to build over are left out."""
     user = user or settings.gitery_user()
     result, old = {}, str(datetime.now() - ABANDONED)
     permitted = allowed()
@@ -170,15 +171,28 @@ def foreign(names, branch='sisyphus', user=None):
         try:
             tasks = open_tasks(branch).get(name, [])
         except Exception as error:  # no taskoteka: say so instead of claiming there is nothing
-            result[name] = [f'чужие задачи не проверены: {type(error).__name__}: {error}']
+            if not stale:
+                result[name] = [f'чужие задачи не проверены: {type(error).__name__}: {error}']
             continue
         reasons = [f"чужая задача #{t['task']} {t['owner']} {t['state']}{' test-only' if t['test_only'] else ''} "
                    f"({t['repo']}, {t['time'][:10]}{', ' + t['message'][:60] if t['message'] else ''})"
                    for t in tasks if t['owner'] != user and t['state'] in FOREIGN_OPEN and set(t['kinds']) - {'delete'}
-                   and t['time'] >= old and str(t['task']) not in permitted.get(name, {})]
+                   and (t['time'] < old) == stale and str(t['task']) not in permitted.get(name, {})]
         if reasons:
             result[name] = reasons
     return result
+
+
+def foreign(names, branch='sisyphus', user=None):
+    """{name: [reason, ...]}: open tasks of other users carrying NAMES in BRANCH (removals by cleaner/reminder
+    and other deletes are left out: they don't build the package; tasks the user allowed us to build over too)."""
+    return _foreign(names, branch, user, stale=False)
+
+
+def abandoned(names, branch='sisyphus', user=None):
+    """{name: [reason, ...]}: other users' open tasks with NAMES not built for ABANDONED. They don't block,
+    but are printed: a bare «свободен» beside such a task (span-lite in EPERM #365333) read as a broken check."""
+    return _foreign(names, branch, user, stale=True)
 
 
 def busy(names, directory=None, skip=(), rows=None):
@@ -248,10 +262,13 @@ def main():
     args = parser.parse_args()
     found = busy(args.names, args.queue, args.skip)
     others = {} if 'foreign' in args.skip else foreign(args.names, args.branch)
+    stale = {} if 'foreign' in args.skip else abandoned(args.names, args.branch)
     for name in args.names:
         print(f"{name}: {'занят — ' + '; '.join(found[name]) if name in found else 'свободен'}")
         for reason in others.get(name, []):
             print(f'  {reason} — спросить на доске: ждать, присоединиться или собирать своё')
+        for reason in stale.get(name, []):
+            print(f'  заброшенная {reason}: не собиралась {ABANDONED.days}+ дней, не блокирует')
     return 1 if found else 2 if others else 0
 
 

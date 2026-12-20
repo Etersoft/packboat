@@ -43,6 +43,17 @@ class ForeignTasks(unittest.TestCase):
         self.assertEqual(len(reasons), 1)
         self.assertIn('#435628 kuzmaav', reasons[0])
 
+    def test_abandoned_task_does_not_block_but_is_shown(self):
+        # span-lite in sheriffkorov's EPERM #365333, last built 2025-08-10: «свободен» without a word
+        # about it looked like a guard failure to the kvrocks worker (2026-12-20)
+        self.tasks = [dict(FOREIGN, task=365333, owner='sheriffkorov', state='EPERM', time='2025-08-10T04:56:41')]
+        self.assertEqual(package_busy.foreign(['python3-module-playwright']), {})
+        stale = package_busy.abandoned(['python3-module-playwright'])['python3-module-playwright']
+        self.assertEqual(len(stale), 1)
+        self.assertIn('#365333 sheriffkorov EPERM', stale[0])
+        self.tasks = [FOREIGN, OURS]
+        self.assertEqual(package_busy.abandoned(['python3-module-playwright']), {})
+
     def test_allow_lifts_only_that_task(self):
         package_busy.allow('python3-module-playwright', 435628, 'lav: build ours')
         self.assertEqual(package_busy.foreign(['python3-module-playwright']), {})
