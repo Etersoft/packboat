@@ -366,8 +366,9 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
     return setup | {'id': record['job_id'], 'description': f'Execute {kind}: {package} (event {record["line"]})',
             'cwd': str(cwd.resolve()), 'role_file': str(REPO / f'.claude/agents/{role}.md'),
             # low finished 4% of event package jobs (2026-10-31); a new package gets the stronger model;
-            # gpt-6-luna medium finished 2 of 39 update jobs on 2026-12-18, gpt-6.1-sol high 4 of 4
-            'prompt': prompt, 'model': 'gpt-6.1-sol' if role in ('build', 'update') else 'gpt-6-luna',
+            # gpt-6-luna medium finished 2 of 39 update jobs on 2026-12-18, gpt-6.1-sol high 4 of 4;
+            # gpt-6-astra high: 3 of 3 runs of one update, fastest (docs/experiments in alt-packaging-agents)
+            'prompt': prompt, 'model': {'build': 'gpt-6.1-sol', 'update': 'gpt-6-astra'}.get(role, 'gpt-6-luna'),
             'reasoning_effort': 'high' if role in ('build', 'update') else 'medium',
             'sandbox': 'workspace-write', 'allowed_scope': [instruction], 'authorized_actions': actions,
             'input_artifacts': [] if 'package-build' in actions else [str(queue / 'review-events.jsonl')],
