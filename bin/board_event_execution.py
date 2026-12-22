@@ -284,7 +284,10 @@ def make_contract(queue, record, *, check_reservations=True, busy=None, tx=None)
         if isinstance(orders, dict):
             orders = orders.get('orders', [])
         request = next((r for r in orders if r.get('id') == event.get('id')), {})
-        if (request.get('kind', 'build-order') != kind or request.get('status') not in ('requested', 'attached', 'working', 'needs-user') or any(
+        live = ('requested', 'attached', 'working', 'needs-user')
+        if record.get('gpg_resume'):  # the worker marked the order «waiting» for the signature (zope.testrunner #240)
+            live += ('waiting',)
+        if (request.get('kind', 'build-order') != kind or request.get('status') not in live or any(
                 request.get(k) != event.get(k) for k in ('package', 'text', 'user'))):
             raise ValueError('Build order superseded or no longer actionable')
         if request.get('attached_to') or event.get('attached_to'):
@@ -382,7 +385,7 @@ def record(row, job=None):
     """The view of an event the handlers take (make_contract, worker_prompts)."""
     return {'sha256': row['sha'], 'line': row['line'], 'event': row['event'],
             'job_id': job or exec_id(row['sha']), 'package_choice': row.get('package_choice'),
-            'scope_answer': row.get('scope_answer')}
+            'scope_answer': row.get('scope_answer'), 'gpg_resume': row.get('gpg_resume')}
 
 
 def exec_id(sha):
@@ -615,6 +618,9 @@ def cannot_start(ctx, row, reason):
     event = row['event']
     if UNHANDLED in reason and not row['jobs']:
         board_ledger.move(row, 'session', reason=reason)
+    elif row.get('gpg_resume') and row['jobs']:
+        # the work was ready and waited only for the signature: never settle it silently (linked hides it)
+        board_ledger.move(row, 'repair', reason=f'Подпись закеширована, но повтор отправки не запустился: {reason}'[:TEXT])
     elif any(word in reason for word in SETTLED):
         board_ledger.move(row, 'linked', reason=reason)
     elif 'unambiguous package scope' in reason and event.get('kind') == 'rework' and rework_names(ctx.queue, event):
@@ -1301,7 +1307,8 @@ def retry(queue, ident, package=None, note=None):
         if note:
             row['note'] = note[:4000]
         try:  # a request that is no longer actionable would be settled silently (linked): say so instead
-            make_contract(queue, dict(event=row['event'], sha256=row['sha'], line=row['line'], job_id='retry-check'),
+            make_contract(queue, dict(event=row['event'], sha256=row['sha'], line=row['line'], job_id='retry-check',
+                                      gpg_resume=row.get('gpg_resume') or row['state'] == gpg_cache.STATE),
                           check_reservations=False, tx=tx)
         except ValueError as error:
             if 'superseded' in str(error) or 'no longer actionable' in str(error):

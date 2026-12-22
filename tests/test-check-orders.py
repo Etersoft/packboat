@@ -122,6 +122,31 @@ class CheckOrders(unittest.TestCase):
         with patch.object(execution.settings, 'package_dir', lambda name: self.root):
             self.assertEqual(self.contract(event)['packages'], ['sample'])
 
+    def test_order_waiting_for_the_signature_resumes_after_it(self):
+        """A worker stopped on GPG marks the order «waiting»: the resume after the signature still runs it
+        (zope.testrunner #240 was settled as «superseded» and vanished from the board)."""
+        _, order = self.add(kind='build-order', text='')
+        event = json.loads(self.events.read_text())
+        order.update(status='waiting', note='rpmbs -B -u stopped on signing')
+        self.orders.write_text(json.dumps([order]))
+        with patch.object(execution.settings, 'package_dir', lambda name: self.root):
+            with self.assertRaisesRegex(ValueError, 'no longer actionable'):
+                self.contract(event)
+            spec = execution.make_contract(self.root, dict(event=event, sha256='a'*64, line=1, job_id='test-check',
+                                                           gpg_resume=True))
+            self.assertEqual(spec['packages'], ['sample'])
+
+    def test_retry_after_a_signature_resume_accepts_the_waiting_order(self):
+        _, order = self.add(kind='build-order', text='')
+        event = json.loads(self.events.read_text())
+        row = self.event(1, event, 'repair')
+        row.update(gpg_resume=True, jobs=['event-resume-x-2'])
+        self.resolve(row)
+        order['status'] = 'waiting'
+        self.orders.write_text(json.dumps([order]))
+        with patch.object(execution.settings, 'package_dir', lambda name: self.root):
+            self.assertEqual(execution.retry(self.root, 1, note='signed')['line'], 1)
+
     def test_retry_of_an_order_no_longer_actionable_is_refused(self):
         """A retry must not let the resolver settle the event silently (the order shows «working» with nobody on it)."""
         _, order = self.add(kind='build-order', text='')

@@ -322,6 +322,18 @@ class EventTest(unittest.TestCase):
         self.assertEqual((row['state'], row['step']), ('running', 'resume'))
         self.assertIn('passphrase is cached now', self.job(row['jobs'][-1])['contract']['prompt'])
 
+    def test_signing_resume_that_cannot_start_is_not_settled_silently(self):
+        """Once cached, a resume whose request looks superseded goes to repair (on the board), not linked."""
+        row = self.started()
+        self.finish(row['jobs'][0], 'needs-input', 'Отправка упала на подписи', self.SIGNING)
+        with self.gpg(False):
+            self.assertEqual(self.tick()[0]['state'], 'waiting-gpg')
+        with self.gpg(True), patch.object(execution, 'make_contract',
+                                          side_effect=ValueError('Build order superseded or no longer actionable')):
+            row = self.tick()[0]
+        self.assertEqual(row['state'], 'repair')
+        self.assertIn('Подпись закеширована', row['reason'])
+
     def test_signing_wait_of_a_direct_job_resumes_its_contract(self):
         """A job the session queued itself reports agent-result: the line waits for the signature, not the session."""
         execution.enable(self.queue, True)
