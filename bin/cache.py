@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """One cache for answers of external services (RDB, taskoteka, beehive, GitHub, Repology, OSV, girar...).
 
     from cache import cached, refresh_later, memo, TTL

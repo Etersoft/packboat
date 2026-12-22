@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Local checkout index. Reads never walk PACKAGE_ROOT; mutations use a locked overlay."""
 import bisect
 from contextlib import contextmanager

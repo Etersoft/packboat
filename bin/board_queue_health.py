@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Durable queue circuit breaker: cheap preflight, operator acknowledgement, continuation.
 
 The state is the gate of the job ledger (board_ledger meta 'gate'), so a claim sees the pause in

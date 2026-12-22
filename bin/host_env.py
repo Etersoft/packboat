@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Host environment for long-running Packboat services (board, dispatcher).
 
 The services run under systemd, outside any login or agent session, so the

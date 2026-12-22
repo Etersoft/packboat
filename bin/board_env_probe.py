@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Host checks behind a worker's SYSTEM_BLOCKER: the queue stops only on what a script confirms.
 
 A worker reports `SYSTEM_BLOCKER[category]: reason` in free text; models put the prefix on package
