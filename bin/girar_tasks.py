@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """girar tasks from taskoteka (git.altlinux.org/tasks/api, python3-module-altrepo) instead of `gita ls`.
 
     from girar_tasks import task_rows, task_info
